@@ -1,11 +1,11 @@
 # OpenHealth
 
-- [openhealth/](openhealth/) contains the application's Blood source, tests and package manifest. Keep application code here. The Blood compiler checkout is separate.
+- [openhealth/](openhealth/) is a native Blood monorepo. Its [workspace](openhealth/workspace.blood) groups executable entry points in `apps/*` and libraries in `packages/*` into a modular monolith. Follow the [workspace guide](openhealth/AGENTS.md).
 - [wiki/](wiki/index.md) is a Karpathy-style LLM wiki for domain knowledge and business rules. Maintain it as a connected set of Markdown pages across sessions.
 
 ## Development
 
-Read the installed `blood` skill before editing Blood. From `openhealth/`, run `blood test` while iterating, then `blood check`, `blood lint` and `blood build` before finishing. Use `blood run` to launch the app.
+Read the installed `blood` skill before editing Blood. From `openhealth/`, run `blood test` while iterating, then `blood check`, `blood lint` and `blood build openhealth.main` before finishing. Use `blood run openhealth.main` to launch the MCP app.
 
 Before changing domain behavior, consult the wiki index and relevant rules. Update affected pages and tests together. If code and a documented rule disagree, flag the discrepancy for review; current behavior alone cannot establish business intent.
 

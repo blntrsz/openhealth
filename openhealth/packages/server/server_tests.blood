@@ -1,0 +1,11 @@
+namespace server
+
+test "hello_word rejects unexpected arguments" {
+    let session = new_session()?
+    let request = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hello_word","arguments":{"unexpected":1},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let .Some(.CallTool(call)) = session.feed(request) else { assert false; return }
+    handle(mut session, call)
+    let replies = session.take_outbound()
+    assert replies.len() == 1
+    assert replies[0].bytes.to_str()?.contains(r#""isError":true"#)
+}

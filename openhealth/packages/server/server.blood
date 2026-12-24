@@ -1,0 +1,21 @@
+namespace server
+
+pub fn new_session() -> mcp.Session fails { mcp.Error } {
+    let schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+    )?
+    let catalog = mcp.Catalog.new(
+        tools: [mcp.Tool.new("hello_word", "Return 'hello word' to test the MCP connection.", move schema)],
+    )?
+    mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
+}
+
+pub fn handle(mut session: mcp.Session, call: mcp.Tool.Call) {
+    // MCP validates the tool name and compacts the arguments object.
+    let result = if call.arguments_raw == "{}" {
+        mcp.Tool.Result.text("hello word")
+    } else {
+        mcp.Tool.Result.error("hello_word takes no arguments")
+    }
+    let _ = session.reply_tool(call.id, move result)
+}
