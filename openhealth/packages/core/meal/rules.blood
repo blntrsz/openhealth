@@ -1,0 +1,114 @@
+namespace core
+
+priv fn meal_key(s: str) fails { Meal.Error } {
+    if s.is_empty() || s.trim() != s || s.len() > 256 || s.contains("\0") {
+        fail .InvalidInput
+    }
+    if s.trim().is_empty() { fail .InvalidInput }
+}
+
+priv fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
+    meal_key(food.name)?
+    if food.brand is .Some(b) { meal_key(b)? }
+    for alias in food.aliases { meal_key(alias)? }
+
+    let zero = decimal.Decimal.ZERO
+    let hundred = decimal.Decimal.ONE_HUNDRED
+    let thousand = decimal.Decimal.from_i64(1000)
+    let max_portion_grams = decimal.Decimal.from_i64(1_000_000)
+
+    if food.nutrition.kcal.lt(zero) || food.nutrition.kcal.gt(thousand) {
+        fail .InvalidNutrition
+    }
+    if food.nutrition.protein.lt(zero) || food.nutrition.protein.gt(hundred) {
+        fail .InvalidNutrition
+    }
+    if food.nutrition.carbs.lt(zero) || food.nutrition.carbs.gt(hundred) {
+        fail .InvalidNutrition
+    }
+    if food.nutrition.fat.lt(zero) || food.nutrition.fat.gt(hundred) {
+        fail .InvalidNutrition
+    }
+    if food.nutrition.fiber is .Some(v) {
+        if v.lt(zero) || v.gt(hundred) { fail .InvalidNutrition }
+    }
+    if food.nutrition.sugar is .Some(v) {
+        if v.lt(zero) || v.gt(hundred) { fail .InvalidNutrition }
+    }
+    if food.nutrition.saturated_fat is .Some(v) {
+        if v.lt(zero) || v.gt(hundred) { fail .InvalidNutrition }
+    }
+    if food.nutrition.salt is .Some(v) {
+        if v.lt(zero) || v.gt(hundred) { fail .InvalidNutrition }
+    }
+
+    if food.density_g_per_ml is .Some(density) {
+        if density.le(zero) || density.gt(hundred) { fail .InvalidQuantity }
+    }
+
+    let portion_ids: Vec<str> = []
+    for portion in food.portions {
+        meal_key(portion.id)?
+        meal_key(portion.name)?
+        if portion_ids.contains(portion.id) { fail .InvalidInput }
+        portion_ids.push(portion.id.clone())
+        if portion.grams.le(zero) || portion.grams.gt(max_portion_grams) {
+            fail .InvalidQuantity
+        }
+    }
+}
+
+priv fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
+    meal_key(recipe.name)?
+    if recipe.ingredients.is_empty() || recipe.ingredients.len() > 100 {
+        fail .InvalidInput
+    }
+    for component in recipe.ingredients {
+        meal_key(component.ingredient_id)?
+        if component.revision is .Some(revision) {
+            if revision <= 0 { fail .InvalidInput }
+        }
+    }
+
+    let zero = decimal.Decimal.ZERO
+    let max_yield_grams = decimal.Decimal.from_i64(1_000_000_000)
+    if recipe.output.grams is .Some(grams) {
+        if grams.le(zero) || grams.gt(max_yield_grams) { fail .InvalidQuantity }
+    }
+
+    let serving_ids: Vec<str> = []
+    for serving in recipe.output.portions {
+        meal_key(serving.id)?
+        meal_key(serving.name)?
+        if serving_ids.contains(serving.id) { fail .InvalidInput }
+        serving_ids.push(serving.id.clone())
+        if serving.count.le(zero) { fail .InvalidQuantity }
+    }
+}
+
+priv fn meal_time(entry: Meal.Entry) -> i64 fails { Meal.Error } {
+    if entry.items.is_empty() || entry.items.len() > 100 { fail .InvalidInput }
+    let stamp = std.time.parse_rfc3339(entry.eaten_at) catch { _ => fail .InvalidTime }
+    if entry.eaten_at.len() < 10 { fail .InvalidTime }
+    let date_prefix = entry.eaten_at[0..10].clone()
+    let _ = std.time.parse_date(date_prefix) catch { _ => fail .InvalidTime }
+    stamp.ns
+}
+
+priv fn meal_window(start: Option<str>, end: Option<str>) fails { Meal.Error } {
+    let first: Option<i64> = .None
+    if start is .Some(s) {
+        let date = std.time.parse_date(s) catch { _ => fail .InvalidTime }
+        first = .Some(std.time.days_from_civil(date))
+    }
+    let last: Option<i64> = .None
+    if end is .Some(s) {
+        let date = std.time.parse_date(s) catch { _ => fail .InvalidTime }
+        last = .Some(std.time.days_from_civil(date))
+    }
+    if first is .Some(a) {
+        if last is .Some(b) {
+            if a >= b { fail .InvalidTime }
+        }
+    }
+}

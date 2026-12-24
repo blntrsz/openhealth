@@ -1,0 +1,249 @@
+namespace core
+
+priv fn meal_add_dec(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Meal.Error } {
+    a.checked_add(b) catch { _ => fail .Overflow }
+}
+
+priv fn meal_mul_dec(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Meal.Error } {
+    a.checked_mul(b) catch { _ => fail .Overflow }
+}
+
+priv fn meal_div_dec(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Meal.Error } {
+    a.checked_div(b) catch {
+        std.DivByZero {} => fail .InvalidQuantity,
+        _ => fail .Overflow,
+    }
+}
+
+priv fn meal_scaled(value: decimal.Decimal, numerator: decimal.Decimal, denominator: decimal.Decimal) -> decimal.Decimal fails { Meal.Error } {
+    let product = meal_mul_dec(value, numerator)?
+    meal_div_dec(product, denominator)?
+}
+
+priv fn meal_parse_positive(s: str) -> decimal.Decimal fails { Meal.Error } {
+    let value = decimal.Decimal.parse_exact(s) catch {
+        std.Overflow {} => fail .Overflow,
+        _ => fail .InvalidQuantity,
+    }
+    if !value.is_positive() { fail .InvalidQuantity }
+    value
+}
+
+priv fn meal_fraction(s: str) -> (decimal.Decimal, decimal.Decimal) fails { Meal.Error } {
+    let parts = s.split("/")
+    if parts.len() == 1 {
+        let numerator = meal_parse_positive(parts[0])?
+        return (numerator, decimal.Decimal.ONE)
+    }
+    if parts.len() != 2 {
+        fail .InvalidQuantity
+    }
+    let numerator = meal_parse_positive(parts[0])?
+    let denominator = meal_parse_positive(parts[1])?
+    (numerator, denominator)
+}
+
+priv fn meal_scale_optional(value: Option<decimal.Decimal>, numerator: decimal.Decimal, denominator: decimal.Decimal) -> Option<decimal.Decimal> fails { Meal.Error } {
+    match value {
+        .Some(v) => .Some(meal_scaled(v, numerator, denominator)?),
+        .None => .None,
+    }
+}
+
+priv fn scale_nutrition(nutrition: Meal.Nutrition, numerator: decimal.Decimal, denominator: decimal.Decimal) -> Meal.Nutrition fails { Meal.Error } {
+    Meal.Nutrition {
+        kcal: meal_scaled(nutrition.kcal, numerator, denominator)?,
+        protein: meal_scaled(nutrition.protein, numerator, denominator)?,
+        carbs: meal_scaled(nutrition.carbs, numerator, denominator)?,
+        fat: meal_scaled(nutrition.fat, numerator, denominator)?,
+        fiber: meal_scale_optional(nutrition.fiber, numerator, denominator)?,
+        sugar: meal_scale_optional(nutrition.sugar, numerator, denominator)?,
+        saturated_fat: meal_scale_optional(nutrition.saturated_fat, numerator, denominator)?,
+        salt: meal_scale_optional(nutrition.salt, numerator, denominator)?,
+    }
+}
+
+priv fn meal_add_optional(a: Option<decimal.Decimal>, b: Option<decimal.Decimal>) -> Option<decimal.Decimal> fails { Meal.Error } {
+    match a {
+        .Some(left) => match b {
+            .Some(right) => .Some(meal_add_dec(left, right)?),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn meal_density(food: Meal.Ingredient) -> decimal.Decimal fails { Meal.Error } {
+    match food.density_g_per_ml {
+        .Some(density) => {
+            if !density.is_positive() { fail .MissingDensity }
+            density
+        }
+        .None => fail .MissingDensity,
+    }
+}
+
+priv fn meal_food_portion(food: Meal.Ingredient, portion_id: str) -> (decimal.Decimal, bool) fails { Meal.Error } {
+    for portion in food.portions {
+        if portion.id == portion_id {
+            return (portion.grams, (portion.estimated ?? false))
+        }
+    }
+    fail .UnknownPortion
+}
+
+priv fn meal_recipe_portion(recipe: Meal.Recipe, portion_id: str) -> decimal.Decimal fails { Meal.Error } {
+    for serving in recipe.output.portions {
+        if serving.id == portion_id {
+            if !serving.count.is_positive() { fail .MissingYield }
+            return serving.count
+        }
+    }
+    fail .UnknownPortion
+}
+
+priv fn meal_finished_grams(recipe: Meal.Recipe) -> decimal.Decimal fails { Meal.Error } {
+    match recipe.output.grams {
+        .Some(grams) => {
+            if !grams.is_positive() { fail .MissingYield }
+            grams
+        }
+        .None => fail .MissingYield,
+    }
+}
+
+priv fn ingredient_line(food: Meal.Ingredient, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
+    let grams = decimal.Decimal.ZERO
+    let estimated = food.source.origin == Meal.Origin.LlmEstimate
+    match quantity {
+        .Grams { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            grams = amount
+        }
+        .Kilograms { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            grams = meal_mul_dec(amount, decimal.Decimal.ONE_THOUSAND)?
+        }
+        .Milliliters { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            let density = meal_density(food)?
+            grams = meal_mul_dec(amount, density)?
+            if (food.density_estimated ?? false) { estimated = true }
+        }
+        .Liters { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            let density = meal_density(food)?
+            let milliliters = meal_mul_dec(amount, decimal.Decimal.ONE_THOUSAND)?
+            grams = meal_mul_dec(milliliters, density)?
+            if (food.density_estimated ?? false) { estimated = true }
+        }
+        .Portion { portion_id, count } => {
+            if !count.is_positive() { fail .InvalidQuantity }
+            let (portion_grams, portion_estimated) = meal_food_portion(food, portion_id)?
+            if !portion_grams.is_positive() { fail .InvalidQuantity }
+            grams = meal_mul_dec(portion_grams, count)?
+            if portion_estimated { estimated = true }
+        }
+        .Batch { .. } => fail .InvalidQuantity,
+    }
+    let nutrition = scale_nutrition(food.nutrition, grams, decimal.Decimal.ONE_HUNDRED)?
+    Meal.Line {
+        name: food.name.clone(),
+        grams: .Some(grams),
+        total: Meal.Total { nutrition, estimated },
+    }
+}
+
+priv fn recipe_line(recipe: Meal.Recipe, batch: Meal.Total, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
+    let numerator = decimal.Decimal.ZERO
+    let denominator = decimal.Decimal.ONE
+    let grams: Option<decimal.Decimal> = .None
+    match quantity {
+        .Batch { fraction } => {
+            let (part, whole) = meal_fraction(fraction)?
+            numerator = part
+            denominator = whole
+            if recipe.output.grams is .Some(finished) {
+                if !finished.is_positive() { fail .MissingYield }
+                grams = .Some(meal_scaled(finished, part, whole)?)
+            }
+        }
+        .Grams { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            let finished = meal_finished_grams(recipe)?
+            numerator = amount
+            denominator = finished
+            grams = .Some(amount)
+        }
+        .Kilograms { amount } => {
+            if !amount.is_positive() { fail .InvalidQuantity }
+            let finished = meal_finished_grams(recipe)?
+            let amount_grams = meal_mul_dec(amount, decimal.Decimal.ONE_THOUSAND)?
+            numerator = amount_grams
+            denominator = finished
+            grams = .Some(amount_grams)
+        }
+        .Milliliters { .. } => fail .InvalidQuantity,
+        .Liters { .. } => fail .InvalidQuantity,
+        .Portion { portion_id, count } => {
+            if !count.is_positive() { fail .InvalidQuantity }
+            let yield_count = meal_recipe_portion(recipe, portion_id)?
+            numerator = count
+            denominator = yield_count
+            if recipe.output.grams is .Some(finished) {
+                if !finished.is_positive() { fail .MissingYield }
+                grams = .Some(meal_scaled(finished, count, yield_count)?)
+            }
+        }
+    }
+    let nutrition = scale_nutrition(batch.nutrition, numerator, denominator)?
+    let estimated = batch.estimated || (recipe.output.estimated ?? false)
+    Meal.Line {
+        name: recipe.name.clone(),
+        grams,
+        total: Meal.Total { nutrition, estimated },
+    }
+}
+
+priv fn add_totals(a: Meal.Total, b: Meal.Total) -> Meal.Total fails { Meal.Error } {
+    Meal.Total {
+        nutrition: Meal.Nutrition {
+            kcal: meal_add_dec(a.nutrition.kcal, b.nutrition.kcal)?,
+            protein: meal_add_dec(a.nutrition.protein, b.nutrition.protein)?,
+            carbs: meal_add_dec(a.nutrition.carbs, b.nutrition.carbs)?,
+            fat: meal_add_dec(a.nutrition.fat, b.nutrition.fat)?,
+            fiber: meal_add_optional(a.nutrition.fiber, b.nutrition.fiber)?,
+            sugar: meal_add_optional(a.nutrition.sugar, b.nutrition.sugar)?,
+            saturated_fat: meal_add_optional(a.nutrition.saturated_fat, b.nutrition.saturated_fat)?,
+            salt: meal_add_optional(a.nutrition.salt, b.nutrition.salt)?,
+        },
+        estimated: a.estimated || b.estimated,
+    }
+}
+
+priv fn meal_round2(value: decimal.Decimal) -> decimal.Decimal {
+    value.round_dp(2) catch { std.Overflow {} => value }
+}
+
+priv fn meal_round2_optional(value: Option<decimal.Decimal>) -> Option<decimal.Decimal> {
+    match value {
+        .Some(v) => .Some(meal_round2(v)),
+        .None => .None,
+    }
+}
+
+priv fn display_total(total: Meal.Total) -> Meal.Total {
+    Meal.Total {
+        nutrition: Meal.Nutrition {
+            kcal: meal_round2(total.nutrition.kcal),
+            protein: meal_round2(total.nutrition.protein),
+            carbs: meal_round2(total.nutrition.carbs),
+            fat: meal_round2(total.nutrition.fat),
+            fiber: meal_round2_optional(total.nutrition.fiber),
+            sugar: meal_round2_optional(total.nutrition.sugar),
+            saturated_fat: meal_round2_optional(total.nutrition.saturated_fat),
+            salt: meal_round2_optional(total.nutrition.salt),
+        },
+        estimated: total.estimated,
+    }
+}

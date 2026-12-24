@@ -1,0 +1,73 @@
+namespace core
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Meal.Stream { Ingredient, Recipe, Diary }
+
+@derive(std.Json)
+pub struct Meal.Version {
+    pub id: str
+    pub revision: i64
+}
+
+@derive(std.Json)
+pub enum Meal.Change {
+    Ingredient { previous: Option<Meal.Version>, ingredient: Meal.Ingredient }
+    Recipe { previous: Option<Meal.Version>, recipe: Meal.Recipe }
+    Log { previous: Option<Meal.Version>, entry: Meal.Entry }
+    Archive { stream: Meal.Stream, previous: Meal.Version }
+}
+
+/// A complete revision, including the resolved references and the unrounded
+/// nutritional valuation at the time of writing. Removed revisions are tombstones.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Meal.Record {
+    Ingredient { id: str, revision: i64, ingredient: Meal.Ingredient }
+    Recipe { id: str, revision: i64, recipe: Meal.Recipe, lines: Vec<Meal.Line>, total: Meal.Total }
+    Logged { id: str, revision: i64, meal: Meal.Entry, lines: Vec<Meal.Line>, total: Meal.Total }
+    Removed { id: str, revision: i64 }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.Page {
+    pub items: Vec<Meal.Record>
+    pub next_cursor: Option<str>
+}
+
+pub enum Meal.Filter {
+    Ingredients(str)
+    Recipes(str)
+    Diary { start: Option<str>, end: Option<str>, kind: Option<Meal.Kind> }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Meal.GroupBy { MealType, Day }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.Group {
+    pub key: str
+    pub meal_count: u64
+    pub total: Meal.Total
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.Summary {
+    pub meal_count: u64
+    pub total: Option<Meal.Total>
+    pub groups: Vec<Meal.Group>
+}
+
+pub service Meal {
+    /// The same request id and command return the original result, even after later edits.
+    fn write(person: str, request: str, change: Meal.Change) -> Meal.Record fails { Meal.Error }
+    fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64>) -> Meal.Record fails { Meal.Error }
+    fn preview(person: str, entry: Meal.Entry) -> Meal.Details fails { Meal.Error }
+    fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error }
+    /// Half-open local calendar interval, using each meal's own recorded offset.
+    fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error }
+}

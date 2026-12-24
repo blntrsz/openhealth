@@ -1,0 +1,132 @@
+namespace core
+
+priv fn sample_food() -> Meal.Ingredient fails { std.json.Bad } {
+    std.json.decode<Meal.Ingredient>(r#"{"name":"Sugar","aliases":["Sweetener"],"nutrition":{"kcal":400,"protein":0,"fat":0,"carbs":100},"source":{"type":"llm_estimate"},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}"#)?
+}
+
+test "meal catalog survives restarts and replays the original request" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let food = sample_food()?
+        let create = Meal.Change.Ingredient { previous: .None, ingredient: food.clone() }
+        provide { Meal.Sqlite("/meal.db") } {
+            let first = Meal.write("p", "one", create)?
+            assert first is .Ingredient { .. }
+            assert Meal.list("p", .Ingredients("sweet"), .None, 1)?.items.len() == 1
+            assert (try Meal.get("other", .Ingredient, "1", .None)) is .Err(.NotFound)
+            let previous = Meal.Version { id: "1", revision: 1 }
+            let remove = Meal.Change.Archive { stream: .Ingredient, previous }
+            assert (try Meal.write("p", "one", remove)) is .Err(.Conflict)
+            assert Meal.write("p", "two", remove)? is .Removed { .. }
+        }
+        provide { Meal.Sqlite("/meal.db") } {
+            assert Meal.write("p", "one", create)? is .Ingredient { .. }
+            assert Meal.list("p", .Ingredients(""), .None, 10)?.items.is_empty()
+            assert Meal.get("p", .Ingredient, "1", .Some(1))? is .Ingredient { .. }
+            assert (try Meal.get("p", .Ingredient, "1", .None)) is .Err(.NotFound)
+        }
+    }
+}
+
+test "recipe pins ingredients and meal pins recipe across edits and local midnight" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/meal.db") } {
+        let food = sample_food()?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food.clone() })?
+        let recipe = std.json.decode<Meal.Recipe>(r#"{"name":"Sample","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":60,"portions":[{"id":"piece","name":"Piece","count":3}]}}"#)?
+        let _ = Meal.write("p", "recipe", .Recipe { previous: .None, recipe: recipe.clone() })?
+        let entry = std.json.decode<Meal.Entry>(r#"{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"recipe","recipeId":"2","quantity":{"type":"grams","amount":20}}]}"#)?
+        let preview = Meal.preview("p", entry)?
+        let expected = decimal.Decimal.parse_exact("32")?
+        assert preview.total.nutrition.kcal == expected
+        assert preview.total.estimated
+        assert preview.total.nutrition.fiber.is_none()
+        let empty = Meal.summary("p", "2026-03-01", "2026-03-02", .None)?
+        assert empty.meal_count == 0
+        assert empty.total.is_none()
+        let log = Meal.Change.Log { previous: .None, entry: entry.clone() }
+        let first = Meal.write("p", "break", log)?
+        food.portions[0].grams = decimal.Decimal.parse_exact("15")?
+        let update = Meal.Change.Ingredient { previous: .Some(Meal.Version { id: "1", revision: 1 }), ingredient: food }
+        let _ = Meal.write("p", "edit", update)?
+        assert (try Meal.write("p", "stale", update)) is .Err(.Conflict)
+        assert Meal.preview("p", entry)?.total.nutrition.kcal == expected
+        let change = Meal.Change.Recipe { previous: .Some(Meal.Version { id: "2", revision: 1 }), recipe }
+        let _ = Meal.write("p", "new", change)?
+        assert Meal.preview("p", entry)?.total.nutrition.kcal == decimal.Decimal.parse_exact("40")?
+        assert std.json.encode(Meal.write("p", "break", log)?) == std.json.encode(first)
+        let summary = Meal.summary("p", "2026-03-01", "2026-03-02", .Some(.Day))?
+        assert summary.meal_count == 1
+        assert summary.groups[0].key == "2026-03-01"
+        assert summary.groups[0].total.nutrition.kcal == expected
+        assert Meal.summary("p", "2026-02-28", "2026-03-01", .None)?.meal_count == 0
+        let _ = Meal.write("p", "twice", log)?
+        let filter = Meal.Filter.Diary { start: .None, end: .None, kind: .Some(.Snack) }
+        let page = Meal.list("p", filter, .None, 1)?
+        assert page.next_cursor.is_some()
+        assert Meal.list("p", filter, page.next_cursor, 1)?.items.len() == 1
+        assert (try Meal.list("q", filter, page.next_cursor, 1)) is .Err(.InvalidCursor)
+        let _ = Meal.write("p", "remove", .Archive { stream: .Diary, previous: Meal.Version { id: "3", revision: 1 } })?
+        let remaining = Meal.summary("p", "2026-03-01", "2026-03-02", .Some(.MealType))?
+        assert remaining.groups[0].key == "snack"
+        assert remaining.groups[0].meal_count == 1
+        assert remaining.groups[0].total.nutrition.kcal == decimal.Decimal.parse_exact("40")?
+    }
+}
+
+test "meal catalog cursor crosses SQL windows and skips archived and stale revisions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/catalog.db") } {
+        let food = sample_food()?
+        for i in 1..=20 {
+            food.name = "Food $i"
+            let _ = Meal.write("p", "$i", .Ingredient { previous: .None, ingredient: food.clone() })?
+        }
+        let page = Meal.list("p", .Ingredients("food"), .None, 17)?
+        assert page.items.len() == 17
+        assert page.next_cursor == .Some("4")
+        let _ = Meal.write("p", "remove", .Archive { stream: .Ingredient, previous: Meal.Version { id: "4", revision: 1 } })?
+        let rest = Meal.list("p", .Ingredients("food"), page.next_cursor, 17)?
+        assert rest.items.len() == 3
+        assert rest.next_cursor.is_none()
+        assert Meal.list("p", .Ingredients("Food 4"), .None, 1)?.items.is_empty()
+        assert Meal.list("p", .Ingredients("Food 1"), .None, 100)?.items.len() == 11
+    }
+}
+
+test "pancakes use cooked yield, density and unrounded batch totals" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/pancakes.db") } {
+        let foods = std.json.decode<Vec<Meal.Ingredient>>(r#"[
+            {"name":"Egg","nutrition":{"kcal":143,"protein":12.6,"carbs":0.7,"fat":9.5},"source":{"type":"product_label"},"portions":[{"id":"large","name":"Large egg","grams":50}]},
+            {"name":"Flour","nutrition":{"kcal":364,"protein":10,"carbs":76,"fat":1},"source":{"type":"product_label"}},
+            {"name":"Milk","nutrition":{"kcal":61,"protein":3.2,"carbs":4.8,"fat":3.3},"source":{"type":"product_label"},"densityGPerMl":1.03,"densityEstimated":true}
+        ]"#)?
+        for food in foods {
+            let _ = Meal.write("p", food.name, .Ingredient { previous: .None, ingredient: food.clone() })?
+        }
+        let batch = std.json.decode<Meal.Recipe>(r#"{
+            "name":"Pancakes","yield":{"grams":360,"portions":[{"id":"piece","name":"Pancake","count":6}]},
+            "ingredients":[
+                {"ingredientId":"1","quantity":{"type":"portion","portionId":"large","count":2}},
+                {"ingredientId":"2","quantity":{"type":"grams","amount":100}},
+                {"ingredientId":"3","quantity":{"type":"milliliters","amount":250}}
+            ]}"#)?
+        let invalid = batch.clone()
+        invalid.ingredients[2].quantity = .Grams { amount: decimal.Decimal.from_i64(-1) }
+        assert (try Meal.write("p", "batch", .Recipe { previous: .None, recipe: invalid })) is .Err(.InvalidQuantity)
+        let _ = Meal.write("p", "batch", .Recipe { previous: .None, recipe: batch })?
+        let _ = Meal.write("p", "sugar", .Ingredient { previous: .None, ingredient: sample_food()? })?
+        let breakfast = std.json.decode<Meal.Entry>(r#"{
+            "type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[
+                {"type":"recipe","recipeId":"4","quantity":{"type":"portion","portionId":"piece","count":2}},
+                {"type":"ingredient","ingredientId":"5","quantity":{"type":"portion","portionId":"spoon","count":1}}
+            ]}"#)?
+        let result = Meal.preview("p", breakfast)?
+        assert result.lines[0].total.estimated
+        assert result.total.nutrition.kcal == decimal.Decimal.parse_exact("269.36")?
+        assert result.total.nutrition.protein == decimal.Decimal.parse_exact("10.28")?
+        assert result.total.nutrition.carbs == decimal.Decimal.parse_exact("41.69")?
+        assert result.total.nutrition.fat == decimal.Decimal.parse_exact("6.33")?
+        breakfast.items[0] = .Recipe { recipe_id: "4", revision: .None, quantity: .Batch { fraction: "1/3" } }
+        assert Meal.preview("p", breakfast)?.total.nutrition.kcal == result.total.nutrition.kcal
+        breakfast.items[0] = .Recipe { recipe_id: "4", revision: .None, quantity: .Grams { amount: decimal.Decimal.from_i64(120) } }
+        assert Meal.preview("p", breakfast)?.total.nutrition.kcal == result.total.nutrition.kcal
+    }
+}

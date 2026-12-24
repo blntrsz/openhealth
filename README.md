@@ -1,6 +1,6 @@
 # OpenHealth
 
-The Blood workspace contains a local stdio MCP server for [weight](wiki/concepts/weight.md) and [laboratory reports](wiki/concepts/lab.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
+The Blood workspace contains a local stdio MCP server for [weight](wiki/concepts/weight.md), [laboratory reports](wiki/concepts/lab.md) and [meals](wiki/concepts/meal.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
 
 ## Run
 
@@ -79,3 +79,53 @@ Every tool takes `personId`. Treat report IDs and cursors as opaque strings. Use
 List, history, search and flagged accept `limit` (1–100 reports) and `cursor`. Follow `nextCursor` until null. An entry's `count` is the report's total observation count. Only the matching observations appear in filtered reads. A page may end early to bound the response size.
 
 See [lab rules](wiki/concepts/lab.md) for identity, corrections, ranges and limits. Run `blood test packages/core/lab/` and `blood test apps/mcp/` from `openhealth/` for targeted tests.
+
+## Meal tools
+
+Search the person's catalog before creating an ingredient or recipe. Use `source.type: "llm_estimate"` for estimated nutrition. Supply decimals as numbers or decimal strings; responses use strings. The server calculates totals. See [meal rules](wiki/concepts/meal.md) for missing nutrients, cooked yield, revisions and dates.
+
+| Tools | Arguments in addition to `personId` |
+|---|---|
+| `ingredient.create`, `recipe.create`, `meal.log` | `requestId` and the corresponding `ingredient`, `recipe` or `meal` |
+| `ingredient.update`, `recipe.update`, `meal.adjust` | Same as creation plus `id` and current `revision`; replace the whole definition |
+| `ingredient.archive`, `recipe.archive`, `meal.retract` | `requestId`, `id`, `revision` |
+| `ingredient.get`, `recipe.get`, `meal.get` | `id`, optionally a historical `revision` |
+| `ingredient.search`, `recipe.search` | `query` (empty for all), optional `cursor`, `limit` |
+| `meal.preview` | `meal`; no write |
+| `meal.list` | Optional `from`, `to`, `type`, `cursor`, `limit` |
+| `meal.summary` | `from`, `to`, optional `groupBy` (`day` or `mealType`) |
+
+Use a fresh request ID for each write and reuse it for retries. Pass `nextCursor` as `cursor` with the same filters until null. Limits are 1–100. Dates are local calendar days in `[from, to)`.
+
+Synthetic `ingredient.create` arguments:
+
+```json
+{
+  "personId": "demo",
+  "requestId": "demo-sugar",
+  "ingredient": {
+    "name": "White sugar",
+    "nutrition": {"kcal": 400, "protein": 0, "carbs": 100, "fat": 0},
+    "source": {"type": "llm_estimate"},
+    "portions": [{"id": "spoon", "name": "Tablespoon", "grams": 12, "estimated": true}]
+  }
+}
+```
+
+For `meal.log`, substitute the returned ingredient ID. Omit `requestId` for `meal.preview`.
+
+```json
+{
+  "personId": "demo",
+  "requestId": "demo-breakfast",
+  "meal": {
+    "type": "breakfast",
+    "eatenAt": "2026-03-01T08:30:00+01:00",
+    "items": [
+      {"type": "ingredient", "ingredientId": "1", "quantity": {"type": "portion", "portionId": "spoon", "count": 1.5}}
+    ]
+  }
+}
+```
+
+A recipe takes `name`, `ingredients` (each with `ingredientId`, optional `revision` and `quantity`) and `yield`, for example `{"grams":360,"portions":[{"id":"piece","name":"Pancake","count":6}]}`. Consume it with `{"type":"recipe","recipeId":"2","quantity":{"type":"batch","fraction":"1/3"}}` in the meal's `items`. Ingredient quantities support grams, kilograms, milliliters, liters and named portions. Recipe quantities support mass, named servings and batch fractions.

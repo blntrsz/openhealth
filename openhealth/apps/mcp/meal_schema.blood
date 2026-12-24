@@ -1,0 +1,331 @@
+namespace openhealth.mcp
+
+priv fn meal_decimal(description: str) -> str {
+    "{\"description\":\"${description}\",\"oneOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]}"
+}
+
+priv fn meal_person_id() -> str {
+    r#"{"type":"string","minLength":1,"description":"Person identifier that owns the record."}"#
+}
+
+priv fn meal_request_id() -> str {
+    r#"{"type":"string","minLength":1,"description":"Required replay key. Identical retries return the original receipt."}"#
+}
+
+priv fn meal_id() -> str {
+    r#"{"type":"string","minLength":1,"description":"Record identifier."}"#
+}
+
+priv fn meal_revision_required() -> str {
+    r#"{"type":"integer","minimum":1,"description":"Current record revision for optimistic concurrency."}"#
+}
+
+priv fn meal_revision_optional() -> str {
+    r#"{"type":"integer","minimum":1,"description":"Optional specific revision to read; omit for the current revision."}"#
+}
+
+priv fn meal_source() -> str {
+    r#"{"type":"object","additionalProperties":false,"required":["type"],"properties":{
+        "type":{"enum":["llm_estimate","product_label","food_database","user_provided"],"description":"Provenance of the nutrition data: llm_estimate, product_label, food_database, or user_provided."},
+        "note":{"type":"string","description":"Optional provenance note such as a product or label reference."}
+    }}"#
+}
+
+priv fn meal_nutrition() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["kcal","protein","carbs","fat"],"properties":{
+        "kcal":__KCAL__,
+        "protein":__PROTEIN__,
+        "carbs":__CARBS__,
+        "fat":__FAT__,
+        "fiber":__FIBER__,
+        "sugar":__SUGAR__,
+        "saturatedFat":__SATFAT__,
+        "salt":__SALT__
+    }}"#
+    s = s.replace("__KCAL__", meal_decimal("Energy in kilocalories per 100 g of edible ingredient."))
+    s = s.replace("__PROTEIN__", meal_decimal("Protein in grams per 100 g of edible ingredient."))
+    s = s.replace("__CARBS__", meal_decimal("Carbohydrate in grams per 100 g of edible ingredient."))
+    s = s.replace("__FAT__", meal_decimal("Fat in grams per 100 g of edible ingredient."))
+    s = s.replace("__FIBER__", meal_decimal("Optional dietary fiber in grams per 100 g."))
+    s = s.replace("__SUGAR__", meal_decimal("Optional sugar in grams per 100 g."))
+    s = s.replace("__SATFAT__", meal_decimal("Optional saturated fat in grams per 100 g."))
+    s.replace("__SALT__", meal_decimal("Optional salt in grams per 100 g."))
+}
+
+priv fn meal_portion() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["id","name","grams"],"properties":{
+        "id":{"type":"string","minLength":1,"description":"Portion id, unique within the ingredient."},
+        "name":{"type":"string","minLength":1,"description":"Human-readable portion name such as slice or cup."},
+        "grams":__GRAMS__,
+        "estimated":{"type":"boolean","description":"Whether grams is estimated rather than measured."}
+    }}"#
+    s.replace("__GRAMS__", meal_decimal("Edible grams in one portion."))
+}
+
+priv fn meal_ingredient() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["name","nutrition","source"],"properties":{
+        "name":{"type":"string","minLength":1,"description":"Ingredient name."},
+        "nutrition":__NUTRITION__,
+        "source":__SOURCE__,
+        "brand":{"type":"string","description":"Optional brand name."},
+        "aliases":{"type":"array","items":{"type":"string"},"description":"Optional alternate names or search aliases."},
+        "portions":{"type":"array","items":__PORTION__,"description":"Optional household portions with gram weights."},
+        "densityGPerMl":__DENSITY__,
+        "densityEstimated":{"type":"boolean","description":"Whether density is estimated rather than measured."}
+    }}"#
+    s = s.replace("__NUTRITION__", meal_nutrition())
+    s = s.replace("__SOURCE__", meal_source())
+    s = s.replace("__PORTION__", meal_portion())
+    s.replace("__DENSITY__", meal_decimal("Optional density in grams per milliliter for volume-to-mass conversion."))
+}
+
+priv fn meal_ingredient_quantity() -> str {
+    let s = r#"{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"grams"},"amount":__GRAMS__}},
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"kilograms"},"amount":__KILOGRAMS__}},
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"milliliters"},"amount":__MILLILITERS__}},
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"liters"},"amount":__LITERS__}},
+        {"type":"object","additionalProperties":false,"required":["type","portionId","count"],"properties":{
+            "type":{"const":"portion"},
+            "portionId":{"type":"string","minLength":1,"description":"Id of a portion declared on the ingredient."},
+            "count":__COUNT__}}
+    ]}"#
+    s = s.replace("__GRAMS__", meal_decimal("Amount in grams."))
+    s = s.replace("__KILOGRAMS__", meal_decimal("Amount in kilograms."))
+    s = s.replace("__MILLILITERS__", meal_decimal("Volume in milliliters."))
+    s = s.replace("__LITERS__", meal_decimal("Volume in liters."))
+    s.replace("__COUNT__", meal_decimal("Number of portions."))
+}
+
+priv fn meal_recipe_quantity() -> str {
+    let s = r#"{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"grams"},"amount":__GRAMS__}},
+        {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+            "type":{"const":"kilograms"},"amount":__KILOGRAMS__}},
+        {"type":"object","additionalProperties":false,"required":["type","portionId","count"],"properties":{
+            "type":{"const":"portion"},
+            "portionId":{"type":"string","minLength":1,"description":"Id of a serving declared in the recipe yield."},
+            "count":__COUNT__}},
+        {"type":"object","additionalProperties":false,"required":["type","fraction"],"properties":{
+            "type":{"const":"batch"},
+            "fraction":{"type":"string","minLength":1,"description":"Fraction of the recipe batch, such as 1/2 or 0.5."}}}
+    ]}"#
+    s = s.replace("__GRAMS__", meal_decimal("Amount in grams."))
+    s = s.replace("__KILOGRAMS__", meal_decimal("Amount in kilograms."))
+    s.replace("__COUNT__", meal_decimal("Number of yield portions."))
+}
+
+priv fn meal_component() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["ingredientId","quantity"],"properties":{
+        "ingredientId":{"type":"string","minLength":1,"description":"Ingredient id referenced by this recipe component."},
+        "revision":{"type":"integer","minimum":1,"description":"Optional ingredient revision; omit for the current revision."},
+        "quantity":__QUANTITY__
+    }}"#
+    s.replace("__QUANTITY__", meal_ingredient_quantity())
+}
+
+priv fn meal_serving() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["id","name","count"],"properties":{
+        "id":{"type":"string","minLength":1,"description":"Serving id, unique within the recipe yield."},
+        "name":{"type":"string","minLength":1,"description":"Human-readable serving name such as bowl or slice."},
+        "count":__COUNT__
+    }}"#
+    s.replace("__COUNT__", meal_decimal("Number of servings represented by this yield portion."))
+}
+
+priv fn meal_yield() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"properties":{
+        "grams":__GRAMS__,
+        "portions":{"type":"array","items":__SERVING__,"description":"Optional named serving portions produced by the recipe."},
+        "estimated":{"type":"boolean","description":"Whether the yield is estimated rather than measured."}
+    }}"#
+    s = s.replace("__GRAMS__", meal_decimal("Optional total edible yield in grams."))
+    s.replace("__SERVING__", meal_serving())
+}
+
+priv fn meal_recipe() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["name","ingredients","yield"],"properties":{
+        "name":{"type":"string","minLength":1,"description":"Recipe name."},
+        "ingredients":{"type":"array","minItems":1,"items":__COMPONENT__,"description":"Ingredient components in the recipe."},
+        "yield":__YIELD__
+    }}"#
+    s = s.replace("__COMPONENT__", meal_component())
+    s.replace("__YIELD__", meal_yield())
+}
+
+priv fn meal_item() -> str {
+    let s = r#"{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type","ingredientId","quantity"],"properties":{
+            "type":{"const":"ingredient"},
+            "ingredientId":{"type":"string","minLength":1,"description":"Ingredient id consumed directly."},
+            "revision":{"type":"integer","minimum":1,"description":"Optional ingredient revision; omit for the current revision."},
+            "quantity":__INGREDIENT_QUANTITY__}},
+        {"type":"object","additionalProperties":false,"required":["type","recipeId","quantity"],"properties":{
+            "type":{"const":"recipe"},
+            "recipeId":{"type":"string","minLength":1,"description":"Recipe id consumed as part of the meal."},
+            "revision":{"type":"integer","minimum":1,"description":"Optional recipe revision; omit for the current revision."},
+            "quantity":__RECIPE_QUANTITY__}}
+    ]}"#
+    s = s.replace("__INGREDIENT_QUANTITY__", meal_ingredient_quantity())
+    s.replace("__RECIPE_QUANTITY__", meal_recipe_quantity())
+}
+
+priv fn meal_entry() -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"required":["type","eatenAt","items"],"properties":{
+        "type":{"enum":["breakfast","lunch","dinner","snack"],"description":"Meal type: breakfast, lunch, dinner, or snack."},
+        "eatenAt":{"type":"string","format":"date-time","description":"When the meal was eaten as an RFC 3339 timestamp with an offset."},
+        "items":{"type":"array","minItems":1,"items":__ITEM__,"description":"Ingredients and recipes consumed in this meal."}
+    }}"#
+    s.replace("__ITEM__", meal_item())
+}
+
+priv fn meal_search_fields() -> str {
+    r#","query":{"type":"string","description":"Search text. May be empty to list all records."},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum number of items per page (1-100)."},"cursor":{"type":"string","description":"Opaque nextCursor returned by the previous page."}"#
+}
+
+priv fn meal_get_fields() -> str {
+    r#","id":__ID__,"revision":__REVISION__"#
+        .replace("__ID__", meal_id())
+        .replace("__REVISION__", meal_revision_optional())
+}
+
+priv fn meal_archive_fields() -> str {
+    r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__ID__", meal_id())
+        .replace("__REVISION__", meal_revision_required())
+}
+
+priv fn meal_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+    let schema = r#"{"type":"object","additionalProperties":false,"required":["personId"__REQUIRED__],"properties":{"personId":__PERSON_ID____FIELDS__}}"#
+    mcp.Schema.parse(
+        schema
+            .replace("__REQUIRED__", required)
+            .replace("__PERSON_ID__", meal_person_id())
+            .replace("__FIELDS__", fields),
+    )?
+}
+
+priv fn add_meal_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+    let ingredient = meal_ingredient()
+    let recipe = meal_recipe()
+    let entry = meal_entry()
+    let write_ingredient = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"ingredient":__INGREDIENT__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__ID__", meal_id())
+        .replace("__REVISION__", meal_revision_required())
+        .replace("__INGREDIENT__", ingredient)
+    let write_recipe = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"recipe":__RECIPE__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__ID__", meal_id())
+        .replace("__REVISION__", meal_revision_required())
+        .replace("__RECIPE__", recipe)
+    let create_ingredient = r#","requestId":__REQUEST_ID__,"ingredient":__INGREDIENT__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__INGREDIENT__", ingredient)
+    let create_recipe = r#","requestId":__REQUEST_ID__,"recipe":__RECIPE__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__RECIPE__", recipe)
+    let log_meal = r#","requestId":__REQUEST_ID__,"meal":__MEAL__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__MEAL__", entry)
+    let preview_meal = r#","meal":__MEAL__"#.replace("__MEAL__", entry)
+    let adjust_meal = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"meal":__MEAL__"#
+        .replace("__REQUEST_ID__", meal_request_id())
+        .replace("__ID__", meal_id())
+        .replace("__REVISION__", meal_revision_required())
+        .replace("__MEAL__", entry)
+    let list_meal = r#","from":{"type":"string","format":"date","description":"Inclusive start local date in YYYY-MM-DD format."},"to":{"type":"string","format":"date","description":"Exclusive end local date in YYYY-MM-DD format."},"type":{"enum":["breakfast","lunch","dinner","snack"],"description":"Optional meal type filter."},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum number of meals per page (1-100)."},"cursor":{"type":"string","description":"Opaque nextCursor returned by the previous page."}"#
+    let summary_meal = r#","from":{"type":"string","format":"date","description":"Inclusive start local date in YYYY-MM-DD format."},"to":{"type":"string","format":"date","description":"Exclusive end local date in YYYY-MM-DD format."},"groupBy":{"enum":["mealType","day"],"description":"Optional grouping: mealType or day."}"#
+
+    tools.push(mcp.Tool.new(
+        "ingredient.create",
+        "Create a reusable ingredient with nutrients per 100 g, provenance, optional portions and density. Identical requestId retries replay the original receipt.",
+        meal_schema(r#","requestId","ingredient""#, create_ingredient)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "ingredient.update",
+        "Replace a complete ingredient using the current revision. Give a new requestId for each distinct write.",
+        meal_schema(r#","requestId","id","revision","ingredient""#, write_ingredient)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "ingredient.get",
+        "Read an ingredient and its current revision, or a specific revision when provided.",
+        meal_schema(r#","id""#, meal_get_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "ingredient.search",
+        "Search ingredients by name, aliases or brand. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
+        meal_schema(r#","query""#, meal_search_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "ingredient.archive",
+        "Archive an ingredient using its current revision, preserving history. Requires a replay requestId.",
+        meal_schema(r#","requestId","id","revision""#, meal_archive_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "recipe.create",
+        "Create a reusable recipe from ingredient components and a yield. Quantities for ingredients use grams, kilograms, milliliters, liters or declared portions. Identical requestId retries replay the original receipt.",
+        meal_schema(r#","requestId","recipe""#, create_recipe)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "recipe.update",
+        "Replace a complete recipe using the current revision. Give a new requestId for each distinct write.",
+        meal_schema(r#","requestId","id","revision","recipe""#, write_recipe)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "recipe.get",
+        "Read a recipe and its current revision, or a specific revision when provided.",
+        meal_schema(r#","id""#, meal_get_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "recipe.search",
+        "Search recipes by name. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
+        meal_schema(r#","query""#, meal_search_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "recipe.archive",
+        "Archive a recipe using its current revision, preserving history. Requires a replay requestId.",
+        meal_schema(r#","requestId","id","revision""#, meal_archive_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.log",
+        "Record one meal atomically. Use RFC 3339 eatenAt with an offset, tagged ingredients or recipes, and requestId as the replay key. Identical retries return the original receipt.",
+        meal_schema(r#","requestId","meal""#, log_meal)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.preview",
+        "Calculate meal lines and nutrient totals without saving the meal. Use the same meal input shape as meal.log.",
+        meal_schema(r#","meal""#, preview_meal)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.adjust",
+        "Replace a complete meal by id using its current revision. Give a new requestId for each distinct write.",
+        meal_schema(r#","requestId","id","revision","meal""#, adjust_meal)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.retract",
+        "Retract a meal from active views using its current revision, preserving event history. Requires a replay requestId.",
+        meal_schema(r#","requestId","id","revision""#, meal_archive_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.get",
+        "Read a meal and its current revision, or a specific revision when provided.",
+        meal_schema(r#","id""#, meal_get_fields())?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.list",
+        "List meals newest first. from is inclusive and to is exclusive; both are local YYYY-MM-DD days. Optionally filter by meal type and pass nextCursor as cursor for the next page.",
+        meal_schema("", list_meal)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "meal.summary",
+        "Summarize nutrients over the half-open local date range from inclusive to exclusive. Optionally group by mealType or day.",
+        meal_schema(r#","from","to""#, summary_meal)?,
+    ))
+}

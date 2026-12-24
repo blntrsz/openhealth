@@ -1,0 +1,181 @@
+namespace core
+
+priv fn meal_match(record: Meal.Record, query: str, kind: Option<Meal.Kind>) -> bool {
+    match record {
+        .Ingredient { ingredient, .. } => {
+            if std.text.lower(ingredient.name).contains(query) || std.text.lower(ingredient.brand ?? "").contains(query) { return true }
+            for alias in ingredient.aliases {
+                if std.text.lower(alias).contains(query) { return true }
+            }
+            false
+        }
+        .Recipe { recipe, .. } => std.text.lower(recipe.name).contains(query)
+        .Logged { meal, .. } => kind.is_none() || kind == .Some(meal.kind)
+        .Removed { .. } => false
+    }
+}
+
+priv fn day_param(date: Option<str>) -> bsqlite.OwnedVal {
+    match date { .Some(s) => bsqlite.OwnedVal.text(s), .None => .Null }
+}
+
+priv fn meal_page(mut db: bsqlite.Database, person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64)
+    -> Meal.Page needs { std.sys.Fs } fails { Meal.Error } {
+    meal_key(person)?
+    if limit < 1 || limit > 100 { fail .InvalidInput }
+    let stream = match filter {
+        .Ingredients(_) => "ingredient"
+        .Recipes(_) => "recipe"
+        .Diary { .. } => "meal"
+    }
+    let query = ""
+    let lower: bsqlite.OwnedVal = .Null
+    let upper: bsqlite.OwnedVal = .Null
+    let selected: Option<Meal.Kind> = .None
+    match filter {
+        .Ingredients(q) => query = std.text.lower(q.trim())
+        .Recipes(q) => query = std.text.lower(q.trim())
+        .Diary { start, end, kind } => {
+            meal_window(start, end)?
+            lower = day_param(start)
+            upper = day_param(end)
+            selected = kind
+        }
+    }
+    let before: bsqlite.OwnedVal = .Null
+    let tie: bsqlite.OwnedVal = .Null
+    if cursor is .Some(key) {
+        let n = std.num.parse_i64(key) catch { _ => fail .InvalidCursor }
+        if n < 1 || "$n" != key { fail .InvalidCursor }
+        let edge = meal_rows(mut db, "SELECT sort_ns FROM meal_events WHERE person=? AND stream=? AND seq=?",
+            [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(stream), .Int(n)])?
+        if edge.is_empty() { fail .InvalidCursor }
+        before = edge.rows[0].vals[0].clone()
+        tie = .Int(n)
+    }
+    let items: Vec<Meal.Record> = []
+    let last: Option<str> = .None
+    let bytes: u64 = 0
+    while true {
+        let rows = meal_rows(mut db, """
+            SELECT e.seq,e.sort_ns,e.body FROM meal_events e LEFT JOIN meal_events newer
+            ON newer.person=e.person AND newer.stream=e.stream AND newer.entity=e.entity AND newer.revision>e.revision
+            WHERE e.person=?1 AND e.stream=?2 AND e.removed=0 AND newer.seq IS NULL
+            AND (?3 IS NULL OR e.sort_ns < ?3 OR (e.sort_ns=?3 AND e.seq < ?4))
+            AND (?5 IS NULL OR e.day>=?5) AND (?6 IS NULL OR e.day<?6)
+            ORDER BY e.sort_ns DESC,e.seq DESC LIMIT 16
+            """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(stream), before.clone(), tie.clone(), lower.clone(), upper.clone()])?
+        for row in rows.rows {
+            let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+            before = row.vals[1].clone()
+            tie = .Int(seq)
+            let record = read_record(row.vals[2])?
+            if !meal_match(record, query, selected) { continue }
+            bytes += std.json.encode(record).len()
+            if items.len() == limit || (!items.is_empty() && bytes > 524288) {
+                return Meal.Page { items, next_cursor: last }
+            }
+            last = .Some("$seq")
+            items.push(move record)
+        }
+        if rows.len() < 16 { break }
+    }
+    Meal.Page { items, next_cursor: .None }
+}
+
+priv fn meal_summary(mut db: bsqlite.Database, person: str, start: str, end: str, group: Option<Meal.GroupBy>)
+    -> Meal.Summary needs { std.sys.Fs } fails { Meal.Error } {
+    let filter = Meal.Filter.Diary { start: .Some(start.clone()), end: .Some(end.clone()), kind: .None }
+    let cursor: Option<str> = .None
+    let result = Meal.Summary { meal_count: 0, total: .None, groups: [] }
+    let index: Map<str, u64> = Map.new()
+    while true {
+        let page = meal_page(mut db, person, filter, cursor, 100)?
+        for item in page.items {
+            let .Logged { meal, total, .. } = item else { fail .Storage }
+            result.meal_count += 1
+            result.total = match result.total {
+                .None => .Some(total.clone())
+                .Some(sum) => .Some(add_totals(sum, total)?)
+            }
+            let .Some(by) = group else { continue }
+            let key = match by {
+                .Day => meal.eaten_at[0..10].clone()
+                .MealType => match meal.kind {
+                    .Breakfast => "breakfast"
+                    .Lunch => "lunch"
+                    .Dinner => "dinner"
+                    .Snack => "snack"
+                }
+            }
+            if index.lookup(key) is .Some(i) {
+                let sum = add_totals(result.groups[i].total, total)?
+                result.groups[i].total = sum
+                result.groups[i].meal_count += 1
+            } else {
+                index.insert(key.clone(), result.groups.len())
+                result.groups.push(Meal.Group { key, meal_count: 1, total: total.clone() })
+            }
+        }
+        cursor = page.next_cursor
+        if cursor.is_none() { break }
+    }
+    if result.total is .Some(t) { result.total = .Some(display_total(t)) }
+    for g in mut result.groups { g.total = display_total(g.total) }
+    result
+}
+
+priv fn display_lines(lines: Vec<Meal.Line>) -> Vec<Meal.Line> {
+    let out = lines.clone()
+    for line in mut out { line.total = display_total(line.total) }
+    out
+}
+
+priv fn display_record(record: Meal.Record) -> Meal.Record {
+    match record {
+        .Recipe { id, revision, recipe, lines, total } =>
+            .Recipe { id: id.clone(), revision, recipe: recipe.clone(), lines: display_lines(lines), total: display_total(total) }
+        .Logged { id, revision, meal, lines, total } =>
+            .Logged { id: id.clone(), revision, meal: meal.clone(), lines: display_lines(lines), total: display_total(total) }
+        _ => record.clone()
+    }
+}
+
+pub layer Meal.Sqlite(path: str): Meal needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
+    let connection: std.sync.Mutex<bsqlite.Database> = open_meals(path)?
+    defer close_meals(move connection)
+
+    fn write(person: str, request: str, change: Meal.Change) -> Meal.Record fails { Meal.Error } {
+        connection.with { mut db => display_record(write_meal(mut db, person, request, change)?) }
+    }
+    fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64>) -> Meal.Record fails { Meal.Error } {
+        connection.with { mut db => display_record(lookup_meal(mut db, person, stream, id, revision)?) }
+    }
+    fn preview(person: str, entry: Meal.Entry) -> Meal.Details fails { Meal.Error } {
+        connection.with { mut db =>
+            let _ = db.exec("BEGIN") catch { _ => fail Meal.Error.Storage }
+            let result = try resolve_meal(mut db, person, entry)
+            rollback_meal(mut db)?
+            let details = match result { .Ok(value) => value, .Err(e) => fail e }
+            Meal.Details { entry: details.entry, lines: display_lines(details.lines), total: display_total(details.total) }
+        }
+    }
+    fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error } {
+        connection.with { mut db =>
+            let _ = db.exec("BEGIN") catch { _ => fail Meal.Error.Storage }
+            let result = try meal_page(mut db, person, filter, cursor, limit)
+            rollback_meal(mut db)?
+            let page = match result { .Ok(value) => value, .Err(e) => fail e }
+            for item in mut page.items { item = display_record(item) }
+            page
+        }
+    }
+    fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error } {
+        connection.with { mut db =>
+            let _ = db.exec("BEGIN") catch { _ => fail Meal.Error.Storage }
+            let result = try meal_summary(mut db, person, start, end, group)
+            rollback_meal(mut db)?
+            match result { .Ok(value) => value, .Err(e) => fail e }
+        }
+    }
+}

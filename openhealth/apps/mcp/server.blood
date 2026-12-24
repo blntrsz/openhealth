@@ -53,6 +53,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         mcp.Tool.new("weight.list", "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.", move list),
     ]
     add_lab_tools(mut tools)?
+    add_meal_tools(mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
 }
@@ -82,7 +83,11 @@ priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call)
-    needs { core.weight.Weight, core.Lab } {
+    needs { core.weight.Weight, core.Lab, core.Meal } {
+    if call.name.starts_with("meal.") || call.name.starts_with("ingredient.") || call.name.starts_with("recipe.") {
+        let _ = session.reply_tool(call.id, handle_food(call))
+        return
+    }
     if call.name.starts_with("lab.") {
         let _ = session.reply_tool(call.id, handle_lab(call))
         return

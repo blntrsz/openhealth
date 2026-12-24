@@ -1,0 +1,154 @@
+namespace core
+
+@derive(Copy, Show)
+pub enum Meal.Error {
+    InvalidInput, InvalidTime, InvalidNutrition, InvalidQuantity, MissingDensity,
+    MissingYield, UnknownPortion, Overflow, NotFound, Conflict, InvalidCursor, Storage
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Meal.Kind { Breakfast, Lunch, Dinner, Snack }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Meal.Origin { LlmEstimate, ProductLabel, FoodDatabase, UserProvided }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Meal.Source {
+    @std.Json(rename: "type")
+    pub origin: Meal.Origin
+    @std.Json(omit_empty)
+    pub note: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Meal.Nutrition {
+    pub kcal: decimal.Decimal
+    pub protein: decimal.Decimal
+    pub carbs: decimal.Decimal
+    pub fat: decimal.Decimal
+    @std.Json(omit_empty)
+    pub fiber: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub sugar: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub saturated_fat: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub salt: Option<decimal.Decimal>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Meal.Portion {
+    pub id: str
+    pub name: str
+    pub grams: decimal.Decimal
+    @std.Json(omit_empty)
+    pub estimated: Option<bool>
+}
+
+/// Nutrients are always per 100 g of edible ingredient.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Meal.Ingredient {
+    pub name: str
+    pub nutrition: Meal.Nutrition
+    pub source: Meal.Source
+    @std.Json(omit_empty)
+    pub brand: Option<str>
+    @std.Json(omit_empty)
+    pub aliases: Vec<str>
+    @std.Json(omit_empty)
+    pub portions: Vec<Meal.Portion>
+    @std.Json(omit_empty)
+    pub density_g_per_ml: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub density_estimated: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Meal.Quantity {
+    Grams { amount: decimal.Decimal }
+    Kilograms { amount: decimal.Decimal }
+    Milliliters { amount: decimal.Decimal }
+    Liters { amount: decimal.Decimal }
+    Portion { portion_id: str, count: decimal.Decimal }
+    Batch { fraction: str }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Meal.Component {
+    pub ingredient_id: str
+    @std.Json(omit_empty)
+    pub revision: Option<i64>
+    pub quantity: Meal.Quantity
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Meal.Serving {
+    pub id: str
+    pub name: str
+    pub count: decimal.Decimal
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Meal.Yield {
+    @std.Json(omit_empty)
+    pub grams: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub portions: Vec<Meal.Serving>
+    @std.Json(omit_empty)
+    pub estimated: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Meal.Recipe {
+    pub name: str
+    pub ingredients: Vec<Meal.Component>
+    @std.Json(rename: "yield")
+    pub output: Meal.Yield
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Meal.Item {
+    Ingredient { ingredient_id: str, @std.Json(omit_empty) revision: Option<i64>, quantity: Meal.Quantity }
+    Recipe { recipe_id: str, @std.Json(omit_empty) revision: Option<i64>, quantity: Meal.Quantity }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Meal.Entry {
+    @std.Json(rename: "type")
+    pub kind: Meal.Kind
+    pub eaten_at: str
+    pub items: Vec<Meal.Item>
+}
+
+@derive(std.Json)
+pub struct Meal.Total {
+    pub nutrition: Meal.Nutrition
+    pub estimated: bool
+}
+
+@derive(std.Json)
+pub struct Meal.Line {
+    pub name: str
+    pub grams: Option<decimal.Decimal>
+    pub total: Meal.Total
+}
+
+@derive(std.Json)
+pub struct Meal.Details {
+    pub entry: Meal.Entry
+    pub lines: Vec<Meal.Line>
+    pub total: Meal.Total
+}

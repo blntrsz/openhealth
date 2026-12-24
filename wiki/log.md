@@ -19,3 +19,7 @@ Documented [report ingestion and revision rules](concepts/lab.md) with [syntheti
 ## [2026-12-24] decision | Local lab workflow
 
 The project owner accepted the [current limits on PDF extraction, terminology, encryption and access control](concepts/lab.md#accepted-limitations).
+
+## [2026-12-24] implementation | Meals
+
+Recorded [meal diary rules](concepts/meal.md), [sources](sources/meal.md) and [MCP examples](../README.md#meal-tools).

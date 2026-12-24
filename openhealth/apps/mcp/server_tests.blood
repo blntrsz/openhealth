@@ -1,7 +1,7 @@
 namespace openhealth.mcp
 
 priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight, core.Lab } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
@@ -12,7 +12,7 @@ priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db") } {
         let session = new_session()?
         let person = r#"{"personId":"demo"}"#
         let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
@@ -42,7 +42,7 @@ priv struct LabPayload {
 }
 
 test "lab tools share a file with weight and preserve the original report on retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db") } {
         let session = new_session()?
         let person = r#"{"personId":"demo"}"#
         let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
@@ -68,5 +68,26 @@ test "lab tools share a file with weight and preserve the original report on ret
         assert invoke(mut session, "lab.retract", removal)?.contains(r#""revision":3"#)
         assert invoke(mut session, "lab.getLatest", query)?.contains(r#""item":null"#)
         assert invoke(mut session, "weight.getLatest", person)?.contains(r#""kg":70"#)
+    }
+}
+
+test "MCP meal tools preserve pinned portions and retry without double counting" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db") } {
+        let session = new_session()?
+        let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
+        assert invoke(mut session, "ingredient.create", food)?.contains(r#""revision":1"#)
+        let recipe = r#"{"personId":"demo","requestId":"recipe","recipe":{"name":"Batch","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{}}}"#
+        assert invoke(mut session, "recipe.create", recipe)?.contains(r#""id":"2""#)
+        let log = r#"{"personId":"demo","requestId":"meal","meal":{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"2","quantity":{"type":"batch","fraction":"1/3"}}]}}"#
+        let receipt = invoke(mut session, "meal.log", log)?
+        assert receipt.contains(r#""estimated":true"#)
+        assert invoke(mut session, "meal.log", log)? == receipt
+        let query = r#"{"personId":"demo","from":"2026-03-01","to":"2026-03-02","groupBy":"mealType"}"#
+        let summary = invoke(mut session, "meal.summary", query)?
+        assert summary.contains(r#""mealCount":1"#)
+        assert summary.contains(r#""key":"breakfast""#)
+        assert summary.contains(r#""kcal":"32"#)
+        assert invoke(mut session, "meal.log", log.replace("1/3", "1/2"))?.contains(r#""isError":true"#)
+        assert invoke(mut session, "meal.list", r#"{"personId":"other"}"#)?.contains(r#""items":[]"#)
     }
 }

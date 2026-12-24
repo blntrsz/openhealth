@@ -1,0 +1,295 @@
+namespace core
+
+priv fn num(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } {
+    decimal.Decimal.parse(s)?
+}
+
+priv fn ingredient() -> Meal.Ingredient fails { std.Malformed, std.Overflow } {
+    Meal.Ingredient {
+        name: "Rolled oats",
+        nutrition: Meal.Nutrition {
+            kcal: num("389")?,
+            protein: num("13.2")?,
+            carbs: num("66.3")?,
+            fat: num("6.5")?,
+            fiber: .Some(num("10.6")?),
+            sugar: .Some(num("1.0")?),
+            saturated_fat: .Some(num("1.2")?),
+            salt: .None,
+        },
+        source: Meal.Source { origin: Meal.Origin.UserProvided, note: .Some("dry oats") },
+        brand: .Some("Example Mill"),
+        aliases: ["oatmeal"],
+        portions: [
+            Meal.Portion { id: "cup", name: "cup", grams: num("80")?, estimated: .Some(true) },
+            Meal.Portion { id: "tbsp", name: "tablespoon", grams: num("5")?, estimated: .None },
+        ],
+        density_g_per_ml: .Some(num("0.4")?),
+        density_estimated: .Some(true),
+    }
+}
+
+priv fn recipe() -> Meal.Recipe fails { std.Malformed, std.Overflow } {
+    Meal.Recipe {
+        name: "Porridge",
+        ingredients: [
+            Meal.Component {
+                ingredient_id: "oats",
+                revision: .Some(1),
+                quantity: Meal.Quantity.Grams { amount: num("80")? },
+            },
+        ],
+        output: Meal.Yield {
+            grams: .Some(num("600")?),
+            portions: [
+                Meal.Serving { id: "serving", name: "serving", count: num("2")? },
+                Meal.Serving { id: "bowl", name: "bowl", count: num("2")? },
+            ],
+            estimated: .Some(true),
+        },
+    }
+}
+
+priv fn entry() -> Meal.Entry fails { std.Malformed, std.Overflow } {
+    Meal.Entry {
+        kind: Meal.Kind.Breakfast,
+        eaten_at: "2025-01-02T03:04:05Z",
+        items: [
+            Meal.Item.Ingredient {
+                ingredient_id: "oats",
+                revision: .None,
+                quantity: Meal.Quantity.Grams { amount: num("40")? },
+            },
+        ],
+    }
+}
+
+test "meal_key requires trimmed nonblank bounded keys without NUL" {
+    let _ = meal_key("oats")?
+    let _ = meal_key(std.text.repeat("a", 256))?
+    assert (try meal_key("")) is .Err(.InvalidInput)
+    assert (try meal_key("   ")) is .Err(.InvalidInput)
+    assert (try meal_key(" oats")) is .Err(.InvalidInput)
+    assert (try meal_key("oats ")) is .Err(.InvalidInput)
+    assert (try meal_key("oats\t")) is .Err(.InvalidInput)
+    assert (try meal_key(std.text.repeat("a", 257))) is .Err(.InvalidInput)
+    assert (try meal_key("oa\0ts")) is .Err(.InvalidInput)
+}
+
+test "ingredient validation accepts complete data and absent optional nutrients" {
+    let food = ingredient()?
+    let _ = validate_ingredient(food)?
+    food.brand = .None
+    food.aliases.clear()
+    food.portions.clear()
+    food.density_g_per_ml = .None
+    food.density_estimated = .None
+    food.nutrition.fiber = .None
+    food.nutrition.sugar = .None
+    food.nutrition.saturated_fat = .None
+    food.nutrition.salt = .None
+    let _ = validate_ingredient(food)?
+}
+
+test "ingredient nutrition is nonnegative per 100 g with broad sane bounds" {
+    let food = ingredient()?
+    food.nutrition.fiber = .None
+    food.nutrition.sugar = .None
+    food.nutrition.saturated_fat = .None
+    food.nutrition.salt = .None
+
+    food.nutrition.kcal = num("-1")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.kcal = num("1000")?
+    let _ = validate_ingredient(food)?
+    food.nutrition.kcal = num("1000.01")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.kcal = num("0")?
+
+    food.nutrition.protein = num("-0.01")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.protein = num("100")?
+    let _ = validate_ingredient(food)?
+    food.nutrition.protein = num("100.01")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.protein = num("13")?
+
+    food.nutrition.carbs = num("101")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.carbs = num("66")?
+    food.nutrition.fat = num("-2")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.fat = num("6")?
+
+    food.nutrition.fiber = .Some(num("-1")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.fiber = .None
+    food.nutrition.sugar = .Some(num("100.1")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.sugar = .None
+    food.nutrition.saturated_fat = .Some(num("-0.5")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+    food.nutrition.saturated_fat = .None
+    food.nutrition.salt = .Some(num("100")?)
+    let _ = validate_ingredient(food)?
+    food.nutrition.salt = .Some(num("100.1")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidNutrition)
+}
+
+test "ingredient checks names aliases brand portions and density" {
+    let food = ingredient()?
+    food.name = " "
+    assert (try validate_ingredient(food)) is .Err(.InvalidInput)
+    food.name = "Oats"
+    food.brand = .Some(" bad")
+    assert (try validate_ingredient(food)) is .Err(.InvalidInput)
+    food.brand = .None
+    food.aliases.push(" ")
+    assert (try validate_ingredient(food)) is .Err(.InvalidInput)
+    food.aliases.clear()
+
+    food.portions[0].id = "cup"
+    food.portions[1].id = "cup"
+    assert (try validate_ingredient(food)) is .Err(.InvalidInput)
+    food.portions[1].id = "tbsp"
+    food.portions[1].name = ""
+    assert (try validate_ingredient(food)) is .Err(.InvalidInput)
+    food.portions[1].name = "tablespoon"
+    food.portions[1].grams = num("0")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+    food.portions[1].grams = num("-1")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+    food.portions[1].grams = num("1000001")?
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+    food.portions[1].grams = num("5")?
+
+    food.density_g_per_ml = .Some(num("0")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+    food.density_g_per_ml = .Some(num("-1")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+    food.density_g_per_ml = .Some(num("100")?)
+    let _ = validate_ingredient(food)?
+    food.density_g_per_ml = .Some(num("100.01")?)
+    assert (try validate_ingredient(food)) is .Err(.InvalidQuantity)
+}
+
+test "recipe validates names components yield grams and servings" {
+    let item = recipe()?
+    let _ = validate_recipe(item)?
+
+    item.name = " "
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.name = "Porridge"
+
+    item.ingredients.clear()
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    for _ in 0..100 {
+        item.ingredients.push(Meal.Component {
+            ingredient_id: "oats",
+            revision: .None,
+            quantity: Meal.Quantity.Grams { amount: num("1")? },
+        })
+    }
+    let _ = validate_recipe(item)?
+    item.ingredients.push(Meal.Component {
+        ingredient_id: "oats",
+        revision: .None,
+        quantity: Meal.Quantity.Grams { amount: num("1")? },
+    })
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients.clear()
+    item.ingredients.push(Meal.Component {
+        ingredient_id: "oats",
+        revision: .None,
+        quantity: Meal.Quantity.Grams { amount: num("1")? },
+    })
+
+    item.ingredients[0].ingredient_id = " "
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients[0].ingredient_id = "oats"
+    item.ingredients[0].revision = .Some(0)
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients[0].revision = .Some(-1)
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients[0].revision = .Some(3)
+    let _ = validate_recipe(item)?
+    item.ingredients[0].revision = .None
+
+    item.output.grams = .Some(num("0")?)
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.output.grams = .Some(num("-5")?)
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.output.grams = .Some(num("1000000000")?)
+    let _ = validate_recipe(item)?
+    item.output.grams = .Some(num("1000000000.1")?)
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.output.grams = .None
+    let _ = validate_recipe(item)?
+
+    item.output.portions[0].id = "serving"
+    item.output.portions[1].id = "serving"
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.output.portions[1].id = "bowl"
+    item.output.portions[0].name = ""
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.output.portions[0].name = "serving"
+    item.output.portions[0].count = num("0")?
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.output.portions[0].count = num("-2")?
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.output.portions[0].count = num("2")?
+    item.output.portions.clear()
+    item.output.grams = .None
+    item.output.estimated = .None
+    let _ = validate_recipe(item)?
+}
+
+test "meal_time validates item count and returns timestamp nanoseconds" {
+    let meal = entry()?
+    let want = std.time.parse_rfc3339("2025-01-02T03:04:05Z")?.ns
+    assert meal_time(meal)? == want
+
+    meal.eaten_at = "2025-01-02T03:04:05.125+01:00"
+    let offset = std.time.parse_rfc3339("2025-01-02T03:04:05.125+01:00")?.ns
+    assert meal_time(meal)? == offset
+
+    meal.eaten_at = "not-a-time"
+    assert (try meal_time(meal)) is .Err(.InvalidTime)
+    meal.eaten_at = "2025-02-30T03:04:05Z"
+    assert (try meal_time(meal)) is .Err(.InvalidTime)
+    meal.eaten_at = "2025-01-02"
+    assert (try meal_time(meal)) is .Err(.InvalidTime)
+    meal.eaten_at = "2025-01-02T03:04:05Z"
+
+    meal.items.clear()
+    assert (try meal_time(meal)) is .Err(.InvalidInput)
+    for _ in 0..100 {
+        meal.items.push(Meal.Item.Ingredient {
+            ingredient_id: "oats",
+            revision: .None,
+            quantity: Meal.Quantity.Grams { amount: num("1")? },
+        })
+    }
+    let _ = meal_time(meal)?
+    meal.items.push(Meal.Item.Ingredient {
+        ingredient_id: "oats",
+        revision: .None,
+        quantity: Meal.Quantity.Grams { amount: num("1")? },
+    })
+    assert (try meal_time(meal)) is .Err(.InvalidInput)
+}
+
+test "meal_window accepts optional ordered valid dates" {
+    let _ = meal_window(.None, .None)?
+    let _ = meal_window(.Some("2025-01-01"), .None)?
+    let _ = meal_window(.None, .Some("2025-01-01"))?
+    let _ = meal_window(.Some("2024-02-29"), .Some("2025-01-01"))?
+    let _ = meal_window(.Some("2025-01-01"), .Some("2025-01-02"))?
+
+    assert (try meal_window(.Some("2025-1-01"), .None)) is .Err(.InvalidTime)
+    assert (try meal_window(.None, .Some("2025-02-30"))) is .Err(.InvalidTime)
+    assert (try meal_window(.Some("2025-01-01T00:00:00Z"), .None)) is .Err(.InvalidTime)
+    assert (try meal_window(.Some(""), .None)) is .Err(.InvalidTime)
+    assert (try meal_window(.Some("2025-01-01"), .Some("2025-01-01"))) is .Err(.InvalidTime)
+    assert (try meal_window(.Some("2025-01-02"), .Some("2025-01-01"))) is .Err(.InvalidTime)
+}

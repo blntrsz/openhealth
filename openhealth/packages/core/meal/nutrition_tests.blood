@@ -1,0 +1,237 @@
+namespace core
+
+priv fn meal_nutrition_test_dec(s: str) -> decimal.Decimal {
+    decimal.Decimal.parse(s) catch {
+        std.Malformed { .. } => decimal.Decimal.ZERO,
+        std.Overflow {} => decimal.Decimal.ZERO,
+    }
+}
+
+priv fn meal_nutrition_test_nutrition(kcal: str) -> Meal.Nutrition {
+    Meal.Nutrition {
+        kcal: meal_nutrition_test_dec(kcal),
+        protein: meal_nutrition_test_dec("10"),
+        carbs: meal_nutrition_test_dec("20"),
+        fat: meal_nutrition_test_dec("5"),
+        fiber: .Some(meal_nutrition_test_dec("4")),
+        sugar: .Some(meal_nutrition_test_dec("2")),
+        saturated_fat: .Some(meal_nutrition_test_dec("1")),
+        salt: .Some(meal_nutrition_test_dec("0.5")),
+    }
+}
+
+priv fn meal_nutrition_test_food() -> Meal.Ingredient {
+    Meal.Ingredient {
+        name: "oats",
+        nutrition: meal_nutrition_test_nutrition("200"),
+        source: Meal.Source { origin: .FoodDatabase, note: .None },
+        brand: .None,
+        aliases: [],
+        portions: [
+            Meal.Portion { id: "bowl", name: "bowl", grams: meal_nutrition_test_dec("50"), estimated: .None },
+        ],
+        density_g_per_ml: .Some(meal_nutrition_test_dec("2")),
+        density_estimated: .None,
+    }
+}
+
+priv fn meal_nutrition_test_batch() -> Meal.Total {
+    Meal.Total {
+        nutrition: Meal.Nutrition {
+            kcal: meal_nutrition_test_dec("900"),
+            protein: meal_nutrition_test_dec("30"),
+            carbs: meal_nutrition_test_dec("90"),
+            fat: meal_nutrition_test_dec("15"),
+            fiber: .Some(meal_nutrition_test_dec("6")),
+            sugar: .None,
+            saturated_fat: .None,
+            salt: .Some(meal_nutrition_test_dec("3")),
+        },
+        estimated: false,
+    }
+}
+
+priv fn meal_nutrition_test_recipe() -> Meal.Recipe {
+    Meal.Recipe {
+        name: "porridge",
+        ingredients: [],
+        output: Meal.Yield {
+            grams: .Some(meal_nutrition_test_dec("600")),
+            portions: [
+                Meal.Serving { id: "bowl", name: "bowl", count: meal_nutrition_test_dec("3") },
+            ],
+            estimated: .None,
+        },
+    }
+}
+
+test "meal nutrition scales ingredient macros from every usable quantity" {
+    let food = meal_nutrition_test_food()
+    let grams = ingredient_line(food, .Grams { amount: meal_nutrition_test_dec("150") })?
+    let .Some(line_grams) = grams.grams else { assert false; return }
+    assert line_grams == meal_nutrition_test_dec("150")
+    assert grams.total.nutrition.kcal == meal_nutrition_test_dec("300")
+    assert grams.total.nutrition.protein == meal_nutrition_test_dec("15")
+    assert grams.total.nutrition.carbs == meal_nutrition_test_dec("30")
+    assert grams.total.nutrition.fat == meal_nutrition_test_dec("7.5")
+    assert grams.total.nutrition.fiber == .Some(meal_nutrition_test_dec("6"))
+    assert grams.total.nutrition.sugar == .Some(meal_nutrition_test_dec("3"))
+    assert grams.total.nutrition.saturated_fat == .Some(meal_nutrition_test_dec("1.5"))
+    assert grams.total.nutrition.salt == .Some(meal_nutrition_test_dec("0.75"))
+    assert !grams.total.estimated
+
+    let kilos = ingredient_line(food, .Kilograms { amount: meal_nutrition_test_dec("0.1") })?
+    assert kilos.total.nutrition.kcal == meal_nutrition_test_dec("200")
+    let .Some(kilo_grams) = kilos.grams else { assert false; return }
+    assert kilo_grams == meal_nutrition_test_dec("100")
+
+    food.density_estimated = .Some(true)
+    let volume = ingredient_line(food, .Milliliters { amount: meal_nutrition_test_dec("100") })?
+    assert volume.total.nutrition.kcal == meal_nutrition_test_dec("400")
+    assert volume.total.estimated
+    let .Some(volume_grams) = volume.grams else { assert false; return }
+    assert volume_grams == meal_nutrition_test_dec("200")
+
+    let liters = ingredient_line(food, .Liters { amount: meal_nutrition_test_dec("0.05") })?
+    assert liters.total.nutrition.kcal == meal_nutrition_test_dec("200")
+
+    food.portions[0].estimated = .Some(true)
+    let portion = ingredient_line(food, .Portion { portion_id: "bowl", count: meal_nutrition_test_dec("2") })?
+    assert portion.total.nutrition.kcal == meal_nutrition_test_dec("200")
+    assert portion.total.estimated
+    let .Some(portion_grams) = portion.grams else { assert false; return }
+    assert portion_grams == meal_nutrition_test_dec("100")
+
+    food.source.origin = .LlmEstimate
+    let llm = ingredient_line(food, .Grams { amount: meal_nutrition_test_dec("50") })?
+    assert llm.total.estimated
+}
+
+test "meal nutrition keeps missing optional nutrients unknown" {
+    let food = meal_nutrition_test_food()
+    food.nutrition.fiber = .None
+    food.nutrition.salt = .None
+    let line = ingredient_line(food, .Grams { amount: meal_nutrition_test_dec("50") })?
+    assert line.total.nutrition.kcal == meal_nutrition_test_dec("100")
+    assert line.total.nutrition.fiber is .None
+    assert line.total.nutrition.salt is .None
+    assert line.total.nutrition.sugar == .Some(meal_nutrition_test_dec("1"))
+}
+
+test "meal nutrition scales recipe batch and yield quantities" {
+    let recipe = meal_nutrition_test_recipe()
+    let batch = meal_nutrition_test_batch()
+    let third = recipe_line(recipe, batch, .Batch { fraction: "1/3" })?
+    assert third.total.nutrition.kcal == meal_nutrition_test_dec("300")
+    assert third.total.nutrition.protein == meal_nutrition_test_dec("10")
+    assert third.total.nutrition.carbs == meal_nutrition_test_dec("30")
+    assert third.total.nutrition.fat == meal_nutrition_test_dec("5")
+    assert third.total.nutrition.fiber == .Some(meal_nutrition_test_dec("2"))
+    assert third.total.nutrition.sugar is .None
+    assert third.total.nutrition.salt == .Some(meal_nutrition_test_dec("1"))
+    let .Some(third_grams) = third.grams else { assert false; return }
+    assert third_grams == meal_nutrition_test_dec("200")
+    assert !third.total.estimated
+
+    let half = recipe_line(recipe, batch, .Batch { fraction: "0.5" })?
+    assert half.total.nutrition.kcal == meal_nutrition_test_dec("450")
+    let .Some(half_grams) = half.grams else { assert false; return }
+    assert half_grams == meal_nutrition_test_dec("300")
+
+    let grams = recipe_line(recipe, batch, .Grams { amount: meal_nutrition_test_dec("200") })?
+    assert grams.total.nutrition.kcal == meal_nutrition_test_dec("300")
+    let .Some(gram_grams) = grams.grams else { assert false; return }
+    assert gram_grams == meal_nutrition_test_dec("200")
+
+    let kilos = recipe_line(recipe, batch, .Kilograms { amount: meal_nutrition_test_dec("0.3") })?
+    assert kilos.total.nutrition.kcal == meal_nutrition_test_dec("450")
+
+    let portion = recipe_line(recipe, batch, .Portion { portion_id: "bowl", count: meal_nutrition_test_dec("1") })?
+    assert portion.total.nutrition.kcal == meal_nutrition_test_dec("300")
+    let .Some(portion_grams) = portion.grams else { assert false; return }
+    assert portion_grams == meal_nutrition_test_dec("200")
+
+    recipe.output.estimated = .Some(true)
+    let estimated = recipe_line(recipe, batch, .Batch { fraction: "1/3" })?
+    assert estimated.total.estimated
+
+    recipe.output.grams = .None
+    let no_mass = recipe_line(recipe, batch, .Batch { fraction: "1/2" })?
+    assert no_mass.total.nutrition.kcal == meal_nutrition_test_dec("450")
+    assert no_mass.grams is .None
+    let no_mass_portion = recipe_line(recipe, batch, .Portion { portion_id: "bowl", count: meal_nutrition_test_dec("2") })?
+    assert no_mass_portion.total.nutrition.kcal == meal_nutrition_test_dec("600")
+    assert no_mass_portion.grams is .None
+}
+
+test "meal nutrition rejects invalid calculation inputs and reports overflow" {
+    let food = meal_nutrition_test_food()
+    assert (try ingredient_line(food, .Batch { fraction: "1/3" })) is .Err(.InvalidQuantity)
+    assert (try ingredient_line(food, .Grams { amount: meal_nutrition_test_dec("0") })) is .Err(.InvalidQuantity)
+    assert (try ingredient_line(food, .Kilograms { amount: meal_nutrition_test_dec("-1") })) is .Err(.InvalidQuantity)
+    assert (try ingredient_line(food, .Portion { portion_id: "missing", count: meal_nutrition_test_dec("1") })) is .Err(.UnknownPortion)
+    assert (try ingredient_line(food, .Portion { portion_id: "bowl", count: meal_nutrition_test_dec("0") })) is .Err(.InvalidQuantity)
+    food.density_g_per_ml = .None
+    assert (try ingredient_line(food, .Milliliters { amount: meal_nutrition_test_dec("10") })) is .Err(.MissingDensity)
+
+    let recipe = meal_nutrition_test_recipe()
+    let batch = meal_nutrition_test_batch()
+    assert (try recipe_line(recipe, batch, .Milliliters { amount: meal_nutrition_test_dec("10") })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Liters { amount: meal_nutrition_test_dec("1") })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Batch { fraction: "0" })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Batch { fraction: "-1/3" })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Batch { fraction: "1/0" })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Batch { fraction: "1/2/3" })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Batch { fraction: "nope" })) is .Err(.InvalidQuantity)
+    assert (try recipe_line(recipe, batch, .Portion { portion_id: "missing", count: meal_nutrition_test_dec("1") })) is .Err(.UnknownPortion)
+    assert (try recipe_line(recipe, batch, .Portion { portion_id: "bowl", count: meal_nutrition_test_dec("0") })) is .Err(.InvalidQuantity)
+
+    recipe.output.grams = .None
+    assert (try recipe_line(recipe, batch, .Grams { amount: meal_nutrition_test_dec("100") })) is .Err(.MissingYield)
+    assert (try recipe_line(recipe, batch, .Kilograms { amount: meal_nutrition_test_dec("0.1") })) is .Err(.MissingYield)
+
+    let huge = meal_nutrition_test_batch()
+    huge.nutrition.kcal = decimal.Decimal.MAX
+    assert (try add_totals(huge, batch)) is .Err(.Overflow)
+    huge.nutrition.kcal = decimal.Decimal.MAX
+    let huge_food = meal_nutrition_test_food()
+    huge_food.nutrition.kcal = decimal.Decimal.MAX
+    assert (try ingredient_line(huge_food, .Grams { amount: meal_nutrition_test_dec("200") })) is .Err(.Overflow)
+}
+
+test "meal nutrition adds totals, preserves unknown optionals and display rounds only" {
+    let left = meal_nutrition_test_batch()
+    let right = meal_nutrition_test_batch()
+    right.nutrition.fiber = .None
+    right.nutrition.sugar = .Some(meal_nutrition_test_dec("2"))
+    right.estimated = true
+    let total = add_totals(left, right)?
+    assert total.nutrition.kcal == meal_nutrition_test_dec("1800")
+    assert total.nutrition.protein == meal_nutrition_test_dec("60")
+    assert total.nutrition.fiber is .None
+    assert total.nutrition.sugar is .None
+    assert total.nutrition.salt == .Some(meal_nutrition_test_dec("6"))
+    assert total.estimated
+
+    let display = meal_nutrition_test_batch()
+    display.nutrition.kcal = meal_nutrition_test_dec("123.456")
+    display.nutrition.protein = meal_nutrition_test_dec("2.345")
+    display.nutrition.carbs = meal_nutrition_test_dec("1.015")
+    display.nutrition.fat = meal_nutrition_test_dec("0.004")
+    display.nutrition.fiber = .Some(meal_nutrition_test_dec("3.333"))
+    display.nutrition.sugar = .None
+    display.nutrition.saturated_fat = .Some(meal_nutrition_test_dec("1.005"))
+    display.nutrition.salt = .Some(meal_nutrition_test_dec("0.005"))
+    display.estimated = true
+    let rounded = display_total(display)
+    assert rounded.nutrition.kcal.to_str() == "123.46"
+    assert rounded.nutrition.protein.to_str() == "2.34"
+    assert rounded.nutrition.carbs.to_str() == "1.02"
+    assert rounded.nutrition.fat.to_str() == "0.00"
+    assert rounded.nutrition.fiber == .Some(meal_nutrition_test_dec("3.33"))
+    assert rounded.nutrition.sugar is .None
+    assert rounded.nutrition.saturated_fat == .Some(meal_nutrition_test_dec("1.00"))
+    assert rounded.nutrition.salt == .Some(meal_nutrition_test_dec("0.00"))
+    assert rounded.estimated
+    assert display.nutrition.kcal == meal_nutrition_test_dec("123.456")
+}
