@@ -1,10 +1,10 @@
 Package {
-    name: "openhealth"
+    name: "openhealth.mcp"
     version: "0.1.0"
-    entry: "openhealth.main"
-    caps: [.Stdio, .Process]
+    entry: "openhealth.mcp.main"
+    caps: [.Stdio, .Process, .Fs, .Clock, .Env]
     deps: [
-        Dep { name: "server" }
+        Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
         Dep { name: "mcp", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "1d679e5d654132ea44c9eb925278191f8d180a7e", path: "pkg/mcp" } }
         Dep { name: "mcp.stdio", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "1d679e5d654132ea44c9eb925278191f8d180a7e", path: "pkg/mcp/stdio" }, caps: [.Stdio] }
     ]

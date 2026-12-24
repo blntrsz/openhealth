@@ -1,15 +1,11 @@
 # OpenHealth wiki
 
-Start here for domain terminology and business decisions. See the [maintenance workflow](../AGENTS.md#wiki-workflow) and [change log](log.md).
+## Concepts
 
-## Domain
+- [Weight](concepts/weight.md) — current body weight, measurement history, corrections and pagination.
 
-[Concepts and relationships](domain/README.md) · No concepts documented yet.
+## Sources
 
-## Business rules
+- [Weight requirements](sources/weight.md) — the project owner's request for a SQLite-backed weight history.
 
-[Rule format and status](rules/README.md) · No rules documented yet.
-
-## Evidence
-
-[Source collection](raw/README.md) · No sources ingested yet.
+[Change log](log.md) · [Wiki workflow](../AGENTS.md#wiki-workflow)

@@ -1,0 +1,31 @@
+namespace openhealth.mcp
+
+priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
+    needs { core.weight.Weight } fails { std.Malformed } {
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let message = request.replace("NAME", name).replace("ARGS", arguments)
+    let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
+    handle(mut session, call)
+    let replies = session.take_outbound()
+    assert replies.len() == 1
+    replies[0].bytes.to_str()?
+}
+
+test "MCP logs, corrects and reads one person's weight" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db") } {
+        let session = new_session()?
+        let person = r#"{"personId":"demo"}"#
+        let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
+        assert log.contains(r#""id":1,"kg":70.5"#)
+        let adjust = invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":71.5}"#)?
+        assert adjust.contains(r#""kg":71.5"#)
+        let latest = invoke(mut session, "weight.getLatest", person)?
+        assert latest.contains(r#""measurement":{"id":1,"kg":71.5"#)
+        let list = invoke(mut session, "weight.list", person)?
+        assert list.contains(r#""items":[{"id":1,"kg":71.5"#)
+        let bad = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#)?
+        assert bad.contains(r#""isError":true"#)
+        let extra = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70,"unit":"lb"}"#)?
+        assert extra.contains(r#""isError":true"#)
+    }
+}

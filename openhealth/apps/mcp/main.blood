@@ -1,0 +1,23 @@
+namespace openhealth.mcp
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    std.sys.Process.ignore_sigpipe()
+    try {
+        let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
+        provide { core.weight.Sqlite(path) } {
+            let session = new_session()?
+            let runner = mcp.stdio.Runner.new()
+            while runner.next(mut session)? is .Some(event) {
+                match move event {
+                    .CallTool(call) => handle(mut session, call),
+                    _ => ()
+                }
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+        _ => { std.sys.Stdio.eprintln("Cannot open the weight database. Check OPENHEALTH_DB."); 1 }
+    }
+}

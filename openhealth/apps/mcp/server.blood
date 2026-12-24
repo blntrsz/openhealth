@@ -1,0 +1,94 @@
+namespace openhealth.mcp
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Log {
+    priv person_id: str
+    priv kg: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Adjust {
+    priv person_id: str
+    priv id: i64
+    priv kg: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Latest {
+    priv person_id: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct List {
+    priv person_id: str
+    priv cursor: Option<i64> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct LatestResult {
+    priv measurement: Option<core.weight.Measurement>
+}
+
+priv fn new_session() -> mcp.Session fails { mcp.Error } {
+    let log = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","kg"],"additionalProperties":false}"#,
+    )?
+    let adjust = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"id":{"type":"integer","minimum":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","id","kg"],"additionalProperties":false}"#,
+    )?
+    let latest = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1}},"required":["personId"],"additionalProperties":false}"#,
+    )?
+    let list = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"cursor":{"type":"integer","minimum":1}},"required":["personId"],"additionalProperties":false}"#,
+    )?
+    let catalog = mcp.Catalog.new(tools: [
+        mcp.Tool.new("weight.log", "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds).", move log),
+        mcp.Tool.new("weight.adjust", "Correct a measurement by id. Supply the replacement kg, not a delta.", move adjust),
+        mcp.Tool.new("weight.getLatest", "Get the newest corrected measurement, or null if none exists.", move latest),
+        mcp.Tool.new("weight.list", "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.", move list),
+    ])?
+    mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
+}
+
+priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
+    needs { core.weight.Weight } fails { core.weight.Error, std.json.Bad, mcp.Error } {
+    match call.name {
+        "weight.log" => {
+            let args = call.decode<Log>()?
+            mcp.Tool.Result.structured(core.weight.Weight.log(args.person_id, args.kg)?)?
+        }
+        "weight.adjust" => {
+            let args = call.decode<Adjust>()?
+            mcp.Tool.Result.structured(core.weight.Weight.adjust(args.person_id, args.id, args.kg)?)?
+        }
+        "weight.getLatest" => {
+            let args = call.decode<Latest>()?
+            let measurement = core.weight.Weight.getLatest(args.person_id)?
+            mcp.Tool.Result.structured(LatestResult { measurement })?
+        }
+        "weight.list" => {
+            let args = call.decode<List>()?
+            mcp.Tool.Result.structured(core.weight.Weight.list(args.person_id, args.cursor)?)?
+        }
+        _ => mcp.Tool.Result.error("Unknown tool")
+    }
+}
+
+priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call)
+    needs { core.weight.Weight } {
+    let result = execute(call) catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema.")
+        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode weight result.")
+        core.weight.Error.InvalidPerson => mcp.Tool.Result.error("Provide a nonblank personId without surrounding whitespace.")
+        core.weight.Error.InvalidWeight => mcp.Tool.Result.error("kg must be positive and finite.")
+        core.weight.Error.NotFound => mcp.Tool.Result.error("Measurement not found for this person.")
+        core.weight.Error.InvalidCursor => mcp.Tool.Result.error("Invalid cursor for this person.")
+        core.weight.Error.Storage => mcp.Tool.Result.error("Weight database operation failed.")
+    }
+    let _ = session.reply_tool(call.id, move result)
+}

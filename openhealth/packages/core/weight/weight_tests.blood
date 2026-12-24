@@ -1,0 +1,60 @@
+namespace core.weight
+
+test "corrections survive reopening without reordering logs" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        provide { Sqlite("/weight.db") } {
+            assert Weight.getLatest("a")?.is_none()
+            let first = Weight.log("a", 70.0)?
+            let _ = Weight.log("a", 72.5)?
+            let _ = Weight.adjust("a", first.id, 71.0)?
+            let corrected = Weight.adjust("a", first.id, 71.5)?
+            assert corrected.logged_at_ms == first.logged_at_ms
+        }
+        provide { Sqlite("/weight.db") } {
+            let .Some(latest) = Weight.getLatest("a")? else { assert false; return }
+            assert latest.kg == 72.5
+            let page = Weight.list("a", .None)?
+            assert page.items.len() == 2
+            assert page.items[1].kg == 71.5
+        }
+    }
+}
+
+test "weight validation and isolation by person" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, Sqlite("/weight.db") } {
+        assert (try Weight.log(" ", 75.0)) is .Err(.InvalidPerson)
+        assert (try Weight.log("a", 0.0)) is .Err(.InvalidWeight)
+        let entry = Weight.log("a", 75.0)?
+        assert (try Weight.adjust("b", entry.id, 80.0)) is .Err(.NotFound)
+        assert (try Weight.adjust("a", entry.id, -1.0)) is .Err(.InvalidWeight)
+        assert (try Weight.list("b", .Some(entry.id))) is .Err(.InvalidCursor)
+        assert Weight.list("b", .None)?.items.is_empty()
+        let _ = Weight.adjust("a", entry.id, 74.0)?
+        let .Some(latest) = Weight.getLatest("a")? else { assert false; return }
+        assert latest.kg == 74.0
+        assert latest.id == entry.id
+    }
+}
+
+test "pages exclude corrections and logs added after the cursor" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, Sqlite("/weight.db") } {
+        let first = Weight.log("a", 60.0)?
+        for i in 1..100 {
+            let _ = Weight.log("a", 60.0 + i.to_f64())?
+        }
+        assert Weight.list("a", .None)?.next_cursor.is_none()
+        let newest = Weight.log("a", 61.0)?
+        let page = Weight.list("a", .None)?
+        assert page.items.len() == 100
+        assert page.items[0].id == newest.id
+        let .Some(cursor) = page.next_cursor else { assert false; return }
+        assert cursor == page.items[99].id
+        let _ = Weight.adjust("a", first.id, 62.0)?
+        let _ = Weight.log("a", 63.0)?
+        let tail = Weight.list("a", page.next_cursor)?
+        assert tail.items.len() == 1
+        assert tail.items[0].id == first.id
+        assert tail.items[0].kg == 62.0
+        assert tail.next_cursor.is_none()
+    }
+}

@@ -1,0 +1,26 @@
+namespace core.weight
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Measurement {
+    pub id: i64
+    pub kg: f64
+    pub logged_at_ms: i64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Page {
+    pub items: Vec<Measurement>
+    pub next_cursor: Option<i64>
+}
+
+@derive(Copy, Show)
+pub enum Error { InvalidPerson, InvalidWeight, NotFound, InvalidCursor, Storage }
+
+pub service Weight {
+    fn log(person: str, kg: f64) -> Measurement fails { Error };
+    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error };
+    fn getLatest(person: str) -> Option<Measurement> fails { Error };
+    fn list(person: str, cursor: Option<i64>) -> Page fails { Error };
+}
