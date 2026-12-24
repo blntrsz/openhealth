@@ -1,0 +1,57 @@
+namespace core
+
+@derive(Copy, Show)
+pub enum Lab.Error {
+    InvalidInput, InvalidTime, InvalidDecimal, InvalidRange, InvalidObservation,
+    InvalidLink, InvalidCursor, TooLarge, NotFound, Conflict, Storage
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Receipt {
+    pub report_id: str
+    pub revision: i64
+}
+
+@derive(std.Json)
+pub struct Lab.Record {
+    pub revision: i64
+    pub report: Lab.Report
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Entry {
+    pub report_id: str
+    pub revision: i64
+    pub laboratory: str
+    pub collected_at: str
+    pub count: u64
+    @std.Json(omit_empty)
+    pub observations: Vec<Lab.Observation>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Page {
+    pub items: Vec<Lab.Entry>
+    pub next_cursor: Option<str>
+}
+
+pub enum Lab.Filter {
+    Reports
+    Biomarker(str)
+    Flagged
+    Search(str)
+}
+
+/// One stream per person, laboratory and external report identifier.
+/// Replacements must retain the observation id. A revision guards against lost edits.
+pub service Lab {
+    fn log(person: str, report: Lab.Report) -> Lab.Receipt fails { Lab.Error }
+    fn get(person: str, id: str) -> Lab.Record fails { Lab.Error }
+    fn adjust(person: str, id: str, revision: i64, replacement: Lab.Observation, reason: str) -> Lab.Receipt fails { Lab.Error }
+    fn retract(person: str, id: str, revision: i64, reason: str) -> Lab.Receipt fails { Lab.Error }
+    /// One item per report, newest collection first. Keep repeated results together.
+    fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error }
+}

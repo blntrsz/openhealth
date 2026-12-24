@@ -1,7 +1,7 @@
 namespace openhealth.mcp
 
 priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
@@ -12,7 +12,7 @@ priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db") } {
         let session = new_session()?
         let person = r#"{"personId":"demo"}"#
         let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
@@ -27,5 +27,46 @@ test "MCP logs, corrects and reads one person's weight" {
         assert bad.contains(r#""isError":true"#)
         let extra = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70,"unit":"lb"}"#)?
         assert extra.contains(r#""isError":true"#)
+    }
+}
+
+@derive(std.Json)
+priv struct LabReply {
+    priv result: LabPayload
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabPayload {
+    priv structured_content: core.Lab.Receipt
+}
+
+test "lab tools share a file with weight and preserve the original report on retry" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db") } {
+        let session = new_session()?
+        let person = r#"{"personId":"demo"}"#
+        let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
+        let _ = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70}"#)?
+        let logged = invoke(mut session, "lab.log", args)?
+        let receipt = std.json.decode<LabReply>(logged)?
+        assert receipt.result.structured_content.report_id == "1"
+        assert receipt.result.structured_content.revision == 1
+        assert invoke(mut session, "lab.log", args)? == logged
+        let get = r#"{"personId":"demo","reportId":"1"}"#
+        assert invoke(mut session, "lab.get", get)?.contains("1,50")
+        assert invoke(mut session, "lab.list", person)?.contains(r#""count":1"#)
+        let query = r#"{"personId":"demo","biomarker":"marker"}"#
+        assert invoke(mut session, "lab.history", query)?.contains("1.50")
+        assert invoke(mut session, "lab.getLatest", query)?.contains("1.50")
+        assert invoke(mut session, "lab.search", r#"{"personId":"demo","query":"mar"}"#)?.contains("1.50")
+        assert invoke(mut session, "lab.flagged", person)?.contains("1.50")
+        let correction = r#"{"personId":"demo","reportId":"1","revision":1,"reason":"correct unit","observation":{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50","unit":"mg/L"},"interpretation":"low"}}"#
+        assert invoke(mut session, "lab.adjust", correction)?.contains(r#""revision":2"#)
+        assert invoke(mut session, "lab.adjust", correction)?.contains(r#""isError":true"#)
+        assert invoke(mut session, "lab.get", get)?.contains("mg/L")
+        let removal = r#"{"personId":"demo","reportId":"1","revision":2,"reason":"test"}"#
+        assert invoke(mut session, "lab.retract", removal)?.contains(r#""revision":3"#)
+        assert invoke(mut session, "lab.getLatest", query)?.contains(r#""item":null"#)
+        assert invoke(mut session, "weight.getLatest", person)?.contains(r#""kg":70"#)
     }
 }

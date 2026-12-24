@@ -7,8 +7,8 @@ priv struct Store {
 // A NULL target denotes a log. Corrections point directly to the original log.
 // No operation updates or deletes events, so the target cannot disappear between
 // the ownership check and the single-statement append.
-priv fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { Error } {
-    let db = bsqlite.Database.open_rw(path) catch { _ => fail .Storage }
+priv fn Store.open(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
     let _ = db.exec("""
         CREATE TABLE IF NOT EXISTS weight_events (
@@ -86,7 +86,7 @@ priv fn validate_weight(kg: f64) fails { Error } {
     if !kg.is_finite() || kg <= 0.0 { fail .InvalidWeight }
 }
 
-priv fn connect(path: str) -> std.sync.Mutex<Store> needs { std.sys.Fs } fails { Error } {
+priv fn connect(path: str) -> std.sync.Mutex<Store> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let store = Store.open(path)?
     std.sync.Mutex.new(move store)
 }

@@ -46,12 +46,14 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     let list = mcp.Schema.parse(
         r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"cursor":{"type":"integer","minimum":1}},"required":["personId"],"additionalProperties":false}"#,
     )?
-    let catalog = mcp.Catalog.new(tools: [
+    let tools: Vec<mcp.Tool> = [
         mcp.Tool.new("weight.log", "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds).", move log),
         mcp.Tool.new("weight.adjust", "Correct a measurement by id. Supply the replacement kg, not a delta.", move adjust),
         mcp.Tool.new("weight.getLatest", "Get the newest corrected measurement, or null if none exists.", move latest),
         mcp.Tool.new("weight.list", "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.", move list),
-    ])?
+    ]
+    add_lab_tools(mut tools)?
+    let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
 }
 
@@ -80,7 +82,11 @@ priv fn execute(call: mcp.Tool.Call) -> mcp.Tool.Result
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call)
-    needs { core.weight.Weight } {
+    needs { core.weight.Weight, core.Lab } {
+    if call.name.starts_with("lab.") {
+        let _ = session.reply_tool(call.id, handle_lab(call))
+        return
+    }
     let result = execute(call) catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema.")
         mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode weight result.")

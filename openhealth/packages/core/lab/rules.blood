@@ -1,0 +1,109 @@
+namespace core
+
+priv fn lab_key(s: str) fails { Lab.Error } {
+    if s.is_empty() || s.len() > 256 || s.trim() != s || s.contains("\0") { fail .InvalidInput }
+}
+
+priv fn lab_number(s: str) -> decimal.Decimal fails { Lab.Error } {
+    if s.is_empty() || s.len() > 64 { fail .InvalidDecimal }
+    let dot = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' && i == 0 && s.len() > 1 { continue }
+        if c == '.' && !dot && i > 0 && i + 1 < s.len() && s.byte(i - 1) != '-' {
+            dot = true
+            continue
+        }
+        if c < '0' || c > '9' { fail .InvalidDecimal }
+    }
+    decimal.Decimal.parse_exact(s) catch { _ => fail .InvalidDecimal }
+}
+
+priv fn validate_range(r: Lab.Range) fails { Lab.Error } {
+    if r.kind != "reference" && r.kind != "therapeutic" && r.kind != "interpretation" { fail .InvalidRange }
+    if r.low.is_none() && r.low_inclusive.is_some() { fail .InvalidRange }
+    if r.high.is_none() && r.high_inclusive.is_some() { fail .InvalidRange }
+    if r.low.is_none() && r.high.is_none() && r.source_text.is_none() && r.label.is_none() { fail .InvalidRange }
+    if r.low is .Some(low) {
+        let lo = lab_number(low)?
+        if r.high is .Some(high) {
+            let hi = lab_number(high)?
+            if lo.gt(hi) { fail .InvalidRange }
+        }
+    } else if r.high is .Some(high) {
+        let _ = lab_number(high)?
+    }
+}
+
+priv fn validate_lab_value(value: Lab.Value) fails { Lab.Error } {
+    match value {
+        .Quantity { amount, comparator, unit } => {
+            let _ = lab_number(amount)?
+            if unit is .Some(u) { lab_key(u)? }
+            if comparator is .Some(c) {
+                if c != "=" && c != "<" && c != ">" && c != "<=" && c != ">=" { fail .InvalidObservation }
+            }
+        }
+        .Coded(code) => lab_key(code)?
+        .Text(text) => { if text.trim().is_empty() { fail .InvalidObservation } }
+        .Absent(reason) => lab_key(reason)?
+    }
+}
+
+priv fn lab_time(s: str) -> i64 fails { Lab.Error } {
+    let time = std.time.parse_rfc3339(s) catch { _ => fail .InvalidTime }
+    time.ns
+}
+
+// Validate the whole replacement before the first write, including cross-row links.
+priv fn validate_lab_report(report: Lab.Report) -> i64 fails { Lab.Error } {
+    lab_key(report.laboratory)?
+    lab_key(report.external_id)?
+    let taken = lab_time(report.collected_at)?
+    if report.validated_at is .Some(stamp) {
+        if lab_time(stamp)? < taken { fail .InvalidTime }
+    }
+    if report.observations.is_empty() { fail .InvalidObservation }
+    if report.observations.len() > 500 || std.json.encode(report).len() > 524288 { fail .TooLarge }
+    let ids: Vec<str> = []
+    for item in report.observations {
+        lab_key(item.id)?
+        if ids.contains(item.id) { fail .InvalidObservation }
+        ids.push(item.id.clone())
+        lab_key(item.source.label)?
+        if item.source.page is .Some(0) { fail .InvalidObservation }
+        if item.biomarker is .Some(key) { lab_key(key)? }
+        if item.interpretation is .Some(flag) {
+            if flag != "high" && flag != "low" && flag != "normal" && flag != "abnormal" && flag != "critical" { fail .InvalidObservation }
+        }
+        if item.origin is .Some(origin) {
+            if origin != "reported" && origin != "measured" && origin != "calculated" && origin != "unknown" { fail .InvalidObservation }
+        }
+        validate_lab_value(item.value)?
+        for r in item.reference_ranges { validate_range(r)? }
+    }
+    for item in report.observations {
+        for link in item.links {
+            if link.target == item.id || !ids.contains(link.target) { fail .InvalidLink }
+            if link.kind != "derived_from" && link.kind != "equivalent_representation" && link.kind != "component_of" { fail .InvalidLink }
+        }
+    }
+    taken
+}
+
+priv fn lab_matches(item: Lab.Observation, filter: Lab.Filter) -> bool {
+    match filter {
+        .Reports => false
+        .Flagged => match item.interpretation {
+            .Some(flag) => flag != "normal"
+            .None => false
+        }
+        .Biomarker(key) => (item.biomarker ?? "") == key
+        .Search(query) => {
+            let needle = std.text.lower(query)
+            std.text.lower(item.source.label).contains(needle) ||
+                std.text.lower(item.biomarker ?? "").contains(needle) ||
+                (item.loinc ?? "").contains(needle)
+        }
+    }
+}

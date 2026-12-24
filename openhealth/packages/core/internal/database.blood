@@ -1,0 +1,19 @@
+namespace core.internal
+
+// Opening a database can encounter another MCP process before the per-handle
+// busy timeout exists. Retry only Busy, never an ambiguous write failure.
+pub fn open_database(path: str) -> bsqlite.Database
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    loop (attempt: u64 = 0) {
+        let db = bsqlite.Database.open_rw(path) catch {
+            bsqlite.Error.Busy => {
+                if attempt >= 40 { fail .Busy }
+                std.sys.Clock.sleep(std.time.millis(25))
+                continue(attempt + 1)
+            }
+            _ => ?
+        }
+        db.set_busy_timeout(std.time.millis(2000))
+        return db
+    }
+}

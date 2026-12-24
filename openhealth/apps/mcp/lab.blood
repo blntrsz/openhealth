@@ -1,0 +1,177 @@
+namespace openhealth.mcp
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RecordLab {
+    priv person_id: str
+    priv report: core.Lab.Report
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct GetLab {
+    priv person_id: str
+    priv report_id: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct AdjustLab {
+    priv person_id: str
+    priv report_id: str
+    priv revision: i64
+    priv observation: core.Lab.Observation
+    priv reason: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RetractLab {
+    priv person_id: str
+    priv report_id: str
+    priv revision: i64
+    priv reason: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct LabQuery {
+    priv person_id: str
+    priv cursor: Option<str> = .None
+    priv limit: Option<u64> = .None
+    priv biomarker: Option<str> = .None
+    priv query: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct LatestLab {
+    priv item: Option<core.Lab.Entry>
+}
+
+// Reuse the exact observation schema for importing and correcting a row.
+priv fn observation_schema() -> str {
+    r#"{"type":"object","additionalProperties":false,"required":["id","source","value"],"properties":{
+        "id":{"type":"string","description":"Stable row identifier within this report."},
+        "biomarker":{"type":"string","description":"Stable specimen- and method-specific key. Omit for unmapped tests."},
+        "specimen":{"type":"string"},"method":{"type":"string"},"loinc":{"type":"string"},
+        "origin":{"enum":["reported","calculated","measured","unknown"]},
+        "interpretation":{"enum":["low","high","normal","abnormal","critical"],"description":"Only the flag printed by the laboratory."},
+        "notes":{"type":"string"},
+        "source":{"type":"object","additionalProperties":false,"required":["label","value"],"properties":{
+            "label":{"type":"string"},"value":{"type":"string"},"unit":{"type":"string"},"page":{"type":"integer","minimum":1},"section":{"type":"string"}}},
+        "value":{"oneOf":[
+            {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
+                "type":{"const":"quantity"},"amount":{"type":"string","description":"Exact signed decimal using a dot, no exponent."},
+                "unit":{"type":"string"},"comparator":{"enum":["=","<","<=",">",">="]}}},
+            {"type":"object","additionalProperties":false,"required":["type","code"],"properties":{"type":{"const":"coded"},"code":{"type":"string"}}},
+            {"type":"object","additionalProperties":false,"required":["type","text"],"properties":{"type":{"const":"text"},"text":{"type":"string"}}},
+            {"type":"object","additionalProperties":false,"required":["type","reason"],"properties":{"type":{"const":"absent"},"reason":{"type":"string"}}}
+        ]},
+        "referenceRanges":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{
+            "kind":{"enum":["reference","therapeutic","interpretation"]},"low":{"type":"string"},"high":{"type":"string"},
+            "lowInclusive":{"type":"boolean"},"highInclusive":{"type":"boolean"},"label":{"type":"string"},"sourceText":{"type":"string"}}}},
+        "links":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","target"],"properties":{
+            "kind":{"enum":["derived_from","equivalent_representation","component_of"]},"target":{"type":"string"}}}}
+    }}"#
+}
+
+priv fn lab_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+    let schema = r#"{"type":"object","additionalProperties":false,"required":["personId"REQUIRED],"properties":{"personId":{"type":"string","minLength":1}FIELDS}}"#
+    mcp.Schema.parse(schema.replace("REQUIRED", required).replace("FIELDS", fields))?
+}
+
+priv fn add_lab_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+    let report = r#","report":{"type":"object","additionalProperties":false,"required":["laboratory","externalId","collectedAt","observations"],"properties":{
+        "laboratory":{"type":"string"},"externalId":{"type":"string","description":"Stable lab report identifier; unique per laboratory and person."},
+        "collectedAt":{"type":"string","format":"date-time"},"validatedAt":{"type":"string","format":"date-time"},
+        "documentRef":{"type":"string"},"notes":{"type":"string"},
+        "observations":{"type":"array","minItems":1,"maxItems":500,"items":OBS}}}"#
+    let row = observation_schema()
+    let id = r#","reportId":{"type":"string"}"#
+    let change = r#","reportId":{"type":"string"},"revision":{"type":"integer","minimum":1},"reason":{"type":"string"}"#
+    let page = r#","cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}"#
+    let marker = r#","biomarker":{"type":"string"}"#
+    tools.push(mcp.Tool.new("lab.log", "Record one reviewed report atomically. Use RFC 3339 timestamps. Identical retries return the original receipt.",
+        lab_schema(r#","report""#, report.replace("OBS", row))?))
+    tools.push(mcp.Tool.new("lab.get", "Read an active report and its current revision.",
+        lab_schema(r#","reportId""#, id)?))
+    tools.push(mcp.Tool.new("lab.adjust", "Replace a complete observation by its existing id. Use the current report revision and give a reason.",
+        lab_schema(r#","reportId","revision","reason","observation""#, "$change,\"observation\":$row")?))
+    tools.push(mcp.Tool.new("lab.retract", "Remove a report from active views, preserving its event history. Requires the current revision.",
+        lab_schema(r#","reportId","revision","reason""#, change)?))
+    tools.push(mcp.Tool.new("lab.list", "List active report summaries newest collection first. Pass nextCursor as cursor.",
+        lab_schema("", page)?))
+    tools.push(mcp.Tool.new("lab.history", "Find all observations for an exact biomarker key, grouped by report, newest first.",
+        lab_schema(r#","biomarker""#, "$marker$page")?))
+    tools.push(mcp.Tool.new("lab.getLatest", "Get the newest report entry for a biomarker including all matching rows, or null.",
+        lab_schema(r#","biomarker""#, marker)?))
+    tools.push(mcp.Tool.new("lab.flagged", "List observations explicitly flagged by the laboratory, grouped by report.",
+        lab_schema("", page)?))
+    tools.push(mcp.Tool.new("lab.search", "Find stored observations by label, biomarker key or LOINC substring, grouped by report.",
+        lab_schema(r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?))
+}
+
+priv fn lab_query(call: mcp.Tool.Call) -> mcp.Tool.Result
+    needs { core.Lab } fails { core.Lab.Error, std.json.Bad, mcp.Error } {
+    let args = call.decode<LabQuery>()?
+    let latest = call.name == "lab.getLatest"
+    let by_key = latest || call.name == "lab.history"
+    if by_key != args.biomarker.is_some() || (call.name == "lab.search") != args.query.is_some() {
+        fail core.Lab.Error.InvalidInput
+    }
+    if latest && (args.cursor.is_some() || args.limit.is_some()) { fail core.Lab.Error.InvalidInput }
+    let filter: core.Lab.Filter = match call.name {
+        "lab.list" => .Reports
+        "lab.flagged" => .Flagged
+        "lab.search" => .Search(args.query ?? "")
+        "lab.getLatest" | "lab.history" => .Biomarker(args.biomarker ?? "")
+        _ => fail core.Lab.Error.InvalidInput
+    }
+    let limit = if latest { 1 } else { args.limit ?? 100 }
+    let page = core.Lab.list(args.person_id, filter, args.cursor, limit)?
+    if latest {
+        return mcp.Tool.Result.structured(LatestLab { item: page.items.try_pop() })?
+    }
+    mcp.Tool.Result.structured(page)?
+}
+
+priv fn execute_lab(call: mcp.Tool.Call) -> mcp.Tool.Result
+    needs { core.Lab } fails { core.Lab.Error, std.json.Bad, mcp.Error } {
+    match call.name {
+        "lab.log" => {
+            let args = call.decode<RecordLab>()?
+            mcp.Tool.Result.structured(core.Lab.log(args.person_id, args.report)?)?
+        }
+        "lab.get" => {
+            let args = call.decode<GetLab>()?
+            mcp.Tool.Result.structured(core.Lab.get(args.person_id, args.report_id)?)?
+        }
+        "lab.adjust" => {
+            let args = call.decode<AdjustLab>()?
+            mcp.Tool.Result.structured(core.Lab.adjust(args.person_id, args.report_id, args.revision, args.observation, args.reason)?)?
+        }
+        "lab.retract" => {
+            let args = call.decode<RetractLab>()?
+            mcp.Tool.Result.structured(core.Lab.retract(args.person_id, args.report_id, args.revision, args.reason)?)?
+        }
+        _ => lab_query(call)?
+    }
+}
+
+priv fn handle_lab(call: mcp.Tool.Call) -> mcp.Tool.Result needs { core.Lab } {
+    execute_lab(call) catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid lab arguments. Check the input schema.")
+        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode lab result.")
+        core.Lab.Error.InvalidInput => mcp.Tool.Result.error("Invalid identifiers, fields, reason or page limit.")
+        core.Lab.Error.InvalidTime => mcp.Tool.Result.error("Use RFC 3339 timestamps with an offset. Validation cannot precede collection.")
+        core.Lab.Error.InvalidDecimal => mcp.Tool.Result.error("Expected an exact decimal string with a dot and no exponent.")
+        core.Lab.Error.InvalidRange => mcp.Tool.Result.error("Invalid reference range.")
+        core.Lab.Error.InvalidObservation => mcp.Tool.Result.error("Check observation ids, values and flags.")
+        core.Lab.Error.InvalidLink => mcp.Tool.Result.error("Links must reference a different row in the same report.")
+        core.Lab.Error.InvalidCursor => mcp.Tool.Result.error("Invalid report cursor.")
+        core.Lab.Error.TooLarge => mcp.Tool.Result.error("Maximum 500 observations and 512 KiB per encoded report.")
+        core.Lab.Error.NotFound => mcp.Tool.Result.error("Active report or observation not found for this person.")
+        core.Lab.Error.Conflict => mcp.Tool.Result.error("Conflicting report or stale revision. Review the current report before retrying.")
+        core.Lab.Error.Storage => mcp.Tool.Result.error("Lab database operation failed.")
+    }
+}

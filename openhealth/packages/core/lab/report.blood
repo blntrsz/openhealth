@@ -1,0 +1,90 @@
+namespace core
+
+// Decimal strings retain scale. A qualified quantity is never an exact point.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Lab.Value {
+    Quantity { amount: str, @std.Json(omit_empty) comparator: Option<str>, @std.Json(omit_empty) unit: Option<str> }
+    Coded { code: str }
+    Text { text: str }
+    Absent { reason: str }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Range {
+    pub kind: str
+    @std.Json(omit_empty)
+    pub low: Option<str>
+    @std.Json(omit_empty)
+    pub high: Option<str>
+    @std.Json(omit_empty)
+    pub low_inclusive: Option<bool>
+    @std.Json(omit_empty)
+    pub high_inclusive: Option<bool>
+    @std.Json(omit_empty)
+    pub label: Option<str>
+    @std.Json(omit_empty)
+    pub source_text: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Source {
+    pub label: str
+    pub value: str
+    @std.Json(omit_empty)
+    pub unit: Option<str>
+    @std.Json(omit_empty)
+    pub page: Option<u64>
+    @std.Json(omit_empty)
+    pub section: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Lab.Link {
+    pub kind: str
+    pub target: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Observation {
+    pub id: str
+    pub source: Lab.Source
+    pub value: Lab.Value
+    @std.Json(omit_empty)
+    pub biomarker: Option<str>
+    @std.Json(omit_empty)
+    pub specimen: Option<str>
+    @std.Json(omit_empty)
+    pub loinc: Option<str>
+    @std.Json(omit_empty)
+    pub method: Option<str>
+    @std.Json(omit_empty)
+    pub origin: Option<str>
+    @std.Json(omit_empty)
+    pub interpretation: Option<str>
+    @std.Json(omit_empty)
+    pub reference_ranges: Vec<Lab.Range>
+    @std.Json(omit_empty)
+    pub links: Vec<Lab.Link>
+    @std.Json(omit_empty)
+    pub notes: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Report {
+    pub laboratory: str
+    pub external_id: str
+    pub collected_at: str
+    @std.Json(omit_empty)
+    pub validated_at: Option<str>
+    @std.Json(omit_empty)
+    pub notes: Option<str>
+    @std.Json(omit_empty)
+    pub document_ref: Option<str>
+    pub observations: Vec<Lab.Observation>
+}

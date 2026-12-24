@@ -1,0 +1,94 @@
+namespace core
+
+priv fn example() -> Lab.Report fails { std.json.Bad } {
+    std.json.decode<Lab.Report>(r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"high"},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}"#)?
+}
+
+test "tagged lab results round trip without dropping qualifiers or scale" {
+    let report = example()?
+    let encoded = std.json.encode(report)
+    let restored = std.json.decode<Lab.Report>(encoded)?
+    assert restored.observations.len() == 2
+    assert std.json.encode(restored) == encoded
+    assert encoded.contains("1.230")
+    assert encoded.contains(">1,230")
+}
+
+test "atomic imports, retries, corrections and retractions survive reopening" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let report = example()?
+        provide { Lab.Sqlite("/lab.db") } {
+            let receipt = Lab.log("a", report)?
+            assert receipt.report_id == "1"
+            assert Lab.log("a", report)?.report_id == receipt.report_id
+            assert (try Lab.get("b", "1")) is .Err(.NotFound)
+            let other = report.clone()
+            other.notes = .Some("different")
+            assert (try Lab.log("a", other)) is .Err(.Conflict)
+            let invalid = report.clone()
+            invalid.external_id = "rejected"
+            invalid.observations[1].id = "a"
+            assert (try Lab.log("a", invalid)) is .Err(.InvalidObservation)
+            let flagged = Lab.list("a", .Flagged, .None, 100)?
+            assert flagged.items.len() == 1
+            assert flagged.items[0].observations.len() == 1
+            let change = report.observations[0].clone()
+            change.interpretation = .Some("normal")
+            assert Lab.adjust("a", "1", 1, change, "transcription")?.revision == 2
+            assert (try Lab.adjust("a", "1", 1, change, "retry")) is .Err(.Conflict)
+        }
+        provide { Lab.Sqlite("/lab.db") } {
+            let current = Lab.get("a", "1")?
+            assert current.revision == 2
+            assert current.report.observations.len() == 2
+            assert Lab.list("a", .Flagged, .None, 100)?.items.is_empty()
+            assert Lab.list("a", .Search("screen"), .None, 100)?.items.len() == 1
+            assert Lab.retract("a", "1", 2, "wrong sample")?.revision == 3
+            assert Lab.list("a", .Reports, .None, 100)?.items.is_empty()
+            assert (try Lab.get("a", "1")) is .Err(.NotFound)
+        }
+    }
+}
+
+test "history uses collection time and a stable cursor even across ties" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let newest = example()?
+        let first = Lab.log("a", newest)?
+        let older = example()?
+        older.external_id = "previous"
+        older.collected_at = "2024-12-01T10:00:00+01:00"
+        let second = Lab.log("a", older)?
+        let filter = Lab.Filter.Biomarker("marker")
+        let page = Lab.list("a", filter, .None, 1)?
+        assert page.items[0].report_id == first.report_id
+        assert page.next_cursor.is_some()
+        let next = Lab.list("a", filter, page.next_cursor, 1)?
+        assert next.items[0].report_id == second.report_id
+        assert next.next_cursor.is_none()
+        assert (try Lab.list("b", filter, page.next_cursor, 1)) is .Err(.InvalidCursor)
+        let tie = example()?
+        tie.external_id = "same-time"
+        let third = Lab.log("a", tie)?
+        assert Lab.list("a", filter, .None, 1)?.items[0].report_id == third.report_id
+    }
+}
+
+test "validate every observation before writing a report" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let report = example()?
+        report.observations[1].value = .Quantity { amount: "1,23", comparator: .None, unit: .None }
+        assert (try Lab.log("x", report)) is .Err(.InvalidDecimal)
+        report.observations[1].value = .Absent("unavailable")
+        report.observations[0].reference_ranges[0].low = .Some("4.1")
+        assert (try Lab.log("x", report)) is .Err(.InvalidRange)
+        report.observations[0].reference_ranges[0].low = .None
+        report.observations[1].links.push(Lab.Link { kind: "derived_from", target: "missing" })
+        assert (try Lab.log("x", report)) is .Err(.InvalidLink)
+        report.observations[1].links[0].target = "a"
+        report.validated_at = .Some("2024-01-02T03:04:05Z")
+        assert (try Lab.log("x", report)) is .Err(.InvalidTime)
+        assert Lab.list("x", .Reports, .None, 100)?.items.is_empty()
+        report.validated_at = .None
+        assert Lab.log("x", report)?.revision == 1
+    }
+}

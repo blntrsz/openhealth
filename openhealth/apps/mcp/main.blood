@@ -4,7 +4,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys
     std.sys.Process.ignore_sigpipe()
     try {
         let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
-        provide { core.weight.Sqlite(path) } {
+        provide { core.weight.Sqlite(path), core.Lab.Sqlite(path) } {
             let session = new_session()?
             let runner = mcp.stdio.Runner.new()
             while runner.next(mut session)? is .Some(event) {
@@ -18,6 +18,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys
     } catch {
         mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
         mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
-        _ => { std.sys.Stdio.eprintln("Cannot open the weight database. Check OPENHEALTH_DB."); 1 }
+        _ => { std.sys.Stdio.eprintln("Cannot open the OpenHealth database. Check OPENHEALTH_DB."); 1 }
     }
 }

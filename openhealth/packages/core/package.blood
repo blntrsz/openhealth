@@ -2,5 +2,8 @@ Package {
     name: "core"
     version: "0.1.0"
     caps: [.Fs, .Clock, .Stdio]
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }]
+    deps: [
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }
+    ]
 }

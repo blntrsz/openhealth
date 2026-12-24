@@ -3,6 +3,7 @@
 ## Concepts
 
 - [Weight](concepts/weight.md) — current body weight, measurement history, corrections and pagination.
+- [Laboratory reports](concepts/lab.md) — observations, ranges, corrections, history and [accepted limitations](concepts/lab.md#accepted-limitations).
 
 ## Sources
 
