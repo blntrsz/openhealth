@@ -1,0 +1,10 @@
+Package {
+    name: "openhealth.web"
+    version: "0.1.0"
+    entry: "openhealth.web.main"
+    caps: [.Stdio, .Process, .Fs, .Clock, .Env, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

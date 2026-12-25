@@ -1,0 +1,8 @@
+Package {
+    name: "openhealth.wasm"
+    caps: [.Fs, .Clock, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
+    ]
+    ffi: Ffi { symbols: ["openhealth_*"] }
+}

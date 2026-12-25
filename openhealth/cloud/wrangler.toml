@@ -1,0 +1,38 @@
+name = "openhealth-cloud"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+
+# No public workers.dev subdomain or preview URLs; use an Access-protected custom domain route.
+workers_dev = false
+preview_urls = false
+
+# Add a custom domain protected by Cloudflare Access before production use:
+# routes = [{ pattern = "health.example.org", custom_domain = true }]
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = false
+
+[[durable_objects.bindings]]
+name = "TENANT"
+class_name = "TenantStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TenantStore"]
+
+[[d1_databases]]
+binding = "REGISTRY"
+database_name = "openhealth-registry"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM_DOMAIN"
+ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

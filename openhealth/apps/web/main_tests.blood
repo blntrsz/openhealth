@@ -1,0 +1,38 @@
+namespace openhealth.web
+
+priv fn post(body: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/view", "Host: localhost:8787\r\nX-OpenHealth: read\r\nContent-Type: application/json", body)
+}
+
+test "preview needs no database and only exposes settings and assets" {
+    provide { std.sys.MemFs, Preview, Dashboard("/") } {
+        std.sys.write_text("/index.html", "test")?
+        let index = http.call(.Get, "/", "Host: 127.0.0.1:8787")
+        assert index.status == 200
+        assert index.header("cache-control") == .Some("private, no-store")
+        assert http.call(.Get, "/", "Host: external.example").status == 403
+        assert http.call(.Get, "/private.db", "Host: localhost:8787").status == 404
+        assert http.call(.Post, "/api/view", "Host: localhost:8787", "{}").status == 403
+        assert post(r#"{"view":"settings"}"#).status == 200
+        assert post(r#"{"view":"weight"}"#).status == 403
+    }
+}
+
+test "dashboard only reads the configured person's current records" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"),
+        core.Lab.Sqlite("/test.db"), Profile("a"), Dashboard("/") } {
+        let w = core.weight.Weight.log("a", 68.0)?
+        let _ = core.weight.Weight.adjust("a", w.id, 69.0)?
+        let _ = core.weight.Weight.log("b", 77.0)?
+        let .Text(body) = post(r#"{"view":"weight"}"#).body else { assert false; return }
+        let page = std.json.decode<core.weight.Page>(body)?
+        assert page.items.len() == 1
+        assert page.items[0].kg == 69.0
+        assert post(r#"{"view":"weight","personId":"b"}"#).status == 400
+        assert post(r#"{"view":"weight.log"}"#).status == 400
+        assert post(r#"{"view":"meals","start":"invalid"}"#).status == 400
+        assert post(r#"{"view":"summary","start":"2026-03-01","end":"2026-03-02"}"#).status == 200
+        assert post(r#"{"view":"labs"}"#).status == 200
+        assert post(r#"{"view":"report","report":"1"}"#).status == 404
+    }
+}

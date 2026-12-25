@@ -8,3 +8,7 @@
 *.obj
 /openhealth
 /mcp
+/web
+
+# The native SQLite adapter treats this as a literal filename.
+:memory:

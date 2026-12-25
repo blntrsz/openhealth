@@ -5,3 +5,10 @@
 *.sqlite-*
 *.db
 *.db-*
+
+# Wrangler local state and environment bindings
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*

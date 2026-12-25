@@ -1,0 +1,148 @@
+namespace openhealth.web
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Query {
+    priv view: str
+    priv cursor: Option<str>
+    priv start: Option<str>
+    priv end: Option<str>
+    priv report: Option<str>
+}
+
+@derive(Copy, std.Json)
+priv struct Settings {
+    priv connected: bool
+}
+
+priv fn read_view(person: str, q: Query) -> http.Response
+    needs { core.weight.Weight, core.Meal, core.Lab }
+    fails { core.weight.Error, core.Meal.Error, core.Lab.Error } {
+    match q.view {
+        "weight" => {
+            let cursor: Option<i64> = .None
+            if q.cursor is .Some(s) {
+                cursor = .Some(std.num.parse_i64(s) catch { _ => fail core.weight.Error.InvalidCursor })
+            }
+            http.Response.json(200, core.weight.Weight.list(person, cursor)?)
+        }
+        "meals" => {
+            let filter = core.Meal.Filter.Diary { start: q.start.clone(), end: q.end.clone(), kind: .None }
+            http.Response.json(200, core.Meal.list(person, filter, q.cursor, 25)?)
+        }
+        "summary" => http.Response.json(200, core.Meal.summary(person, q.start ?? "", q.end ?? "", .None)?)
+        "labs" => http.Response.json(200, core.Lab.list(person, .Reports, q.cursor, 25)?)
+        "flagged" => http.Response.json(200, core.Lab.list(person, .Flagged, q.cursor, 25)?)
+        "report" => http.Response.json(200, core.Lab.get(person, q.report ?? "")?)
+        _ => http.Response.status(400)
+    }
+}
+
+priv service Records {
+    fn query(q: Query) -> http.Response fails { http.Answered }
+}
+
+priv layer Preview: Records {
+    fn query(q: Query) -> http.Response fails { http.Answered } {
+        if q.view == "settings" { return http.Response.json(200, Settings { connected: false }) }
+        fail http.Answered { answer: http.Response.status(403) }
+    }
+}
+
+priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab } {
+    fn query(q: Query) -> http.Response fails { http.Answered } {
+        if q.view == "settings" { return http.Response.json(200, Settings { connected: true }) }
+        read_view(person, q) catch {
+            core.weight.Error.InvalidCursor => http.Response.status(400)
+            core.Meal.Error.InvalidCursor => http.Response.status(400)
+            core.Meal.Error.InvalidTime => http.Response.status(400)
+            core.Lab.Error.InvalidCursor => http.Response.status(400)
+            core.Lab.Error.InvalidInput => http.Response.status(400)
+            core.Lab.Error.NotFound => http.Response.status(404)
+            _ => fail http.Answered { answer: http.Response.status(503) }
+        }
+    }
+}
+
+priv fn respond(req: http.Request, root: str) -> http.Response
+    needs { std.sys.Fs, Records } {
+    let host = req.header("host") ?? ""
+    if host != "127.0.0.1:8787" && host != "localhost:8787" { return http.Response.status(403) }
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    if req.route_id == 4 {
+        if req.header("x-openhealth") != .Some("read") { return http.Response.status(403) }
+        if req.body_bytes().len() > 2048 { return http.Response.status(413) }
+        let q = req.json<Query>() catch { http.Answered { .. } => return http.Response.status(400) }
+        return Records.query(q) catch { http.Answered { answer } => answer }
+    }
+    let file = match req.route_id {
+        0 => "index.html"
+        1 => "app.css"
+        2 => "app.js"
+        3 => "sample.js"
+        _ => return http.Response.status(404)
+    }
+    let mime = match req.route_id {
+        0 => "text/html; charset=utf-8"
+        1 => "text/css; charset=utf-8"
+        _ => "text/javascript; charset=utf-8"
+    }
+    let text = std.sys.Fs.read_text(std.path.join(root, file)) catch {
+        std.sys.IoError { .. } => return http.Response.status(500)
+        std.Malformed {} => return http.Response.status(500)
+    }
+    http.Response.text(200, move text).with_content_type(mime)
+}
+
+priv layer Dashboard(root: str): http.App
+    needs { std.sys.Fs, Records } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/app.css", 1)?
+        b.add(.Get, "/app.js", 2)?
+        b.add(.Get, "/sample.js", 3)?
+        b.add(.Post, "/api/view", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        respond(req, root)
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Referrer-Policy", "no-referrer")
+            .with_header("Cross-Origin-Resource-Policy", "same-origin")
+            .with_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Process.ignore_sigpipe()
+        let root = std.sys.Env.var("OPENHEALTH_PUBLIC") ?? "apps/web/public"
+        let person = std.sys.Env.var("OPENHEALTH_PERSON") ?? ""
+        let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
+        if !(std.sys.Fs.exists(std.path.join(root, "index.html")) ?? false) {
+            std.sys.Stdio.eprintln("Set OPENHEALTH_PUBLIC to the absolute apps/web/public directory.")
+            return 1
+        }
+        if !person.is_empty() && !(std.sys.Fs.exists(path) ?? false) {
+            std.sys.Stdio.eprintln("OPENHEALTH_DB must point to an existing OpenHealth database.")
+            return 1
+        }
+        try {
+            if person.is_empty() {
+                provide { Preview, Dashboard(root) } {
+                    std.sys.Stdio.eprintln("OpenHealth sample data: http://127.0.0.1:8787")
+                    http.serve(8787)?
+                }
+            } else {
+                provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), Profile(person), Dashboard(root) } {
+                    std.sys.Stdio.eprintln("OpenHealth: http://127.0.0.1:8787")
+                    http.serve(8787)?
+                }
+            }
+            0
+        } catch {
+            _ => { std.sys.Stdio.eprintln("Cannot open database or start the dashboard on port 8787."); 1 }
+        }
+    }
+}

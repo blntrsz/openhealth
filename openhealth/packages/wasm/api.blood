@@ -1,0 +1,387 @@
+namespace openhealth.wasm
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct WeightInput {
+    priv person: str
+    priv kg: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct EntryValidation {
+    priv timestamp_ns: str
+    priv day: str
+    priv entry: core.Meal.Entry
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct WindowInput {
+    priv start: Option<str>
+    priv end: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct LabValidation {
+    priv collected_ns: str
+    priv report: core.Lab.Report
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct IngredientLineInput {
+    priv ingredient: core.Meal.Ingredient
+    priv quantity: core.Meal.Quantity
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RecipeLineInput {
+    priv recipe: core.Meal.Recipe
+    priv batch: core.Meal.Total
+    priv quantity: core.Meal.Quantity
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct TotalsInput {
+    priv a: core.Meal.Total
+    priv b: core.Meal.Total
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct LinesInput {
+    priv lines: Vec<core.Meal.Line>
+}
+
+priv fn decode_input<T: std.Json>(input: [u8]) -> Result<T, str> {
+    let decoded = try std.json.decode_bytes<T>(input)
+    match decoded {
+        .Ok(value) => .Ok(value),
+        .Err(_) => .Err("MalformedInput"),
+    }
+}
+
+priv fn ok_envelope<T: std.Json>(value: T) -> str {
+    let json = std.json.encode(value)
+    "{\"ok\":true,\"value\":${json}}"
+}
+
+priv fn error_envelope(code: str) -> str {
+    "{\"ok\":false,\"error\":\"${code}\"}"
+}
+
+priv fn write_response(body: str, mut out: [u8]) -> i32 {
+    let bytes = std.bytes.of_str(body)
+    if bytes.len() > out.len() { return -2 }
+    for i in 0..bytes.len() {
+        out[i] = bytes[i]
+    }
+    bytes.len().to_i32()
+}
+
+priv fn weight_error_name(error: core.weight.Error) -> str {
+    match error {
+        .InvalidPerson => "InvalidPerson"
+        .InvalidWeight => "InvalidWeight"
+        .NotFound => "NotFound"
+        .InvalidCursor => "InvalidCursor"
+        .Storage => "Storage"
+    }
+}
+
+priv fn lab_error_name(error: core.Lab.Error) -> str {
+    match error {
+        .InvalidInput => "InvalidInput"
+        .InvalidTime => "InvalidTime"
+        .InvalidDecimal => "InvalidDecimal"
+        .InvalidRange => "InvalidRange"
+        .InvalidObservation => "InvalidObservation"
+        .InvalidLink => "InvalidLink"
+        .InvalidCursor => "InvalidCursor"
+        .TooLarge => "TooLarge"
+        .NotFound => "NotFound"
+        .Conflict => "Conflict"
+        .Storage => "Storage"
+    }
+}
+
+priv fn meal_error_name(error: core.Meal.Error) -> str {
+    match error {
+        .InvalidInput => "InvalidInput"
+        .InvalidTime => "InvalidTime"
+        .InvalidNutrition => "InvalidNutrition"
+        .InvalidQuantity => "InvalidQuantity"
+        .MissingDensity => "MissingDensity"
+        .MissingYield => "MissingYield"
+        .UnknownPortion => "UnknownPortion"
+        .Overflow => "Overflow"
+        .NotFound => "NotFound"
+        .Conflict => "Conflict"
+        .InvalidCursor => "InvalidCursor"
+        .Storage => "Storage"
+    }
+}
+
+priv fn run_weight_validate(input: [u8]) -> str {
+    let request = match decode_input<WeightInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try {
+        core.weight.validate_person(request.person)?
+        core.weight.validate_weight(request.kg)?
+    }
+    match checked {
+        .Ok(_) => ok_envelope(true),
+        .Err(error) => error_envelope(weight_error_name(error)),
+    }
+}
+
+priv fn run_lab_validate(input: [u8]) -> str {
+    let report = match decode_input<core.Lab.Report>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try core.validate_lab_report(report)
+    match checked {
+        .Ok(taken) => ok_envelope(LabValidation { collected_ns: "${taken}", report }),
+        .Err(error) => error_envelope(lab_error_name(error)),
+    }
+}
+
+priv fn run_meal_validate_ingredient(input: [u8]) -> str {
+    let ingredient = match decode_input<core.Meal.Ingredient>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try core.validate_ingredient(ingredient)
+    match checked {
+        .Ok(_) => ok_envelope(ingredient),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_validate_recipe(input: [u8]) -> str {
+    let recipe = match decode_input<core.Meal.Recipe>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try core.validate_recipe(recipe)
+    match checked {
+        .Ok(_) => ok_envelope(recipe),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_validate_entry(input: [u8]) -> str {
+    let entry = match decode_input<core.Meal.Entry>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try core.meal_time(entry)
+    match checked {
+        .Ok(timestamp) => {
+            let day = entry.eaten_at[0..10].clone()
+            ok_envelope(EntryValidation { timestamp_ns: "${timestamp}", day, entry })
+        }
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_validate_window(input: [u8]) -> str {
+    let window = match decode_input<WindowInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let checked = try core.meal_window(window.start, window.end)
+    match checked {
+        .Ok(_) => ok_envelope(true),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_ingredient_line(input: [u8]) -> str {
+    let request = match decode_input<IngredientLineInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let result = try core.ingredient_line(request.ingredient, request.quantity)
+    match result {
+        .Ok(line) => ok_envelope(line),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_recipe_line(input: [u8]) -> str {
+    let request = match decode_input<RecipeLineInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let result = try core.recipe_line(request.recipe, request.batch, request.quantity)
+    match result {
+        .Ok(line) => ok_envelope(line),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_add_totals(input: [u8]) -> str {
+    let request = match decode_input<TotalsInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let result = try core.add_totals(request.a, request.b)
+    match result {
+        .Ok(total) => ok_envelope(total),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn sum_line_totals(lines: Vec<core.Meal.Line>) -> Result<core.Meal.Total, core.Meal.Error> {
+    if lines.is_empty() { return .Err(core.Meal.Error.InvalidInput) }
+    let acc = lines[0].total.clone()
+    for i in 1..lines.len() {
+        let next = try core.add_totals(acc, lines[i].total.clone())
+        acc = match next {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error),
+        }
+    }
+    .Ok(acc)
+}
+
+priv fn run_meal_sum_lines(input: [u8]) -> str {
+    let request = match decode_input<LinesInput>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    let result = sum_line_totals(request.lines)
+    match result {
+        .Ok(total) => ok_envelope(total),
+        .Err(error) => error_envelope(meal_error_name(error)),
+    }
+}
+
+priv fn run_meal_display_total(input: [u8]) -> str {
+    let total = match decode_input<core.Meal.Total>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    ok_envelope(core.display_total(total))
+}
+
+priv fn display_lines(lines: Vec<core.Meal.Line>) -> Vec<core.Meal.Line> {
+    let out = lines.clone()
+    for line in mut out { line.total = core.display_total(line.total) }
+    out
+}
+
+priv fn display_record(record: core.Meal.Record) -> core.Meal.Record {
+    match record {
+        .Recipe { id, revision, recipe, lines, total } =>
+            .Recipe {
+                id: id.clone(),
+                revision,
+                recipe: recipe.clone(),
+                lines: display_lines(lines),
+                total: core.display_total(total),
+            }
+        .Logged { id, revision, meal, lines, total } =>
+            .Logged {
+                id: id.clone(),
+                revision,
+                meal: meal.clone(),
+                lines: display_lines(lines),
+                total: core.display_total(total),
+            }
+        _ => record.clone(),
+    }
+}
+
+priv fn run_meal_display_record(input: [u8]) -> str {
+    let record = match decode_input<core.Meal.Record>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    ok_envelope(display_record(record))
+}
+
+priv fn run_meal_display_details(input: [u8]) -> str {
+    let details = match decode_input<core.Meal.Details>(input) {
+        .Ok(value) => value,
+        .Err(code) => return error_envelope(code),
+    }
+    ok_envelope(core.Meal.Details {
+        entry: details.entry,
+        lines: display_lines(details.lines),
+        total: core.display_total(details.total),
+    })
+}
+
+@export("openhealth_weight_validate")
+pub fn weight_validate(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_weight_validate(input), mut out)
+}
+
+@export("openhealth_lab_validate")
+pub fn lab_validate(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_lab_validate(input), mut out)
+}
+
+@export("openhealth_meal_validate_ingredient")
+pub fn meal_validate_ingredient(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_validate_ingredient(input), mut out)
+}
+
+@export("openhealth_meal_validate_recipe")
+pub fn meal_validate_recipe(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_validate_recipe(input), mut out)
+}
+
+@export("openhealth_meal_validate_entry")
+pub fn meal_validate_entry(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_validate_entry(input), mut out)
+}
+
+@export("openhealth_meal_validate_window")
+pub fn meal_validate_window(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_validate_window(input), mut out)
+}
+
+@export("openhealth_meal_ingredient_line")
+pub fn meal_ingredient_line(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_ingredient_line(input), mut out)
+}
+
+@export("openhealth_meal_recipe_line")
+pub fn meal_recipe_line(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_recipe_line(input), mut out)
+}
+
+@export("openhealth_meal_add_totals")
+pub fn meal_add_totals(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_add_totals(input), mut out)
+}
+
+@export("openhealth_meal_sum_lines")
+pub fn meal_sum_lines(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_sum_lines(input), mut out)
+}
+
+@export("openhealth_meal_display_total")
+pub fn meal_display_total(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_display_total(input), mut out)
+}
+
+@export("openhealth_meal_display_record")
+pub fn meal_display_record(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_display_record(input), mut out)
+}
+
+@export("openhealth_meal_display_details")
+pub fn meal_display_details(input: [u8], mut out: [u8]) -> i32 {
+    write_response(run_meal_display_details(input), mut out)
+}

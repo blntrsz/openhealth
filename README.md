@@ -1,6 +1,6 @@
 # OpenHealth
 
-The Blood workspace contains a local stdio MCP server for [weight](wiki/concepts/weight.md), [laboratory reports](wiki/concepts/lab.md) and [meals](wiki/concepts/meal.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
+The Blood workspace contains a [web dashboard](#web-dashboard) and local stdio MCP server for [weight](wiki/concepts/weight.md), [laboratory reports](wiki/concepts/lab.md) and [meals](wiki/concepts/meal.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
 
 ## Run
 
@@ -17,6 +17,30 @@ blood build openhealth.mcp.main
 Configure your MCP client to launch the built executable by absolute path. It reads newline-delimited JSON-RPC on stdin and writes responses on stdout. Set `OPENHEALTH_DB` to an absolute SQLite file path in an existing private directory for consistent storage across launches. The default is `openhealth.sqlite3` in the process working directory.
 
 Use synthetic data for testing. The database is unencrypted and retains every correction. Anyone with access to the server can supply any person ID. The ID selects a history; the server does not authenticate callers or enforce access permissions.
+
+## Web dashboard
+
+From `openhealth/`, run `blood run openhealth.web.main` and open [127.0.0.1:8787](http://127.0.0.1:8787). With `OPENHEALTH_PERSON` unset, the dashboard shows labeled fictional data without opening a database.
+
+For a personal dashboard, set the exact `personId` used by MCP and its existing database path before starting the app:
+
+```sh
+OPENHEALTH_DB=/absolute/path/to/openhealth.sqlite3 \
+OPENHEALTH_PERSON=your-person-id \
+blood run openhealth.web.main
+```
+
+The [Blood server](openhealth/apps/web/main.blood) serves the local HTML, CSS and JavaScript from `apps/web/public` (override with `OPENHEALTH_PUBLIC`). It uses the same domain services and SQLite layers as MCP. The web API only reads the configured profile. The SQLite layers may initialize tables and indexes on startup. Refresh after recording changes through MCP.
+
+- Review 7-, 30- and 90-day weight trends using the browser's local dates.
+- Select a day to see meal details and nutrient totals by the meal's recorded local date. The ring estimates relative energy from protein, carbohydrate and fat at 4/4/9 kcal per gram. The center shows reported energy.
+- Browse lab reports independently of the selected day. Filter reports by lab flags and search within a report.
+
+Only use the loopback server on a trusted host. It has no login of its own. See [private local Cloudflare ingress](openhealth/infra/README.md) for the optional Thermite Tunnel stack, or [cloud Durable Objects deployment](openhealth/cloud/README.md) for the multi-tenant Worker + D1 + per-tenant SQLite Durable Object implementation.
+
+## Cloud deployment
+
+The `openhealth/cloud` Worker uses Cloudflare Access JWT authentication, a D1 membership registry, one SQLite-backed Durable Object per tenant, and the Blood Wasm package (`openhealth/packages/wasm`) for validation and calculations. It serves the same dashboard assets and an authenticated Streamable HTTP MCP endpoint with 30 tools. See [openhealth/cloud/README.md](openhealth/cloud/README.md) for build, test, deploy and security steps. The cloud stack is verified locally with Miniflare; it has not been deployed with live credentials or personal data.
 
 ## Weight tools
 
@@ -78,7 +102,7 @@ Every tool takes `personId`. Treat report IDs and cursors as opaque strings. Use
 
 List, history, search and flagged accept `limit` (1–100 reports) and `cursor`. Follow `nextCursor` until null. An entry's `count` is the report's total observation count. Only the matching observations appear in filtered reads. A page may end early to bound the response size.
 
-See [lab rules](wiki/concepts/lab.md) for identity, corrections, ranges and limits. Run `blood test packages/core/lab/` and `blood test apps/mcp/` from `openhealth/` for targeted tests.
+See [lab rules](wiki/concepts/lab.md) for identity, corrections, ranges and limits. Run `blood test packages/core/lab/` and `blood test apps/mcp/` from `openhealth/` for targeted tests. Cloud tests run with `cd openhealth/cloud && npm test` after building `packages/wasm`.
 
 ## Meal tools
 

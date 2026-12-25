@@ -23,3 +23,15 @@ The project owner accepted the [current limits on PDF extraction, terminology, e
 ## [2026-12-24] implementation | Meals
 
 Recorded [meal diary rules](concepts/meal.md), [sources](sources/meal.md) and [MCP examples](../README.md#meal-tools).
+
+## [2026-12-25] investigation | Cloud tenancy
+
+Recorded [synthetic test results](sources/cloud-tenancy.md) and a [proposed isolation model](concepts/cloud-tenancy.md). Deployment remains local.
+
+## [2026-12-25] implementation | Cloud Durable Objects prototype
+
+Implemented the Access-authenticated, per-tenant Durable Objects Worker with a Blood Wasm package and 30-tool MCP endpoint. Verified synthetic flows locally with Miniflare; no live deployment or personal-data migration. Updated [cloud tenancy](concepts/cloud-tenancy.md) and [implementation evidence](sources/cloud-tenancy.md).
+
+## [2026-12-25] review | Cloud isolation and replay
+
+Reviewed the [Worker and tenant store](concepts/cloud-tenancy.md) against the native services. Added checks for membership consistency, transaction rollback, request limits and exact [meal](concepts/meal.md) decimals. See [verification](sources/cloud-tenancy.md).

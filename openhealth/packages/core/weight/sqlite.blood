@@ -76,13 +76,13 @@ priv fn Store.read(mut store: Store, person: str, before: i64, count: i64) -> Ve
     items
 }
 
-priv fn validate_person(person: str) fails { Error } {
+pub fn validate_person(person: str) fails { Error } {
     if person.trim().is_empty() || person.trim() != person || person.contains("\0") {
         fail .InvalidPerson
     }
 }
 
-priv fn validate_weight(kg: f64) fails { Error } {
+pub fn validate_weight(kg: f64) fails { Error } {
     if !kg.is_finite() || kg <= 0.0 { fail .InvalidWeight }
 }
 

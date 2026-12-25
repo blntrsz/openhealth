@@ -1,0 +1,14 @@
+{
+  "id": "prj_ef04b083",
+  "name": "infra",
+  "thermite": "0.0.7",
+  "backend": "local",
+  "plugins": {
+    "github.com/anomalyco/thermite/plugins/cloudflare@0f81cd2ea4464002ad8dccd27aee63a3dc205742": {
+      "name": "cloudflare",
+      "hash": "sha256:aa4b387f054d30201a8d6a9d14847e1e45ea74213c6ea7a992d6c262a875628b",
+      "catalog": "sha256:22b45dbd527da3a04af2a38737a18eb3d44f6612cdb1141486f211700a5a51a7",
+      "commit": "0f81cd2ea4464002ad8dccd27aee63a3dc205742"
+    }
+  }
+}

@@ -56,7 +56,7 @@ priv fn lab_time(s: str) -> i64 fails { Lab.Error } {
 }
 
 // Validate the whole replacement before the first write, including cross-row links.
-priv fn validate_lab_report(report: Lab.Report) -> i64 fails { Lab.Error } {
+pub fn validate_lab_report(report: Lab.Report) -> i64 fails { Lab.Error } {
     lab_key(report.laboratory)?
     lab_key(report.external_id)?
     let taken = lab_time(report.collected_at)?

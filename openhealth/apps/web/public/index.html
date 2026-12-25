@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenHealth</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#overview"
+          ><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+            <g fill="#14745c">
+              <rect x="12" y="1" width="12" height="34" rx="6" />
+              <rect x="1" y="12" width="34" height="12" rx="6" />
+            </g>
+            <path
+              d="M7 18h6l3-6 4 12 3-6h6"
+              fill="none"
+              stroke="white"
+              stroke-width="2.1"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            /></svg
+          >OpenHealth</a
+        >
+        <nav aria-label="Health sections"></nav>
+        <div class="tools">
+          <button id="refresh" title="Refresh data" aria-label="Refresh data"></button
+          ><button id="profile" aria-label="Data source"></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <div>
+          <h1>Overview</h1>
+          <p id="subtitle"></p>
+        </div>
+        <div class="dates">
+          <button id="prev" aria-label="Previous day"></button
+          ><label id="picker"><span></span><input aria-label="Select date" type="date" /></label
+          ><button id="next" aria-label="Next day"></button>
+        </div>
+      </div>
+      <div id="content" aria-live="polite">Loading records…</div>
+    </main>
+    <dialog>
+      <div class="dialogHead">
+        <h2></h2>
+        <button aria-label="Close"></button>
+      </div>
+      <div id="detail"></div>
+    </dialog>
+  </body>
+</html>

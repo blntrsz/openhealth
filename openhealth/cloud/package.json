@@ -1,0 +1,23 @@
+{
+  "name": "openhealth-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "sync:web": "node scripts/sync-web.mjs",
+    "test": "node --test test/*.test.mjs",
+    "dev": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler dev",
+    "deploy": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler deploy"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0",
+    "wrangler": "4.177.0"
+  },
+  "overrides": {
+    "miniflare@4.20260730.0": {
+      "undici": "7.30.5",
+      "ws": "8.23.4",
+      "sharp": "0.35.5"
+    }
+  }
+}

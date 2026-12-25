@@ -1,0 +1,16 @@
+namespace openhealth.wasm
+
+test "ingredient validation returns the typed decimal representation for replay" {
+    let raw = r#"{"name":"Example","nutrition":{"kcal":1.2300,"carbs":0,"protein":0.123456789012345678,"fat":0},"source":{"type":"product_label"},"aliases":[]}"#
+    let response = run_meal_validate_ingredient(std.bytes.of_str(raw))
+    assert response.contains(r#""kcal":"1.2300""#)
+    assert response.contains(r#""protein":"0.123456789012345678""#)
+    assert !response.contains("aliases")
+}
+
+test "small output buffers report retry without writing a partial envelope" {
+    let out = Vec.filled<u8>(2, 0)
+    assert write_response("abc", mut out) == -2
+    assert out[0] == 0
+    assert out[1] == 0
+}

@@ -1,0 +1,51 @@
+# Cloud hosting and tenant isolation
+
+**2026-12-25 implemented prototype, not yet deployed.** The [cloud Worker](../../openhealth/cloud/src/index.js) verifies Cloudflare Access JWTs, resolves memberships from a D1 registry, and routes each authenticated request to one SQLite-backed Durable Object per tenant. [Blood Wasm](../../openhealth/packages/wasm/) performs the domain calculations and validation; the existing local [dashboard](../../openhealth/apps/web/main.blood), [stdio MCP](../../openhealth/apps/mcp/server.blood) and local SQLite workflow remain the default. See [implementation status](#implementation-status-2026-12-25), [evidence](../sources/cloud-tenancy.md) and the [cloud README](../../openhealth/cloud/README.md).
+
+## Cloudflare design
+
+- The Worker checks Cloudflare Access JWT signatures, issuer, audience and expiry, then resolves the email claim against D1 on each request. Owner and member grants both allow reads and writes for the assigned person.
+- A tenant is a workspace. A person is a health record inside that workspace. Default to one workspace and person per user. Validate the selected tenant, person and requested operation on every call, including reads, revisions, searches, summaries and cursors. Reject missing or revoked permissions. Only the server chooses a storage identifier.
+- Route to one SQLite-backed Durable Object per tenant. A single namespace binding can reach every object. Keep it private to the trusted router, enforce person-level grants at the data boundary, and never rely on an unguessable object name. Separate object storage limits accidental database mixing; it cannot protect against a compromised router.
+- Keep reusable Blood calculations in Wasm. A Worker adapter handles asynchronous calls and the object runs synchronous SQL and calculations inside `transactionSync`. Scope replay keys, unique constraints and revision checks to the authorized workspace and person. Preserve collection and eating timestamps as nanosecond decimal strings across the JS boundary. The Worker clock records write times at millisecond resolution. Weight IDs use the native numeric API.
+- The [meal store](../../openhealth/packages/core/meal/sqlite.blood) reads the current catalog and computes a snapshot before inserting. A D1 port needs conditional writes that also check those input revisions. A batch that changes zero rows can still commit subsequent writes. Sessions provide sequential consistency, not a transaction around application code.
+
+## Implementation status (2026-12-25)
+
+- [openhealth/cloud](../../openhealth/cloud/) contains the Worker routes (/api/view, /mcp, static assets), RS256 Access JWT verification, D1 membership resolution, the transactional per-tenant Durable Object, and storage adapters for weight, lab and meal events. All 30 cloud MCP schemas omit personId; the server selects the authorized membership (or validates X-OpenHealth-Person against the caller's memberships).
+- [openhealth/packages/wasm](../../openhealth/packages/wasm/) is a Blood package compiled to wasm32-unknown-unknown with 13 JSON envelope exports (validations, meal lines/totals, display rounding). The built module has zero host imports and [openhealth/cloud/README.md](../../openhealth/cloud/README.md) documents the build.
+- **Verified locally with Miniflare** against isolated SQLite Durable Objects, D1 and signed test JWTs: access rejection, separate tenants with repeated IDs, weight lifecycle, lab exact decimals/filters/corrections/retraction, meal catalog/revisions/concurrent adjustments/retraction, dashboard views and MCP protocol. The [integration suite](../../openhealth/cloud/test/cloud.test.mjs) also checks archive and historical reads.
+- **Not yet done:** live Cloudflare deployment, D1 registry production seeding, a chosen Durable Object jurisdiction (the placeholder config does not set one), automated off-account backups/restore drills, R2 attachments, tenant onboarding UI, service-token identity mapping (the Worker currently requires a non-empty email claim), production load/cost measurement, and migration of any personal data. The placeholder Wrangler config must be completed.
+
+## Alternatives and costs
+
+D1 per tenant is reasonable with a known, small set of bindings. There is no documented arbitrary database-ID lookup on a standard D1 binding. A separate User Worker per tenant can receive its own bindings at deployment. The REST API offers ID-based access with administrative credentials and rate limits. Avoid this in the request path.
+
+Illustrative paid storage overage per month at 10 MB per tenant, decimal units, before compute, requests, queries, backups, registry and plan charges:
+
+| Tenants | Total | D1 | SQLite Durable Objects |
+|---:|---:|---:|---:|
+| 10 | 0.1 GB | $0 | $0 |
+| 1,000 | 10 GB | $3.75 | $1 |
+| 10,000 | 100 GB | $71.25 | $19 |
+
+Both include 5 GB of storage and allow 10 GB per paid database/object. D1 has a default 1 TB paid account storage limit (increase by request), 100,000 included databases and approximately 5,000 bindings per script. Measure growth from full event snapshots and indexes before estimating total cost.
+
+PostgreSQL is the alternative for shared relational queries and SQL-enforced isolation. Use a non-owner runtime role without `BYPASSRLS`, forced row-level security, `USING` and `WITH CHECK`, and transaction-local authorized tenant and person IDs. Include scope in keys and references. A role able to set its own context still relies on trusted middleware. Use a vetted database transport; Blood 0.0.22's pg documentation warns against production use of its TLS and SCRAM primitives.
+
+## Gates before personal data
+
+1. **Parity:** Local tests cover the implemented weight, lab and meal paths, replay, changed-payload conflicts, concurrent adjustments, retractions, rounding and local day grouping. Expand against the full local exhaustive suite and stress the 512 KiB/10 GB boundaries before migration.
+2. **Authorization:** Local tests reject absent/invalid Access tokens, users without membership, cross-person headers and repeated IDs across tenant objects. Before production, test real Access JWKS fetch, revoked memberships, service-token mapping, mixed cursor attempts, MCP through an actual OAuth/access client, and a live hostile-tenant review.
+3. **Provisioning and recovery:** Verify wrangler d1 migrations, the new_sqlite_classes Durable Object migration, jurisdiction selection, per-tenant backup/export/restore and deletion with synthetic data, and a second deployer without access to private state.
+4. **Deployment decisions:** Verify live latency, billing, privacy requirements and Access protection on the exact hostname before choosing to migrate personal data. No live cloud infrastructure was provisioned, no credentials were added, and no personal data was moved during implementation.
+
+## Durable Objects limits and recovery (verified 2026-12-25)
+
+- **Storage:** On Workers Paid each SQLite-backed Durable Object holds up to **10 GB**; account storage is unlimited. Free accounts have 5 GB account-wide storage (Cloudflare's FAQ also lists a 1 GB per-object cap). Counts include indexes and internal metadata. Each SQL table allows 100 columns, 8 MB per row/string/BLOB, 100 KB SQL statements and 100 bound parameters. Attachments in R2 do not count against this limit. Keep one tenant's full event history below the cap or archive old snapshots.
+- **Runtime:** About 1,000 requests/second soft limit per object; overloads return an overloaded error. Default CPU time is 30 seconds per invocation (configurable up to 5 minutes active CPU). Six simultaneous outbound connections and a 100 MiB outbound fetch body per request. Number of objects per class is unlimited; classes are limited to 500 paid / 100 free per account.
+- **Guarantees:** One active instance globally per object ID, single-threaded execution, strongly consistent attached storage and serialized input/output gates. `transactionSync` is atomic and rolls back on a thrown error; `sql.exec` cannot use SQL `BEGIN`/`SAVEPOINT`. Cursors crossing `await` do not guarantee snapshot isolation. Writes persist across hibernation/migration; in-memory state is lost. Runtime retries are possible for transport failures, so keep commands idempotent (`requestId` and revisions). Alarms are at-least-once; runtime does not run retried methods twice unless explicitly marked `retryable()`. No numeric durability percentage or off-object backup is promised by these docs.
+- **Location:** A Durable Object stays in its creation location. Use a jurisdiction-restricted namespace supported for the account and region before creating objects for health data. Location hints are best effort. Object IDs may be logged outside the jurisdiction for billing and debugging.
+- **Recovery:** SQLite-backed Durable Objects support Point-in-Time Recovery (PITR) for the past **30 days** using bookmarks. It restores the entire live object in place; it does not create an export or restore another object. The pre-recovery bookmark allows undo. PITR is unavailable in local development. The CLI `cf durable-objects export` downloads a single SQLite file for debugging; it is not a fleet backup and cannot be imported as a restore. Keep an independent backup/export pipeline (for example versioned event exports to R2) and test restores before storing personal health data.
+
+[Wiki index](../index.md)

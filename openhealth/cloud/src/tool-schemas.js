@@ -1,0 +1,2961 @@
+// Generated from the local OpenHealth MCP tools/list. personId is resolved from auth.
+export const toolSchemas = [
+  {
+    "name": "weight.log",
+    "description": "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kg": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "kg"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "weight.adjust",
+    "description": "Correct a measurement by id. Supply the replacement kg, not a delta.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kg": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "kg"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "weight.getLatest",
+    "description": "Get the newest corrected measurement, or null if none exists.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "weight.list",
+    "description": "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "lab.log",
+    "description": "Record one reviewed report atomically. Use RFC 3339 timestamps. Identical retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report"
+      ],
+      "properties": {
+        "report": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "laboratory",
+            "externalId",
+            "collectedAt",
+            "observations"
+          ],
+          "properties": {
+            "laboratory": {
+              "type": "string"
+            },
+            "externalId": {
+              "type": "string",
+              "description": "Stable lab report identifier; unique per laboratory and person."
+            },
+            "collectedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "validatedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "documentRef": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "observations": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 500,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "source",
+                  "value"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Stable row identifier within this report."
+                  },
+                  "biomarker": {
+                    "type": "string",
+                    "description": "Stable specimen- and method-specific key. Omit for unmapped tests."
+                  },
+                  "specimen": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "loinc": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "enum": [
+                      "reported",
+                      "calculated",
+                      "measured",
+                      "unknown"
+                    ]
+                  },
+                  "interpretation": {
+                    "enum": [
+                      "low",
+                      "high",
+                      "normal",
+                      "abnormal",
+                      "critical"
+                    ],
+                    "description": "Only the flag printed by the laboratory."
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "label",
+                      "value"
+                    ],
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      },
+                      "page": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "section": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "value": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "quantity"
+                          },
+                          "amount": {
+                            "type": "string",
+                            "description": "Exact signed decimal using a dot, no exponent."
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "comparator": {
+                            "enum": [
+                              "=",
+                              "<",
+                              "<=",
+                              ">",
+                              ">="
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "code"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "coded"
+                          },
+                          "code": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "text"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "text"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "reason"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "absent"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "referenceRanges": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "reference",
+                            "therapeutic",
+                            "interpretation"
+                          ]
+                        },
+                        "low": {
+                          "type": "string"
+                        },
+                        "high": {
+                          "type": "string"
+                        },
+                        "lowInclusive": {
+                          "type": "boolean"
+                        },
+                        "highInclusive": {
+                          "type": "boolean"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "sourceText": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "links": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "derived_from",
+                            "equivalent_representation",
+                            "component_of"
+                          ]
+                        },
+                        "target": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.get",
+    "description": "Read an active report and its current revision.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reportId"
+      ],
+      "properties": {
+        "reportId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.adjust",
+    "description": "Replace a complete observation by its existing id. Use the current report revision and give a reason.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reportId",
+        "revision",
+        "reason",
+        "observation"
+      ],
+      "properties": {
+        "reportId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string"
+        },
+        "observation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "source",
+            "value"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Stable row identifier within this report."
+            },
+            "biomarker": {
+              "type": "string",
+              "description": "Stable specimen- and method-specific key. Omit for unmapped tests."
+            },
+            "specimen": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "loinc": {
+              "type": "string"
+            },
+            "origin": {
+              "enum": [
+                "reported",
+                "calculated",
+                "measured",
+                "unknown"
+              ]
+            },
+            "interpretation": {
+              "enum": [
+                "low",
+                "high",
+                "normal",
+                "abnormal",
+                "critical"
+              ],
+              "description": "Only the flag printed by the laboratory."
+            },
+            "notes": {
+              "type": "string"
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "value"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "page": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "section": {
+                  "type": "string"
+                }
+              }
+            },
+            "value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "amount"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "quantity"
+                    },
+                    "amount": {
+                      "type": "string",
+                      "description": "Exact signed decimal using a dot, no exponent."
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "comparator": {
+                      "enum": [
+                        "=",
+                        "<",
+                        "<=",
+                        ">",
+                        ">="
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "code"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "coded"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "text"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "reason"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "absent"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "referenceRanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "reference",
+                      "therapeutic",
+                      "interpretation"
+                    ]
+                  },
+                  "low": {
+                    "type": "string"
+                  },
+                  "high": {
+                    "type": "string"
+                  },
+                  "lowInclusive": {
+                    "type": "boolean"
+                  },
+                  "highInclusive": {
+                    "type": "boolean"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "sourceText": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "target"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "derived_from",
+                      "equivalent_representation",
+                      "component_of"
+                    ]
+                  },
+                  "target": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.retract",
+    "description": "Remove a report from active views, preserving its event history. Requires the current revision.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reportId",
+        "revision",
+        "reason"
+      ],
+      "properties": {
+        "reportId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.list",
+    "description": "List active report summaries newest collection first. Pass nextCursor as cursor.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.history",
+    "description": "Find all observations for an exact biomarker key, grouped by report, newest first.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "biomarker"
+      ],
+      "properties": {
+        "biomarker": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.getLatest",
+    "description": "Get the newest report entry for a biomarker including all matching rows, or null.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "biomarker"
+      ],
+      "properties": {
+        "biomarker": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.flagged",
+    "description": "List observations explicitly flagged by the laboratory, grouped by report.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.search",
+    "description": "Find stored observations by label, biomarker key or LOINC substring, grouped by report.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "query": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ingredient.create",
+    "description": "Create a reusable ingredient with nutrients per 100 g, provenance, optional portions and density. Identical requestId retries replay the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "ingredient"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "ingredient": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "nutrition",
+            "source"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Ingredient name."
+            },
+            "nutrition": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kcal",
+                "protein",
+                "carbs",
+                "fat"
+              ],
+              "properties": {
+                "kcal": {
+                  "description": "Energy in kilocalories per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "protein": {
+                  "description": "Protein in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "carbs": {
+                  "description": "Carbohydrate in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "fat": {
+                  "description": "Fat in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "fiber": {
+                  "description": "Optional dietary fiber in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "sugar": {
+                  "description": "Optional sugar in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "saturatedFat": {
+                  "description": "Optional saturated fat in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "salt": {
+                  "description": "Optional salt in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "enum": [
+                    "llm_estimate",
+                    "product_label",
+                    "food_database",
+                    "user_provided"
+                  ],
+                  "description": "Provenance of the nutrition data: llm_estimate, product_label, food_database, or user_provided."
+                },
+                "note": {
+                  "type": "string",
+                  "description": "Optional provenance note such as a product or label reference."
+                }
+              }
+            },
+            "brand": {
+              "type": "string",
+              "description": "Optional brand name."
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional alternate names or search aliases."
+            },
+            "portions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "grams"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Portion id, unique within the ingredient."
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Human-readable portion name such as slice or cup."
+                  },
+                  "grams": {
+                    "description": "Edible grams in one portion.",
+                    "oneOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "estimated": {
+                    "type": "boolean",
+                    "description": "Whether grams is estimated rather than measured."
+                  }
+                }
+              },
+              "description": "Optional household portions with gram weights."
+            },
+            "densityGPerMl": {
+              "description": "Optional density in grams per milliliter for volume-to-mass conversion.",
+              "oneOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "densityEstimated": {
+              "type": "boolean",
+              "description": "Whether density is estimated rather than measured."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ingredient.update",
+    "description": "Replace a complete ingredient using the current revision. Give a new requestId for each distinct write.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision",
+        "ingredient"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        },
+        "ingredient": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "nutrition",
+            "source"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Ingredient name."
+            },
+            "nutrition": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kcal",
+                "protein",
+                "carbs",
+                "fat"
+              ],
+              "properties": {
+                "kcal": {
+                  "description": "Energy in kilocalories per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "protein": {
+                  "description": "Protein in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "carbs": {
+                  "description": "Carbohydrate in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "fat": {
+                  "description": "Fat in grams per 100 g of edible ingredient.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "fiber": {
+                  "description": "Optional dietary fiber in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "sugar": {
+                  "description": "Optional sugar in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "saturatedFat": {
+                  "description": "Optional saturated fat in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "salt": {
+                  "description": "Optional salt in grams per 100 g.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "enum": [
+                    "llm_estimate",
+                    "product_label",
+                    "food_database",
+                    "user_provided"
+                  ],
+                  "description": "Provenance of the nutrition data: llm_estimate, product_label, food_database, or user_provided."
+                },
+                "note": {
+                  "type": "string",
+                  "description": "Optional provenance note such as a product or label reference."
+                }
+              }
+            },
+            "brand": {
+              "type": "string",
+              "description": "Optional brand name."
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional alternate names or search aliases."
+            },
+            "portions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "grams"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Portion id, unique within the ingredient."
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Human-readable portion name such as slice or cup."
+                  },
+                  "grams": {
+                    "description": "Edible grams in one portion.",
+                    "oneOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "estimated": {
+                    "type": "boolean",
+                    "description": "Whether grams is estimated rather than measured."
+                  }
+                }
+              },
+              "description": "Optional household portions with gram weights."
+            },
+            "densityGPerMl": {
+              "description": "Optional density in grams per milliliter for volume-to-mass conversion.",
+              "oneOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "densityEstimated": {
+              "type": "boolean",
+              "description": "Whether density is estimated rather than measured."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ingredient.get",
+    "description": "Read an ingredient and its current revision, or a specific revision when provided.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional specific revision to read; omit for the current revision."
+        }
+      }
+    }
+  },
+  {
+    "name": "ingredient.search",
+    "description": "Search ingredients by name, aliases or brand. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search text. May be empty to list all records."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum number of items per page (1-100)."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        }
+      }
+    }
+  },
+  {
+    "name": "ingredient.archive",
+    "description": "Archive an ingredient using its current revision, preserving history. Requires a replay requestId.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        }
+      }
+    }
+  },
+  {
+    "name": "recipe.create",
+    "description": "Create a reusable recipe from ingredient components and a yield. Quantities for ingredients use grams, kilograms, milliliters, liters or declared portions. Identical requestId retries replay the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "recipe"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "recipe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "ingredients",
+            "yield"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Recipe name."
+            },
+            "ingredients": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ingredientId",
+                  "quantity"
+                ],
+                "properties": {
+                  "ingredientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Ingredient id referenced by this recipe component."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional ingredient revision; omit for the current revision."
+                  },
+                  "quantity": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "grams"
+                          },
+                          "amount": {
+                            "description": "Amount in grams.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "kilograms"
+                          },
+                          "amount": {
+                            "description": "Amount in kilograms.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "milliliters"
+                          },
+                          "amount": {
+                            "description": "Volume in milliliters.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "liters"
+                          },
+                          "amount": {
+                            "description": "Volume in liters.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "portionId",
+                          "count"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "portion"
+                          },
+                          "portionId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Id of a portion declared on the ingredient."
+                          },
+                          "count": {
+                            "description": "Number of portions.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "description": "Ingredient components in the recipe."
+            },
+            "yield": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "grams": {
+                  "description": "Optional total edible yield in grams.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "portions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name",
+                      "count"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Serving id, unique within the recipe yield."
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Human-readable serving name such as bowl or slice."
+                      },
+                      "count": {
+                        "description": "Number of servings represented by this yield portion.",
+                        "oneOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "description": "Optional named serving portions produced by the recipe."
+                },
+                "estimated": {
+                  "type": "boolean",
+                  "description": "Whether the yield is estimated rather than measured."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "recipe.update",
+    "description": "Replace a complete recipe using the current revision. Give a new requestId for each distinct write.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision",
+        "recipe"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        },
+        "recipe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "ingredients",
+            "yield"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Recipe name."
+            },
+            "ingredients": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ingredientId",
+                  "quantity"
+                ],
+                "properties": {
+                  "ingredientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Ingredient id referenced by this recipe component."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional ingredient revision; omit for the current revision."
+                  },
+                  "quantity": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "grams"
+                          },
+                          "amount": {
+                            "description": "Amount in grams.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "kilograms"
+                          },
+                          "amount": {
+                            "description": "Amount in kilograms.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "milliliters"
+                          },
+                          "amount": {
+                            "description": "Volume in milliliters.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "liters"
+                          },
+                          "amount": {
+                            "description": "Volume in liters.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "portionId",
+                          "count"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "portion"
+                          },
+                          "portionId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Id of a portion declared on the ingredient."
+                          },
+                          "count": {
+                            "description": "Number of portions.",
+                            "oneOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "description": "Ingredient components in the recipe."
+            },
+            "yield": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "grams": {
+                  "description": "Optional total edible yield in grams.",
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "portions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name",
+                      "count"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Serving id, unique within the recipe yield."
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Human-readable serving name such as bowl or slice."
+                      },
+                      "count": {
+                        "description": "Number of servings represented by this yield portion.",
+                        "oneOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "description": "Optional named serving portions produced by the recipe."
+                },
+                "estimated": {
+                  "type": "boolean",
+                  "description": "Whether the yield is estimated rather than measured."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "recipe.get",
+    "description": "Read a recipe and its current revision, or a specific revision when provided.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional specific revision to read; omit for the current revision."
+        }
+      }
+    }
+  },
+  {
+    "name": "recipe.search",
+    "description": "Search recipes by name. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search text. May be empty to list all records."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum number of items per page (1-100)."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        }
+      }
+    }
+  },
+  {
+    "name": "recipe.archive",
+    "description": "Archive a recipe using its current revision, preserving history. Requires a replay requestId.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.log",
+    "description": "Record one meal atomically. Use RFC 3339 eatenAt with an offset, tagged ingredients or recipes, and requestId as the replay key. Identical retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "meal"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "meal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "eatenAt",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "breakfast",
+                "lunch",
+                "dinner",
+                "snack"
+              ],
+              "description": "Meal type: breakfast, lunch, dinner, or snack."
+            },
+            "eatenAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When the meal was eaten as an RFC 3339 timestamp with an offset."
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "ingredientId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "ingredient"
+                      },
+                      "ingredientId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Ingredient id consumed directly."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional ingredient revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "milliliters"
+                              },
+                              "amount": {
+                                "description": "Volume in milliliters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "liters"
+                              },
+                              "amount": {
+                                "description": "Volume in liters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a portion declared on the ingredient."
+                              },
+                              "count": {
+                                "description": "Number of portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "recipeId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "recipe"
+                      },
+                      "recipeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Recipe id consumed as part of the meal."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional recipe revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a serving declared in the recipe yield."
+                              },
+                              "count": {
+                                "description": "Number of yield portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "fraction"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "batch"
+                              },
+                              "fraction": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Fraction of the recipe batch, such as 1/2 or 0.5."
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "description": "Ingredients and recipes consumed in this meal."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.preview",
+    "description": "Calculate meal lines and nutrient totals without saving the meal. Use the same meal input shape as meal.log.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "meal"
+      ],
+      "properties": {
+        "meal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "eatenAt",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "breakfast",
+                "lunch",
+                "dinner",
+                "snack"
+              ],
+              "description": "Meal type: breakfast, lunch, dinner, or snack."
+            },
+            "eatenAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When the meal was eaten as an RFC 3339 timestamp with an offset."
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "ingredientId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "ingredient"
+                      },
+                      "ingredientId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Ingredient id consumed directly."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional ingredient revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "milliliters"
+                              },
+                              "amount": {
+                                "description": "Volume in milliliters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "liters"
+                              },
+                              "amount": {
+                                "description": "Volume in liters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a portion declared on the ingredient."
+                              },
+                              "count": {
+                                "description": "Number of portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "recipeId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "recipe"
+                      },
+                      "recipeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Recipe id consumed as part of the meal."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional recipe revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a serving declared in the recipe yield."
+                              },
+                              "count": {
+                                "description": "Number of yield portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "fraction"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "batch"
+                              },
+                              "fraction": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Fraction of the recipe batch, such as 1/2 or 0.5."
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "description": "Ingredients and recipes consumed in this meal."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.adjust",
+    "description": "Replace a complete meal by id using its current revision. Give a new requestId for each distinct write.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision",
+        "meal"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        },
+        "meal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "eatenAt",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "breakfast",
+                "lunch",
+                "dinner",
+                "snack"
+              ],
+              "description": "Meal type: breakfast, lunch, dinner, or snack."
+            },
+            "eatenAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When the meal was eaten as an RFC 3339 timestamp with an offset."
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "ingredientId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "ingredient"
+                      },
+                      "ingredientId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Ingredient id consumed directly."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional ingredient revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "milliliters"
+                              },
+                              "amount": {
+                                "description": "Volume in milliliters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "liters"
+                              },
+                              "amount": {
+                                "description": "Volume in liters.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a portion declared on the ingredient."
+                              },
+                              "count": {
+                                "description": "Number of portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "recipeId",
+                      "quantity"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "recipe"
+                      },
+                      "recipeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Recipe id consumed as part of the meal."
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional recipe revision; omit for the current revision."
+                      },
+                      "quantity": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "grams"
+                              },
+                              "amount": {
+                                "description": "Amount in grams.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "amount"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "kilograms"
+                              },
+                              "amount": {
+                                "description": "Amount in kilograms.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "portionId",
+                              "count"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "portion"
+                              },
+                              "portionId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Id of a serving declared in the recipe yield."
+                              },
+                              "count": {
+                                "description": "Number of yield portions.",
+                                "oneOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "type",
+                              "fraction"
+                            ],
+                            "properties": {
+                              "type": {
+                                "const": "batch"
+                              },
+                              "fraction": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Fraction of the recipe batch, such as 1/2 or 0.5."
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "description": "Ingredients and recipes consumed in this meal."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.retract",
+    "description": "Retract a meal from active views using its current revision, preserving event history. Requires a replay requestId.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current record revision for optimistic concurrency."
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.get",
+    "description": "Read a meal and its current revision, or a specific revision when provided.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional specific revision to read; omit for the current revision."
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.list",
+    "description": "List meals newest first. from is inclusive and to is exclusive; both are local YYYY-MM-DD days. Optionally filter by meal type and pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive start local date in YYYY-MM-DD format."
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "description": "Exclusive end local date in YYYY-MM-DD format."
+        },
+        "type": {
+          "enum": [
+            "breakfast",
+            "lunch",
+            "dinner",
+            "snack"
+          ],
+          "description": "Optional meal type filter."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum number of meals per page (1-100)."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        }
+      }
+    }
+  },
+  {
+    "name": "meal.summary",
+    "description": "Summarize nutrients over the half-open local date range from inclusive to exclusive. Optionally group by mealType or day.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive start local date in YYYY-MM-DD format."
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "description": "Exclusive end local date in YYYY-MM-DD format."
+        },
+        "groupBy": {
+          "enum": [
+            "mealType",
+            "day"
+          ],
+          "description": "Optional grouping: mealType or day."
+        }
+      }
+    }
+  }
+];

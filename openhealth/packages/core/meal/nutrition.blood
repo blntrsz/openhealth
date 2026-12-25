@@ -112,7 +112,7 @@ priv fn meal_finished_grams(recipe: Meal.Recipe) -> decimal.Decimal fails { Meal
     }
 }
 
-priv fn ingredient_line(food: Meal.Ingredient, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
+pub fn ingredient_line(food: Meal.Ingredient, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
     let grams = decimal.Decimal.ZERO
     let estimated = food.source.origin == Meal.Origin.LlmEstimate
     match quantity {
@@ -154,7 +154,7 @@ priv fn ingredient_line(food: Meal.Ingredient, quantity: Meal.Quantity) -> Meal.
     }
 }
 
-priv fn recipe_line(recipe: Meal.Recipe, batch: Meal.Total, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
+pub fn recipe_line(recipe: Meal.Recipe, batch: Meal.Total, quantity: Meal.Quantity) -> Meal.Line fails { Meal.Error } {
     let numerator = decimal.Decimal.ZERO
     let denominator = decimal.Decimal.ONE
     let grams: Option<decimal.Decimal> = .None
@@ -205,7 +205,7 @@ priv fn recipe_line(recipe: Meal.Recipe, batch: Meal.Total, quantity: Meal.Quant
     }
 }
 
-priv fn add_totals(a: Meal.Total, b: Meal.Total) -> Meal.Total fails { Meal.Error } {
+pub fn add_totals(a: Meal.Total, b: Meal.Total) -> Meal.Total fails { Meal.Error } {
     Meal.Total {
         nutrition: Meal.Nutrition {
             kcal: meal_add_dec(a.nutrition.kcal, b.nutrition.kcal)?,
@@ -232,7 +232,7 @@ priv fn meal_round2_optional(value: Option<decimal.Decimal>) -> Option<decimal.D
     }
 }
 
-priv fn display_total(total: Meal.Total) -> Meal.Total {
+pub fn display_total(total: Meal.Total) -> Meal.Total {
     Meal.Total {
         nutrition: Meal.Nutrition {
             kcal: meal_round2(total.nutrition.kcal),

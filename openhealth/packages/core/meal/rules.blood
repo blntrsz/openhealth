@@ -7,7 +7,7 @@ priv fn meal_key(s: str) fails { Meal.Error } {
     if s.trim().is_empty() { fail .InvalidInput }
 }
 
-priv fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
+pub fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
     meal_key(food.name)?
     if food.brand is .Some(b) { meal_key(b)? }
     for alias in food.aliases { meal_key(alias)? }
@@ -58,7 +58,7 @@ priv fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
     }
 }
 
-priv fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
+pub fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
     meal_key(recipe.name)?
     if recipe.ingredients.is_empty() || recipe.ingredients.len() > 100 {
         fail .InvalidInput
@@ -86,7 +86,7 @@ priv fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
     }
 }
 
-priv fn meal_time(entry: Meal.Entry) -> i64 fails { Meal.Error } {
+pub fn meal_time(entry: Meal.Entry) -> i64 fails { Meal.Error } {
     if entry.items.is_empty() || entry.items.len() > 100 { fail .InvalidInput }
     let stamp = std.time.parse_rfc3339(entry.eaten_at) catch { _ => fail .InvalidTime }
     if entry.eaten_at.len() < 10 { fail .InvalidTime }
@@ -95,7 +95,7 @@ priv fn meal_time(entry: Meal.Entry) -> i64 fails { Meal.Error } {
     stamp.ns
 }
 
-priv fn meal_window(start: Option<str>, end: Option<str>) fails { Meal.Error } {
+pub fn meal_window(start: Option<str>, end: Option<str>) fails { Meal.Error } {
     let first: Option<i64> = .None
     if start is .Some(s) {
         let date = std.time.parse_date(s) catch { _ => fail .InvalidTime }
