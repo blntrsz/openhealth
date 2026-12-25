@@ -158,7 +158,7 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
       });
     });
 
-    await t.test("large lab responses retry Wasm buffers; nanosecond cursors stay exact", async () => {
+    await t.test("large lab responses cross the Wasm boundary; nanosecond cursors stay exact", async () => {
       const { token } = await mint(c, "large", "large", "large@example.test");
       const report = {
         laboratory: "Synthetic", externalId: "later", collectedAt: "2026-02-01T10:00:00.000000002Z",

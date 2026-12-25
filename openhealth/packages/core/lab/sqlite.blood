@@ -1,12 +1,7 @@
 namespace core
 
-// A revision carries its entire post-change report, or a tombstone. The unique
-// stream position arbitrates concurrent writers in a single SQLite statement.
-// The first event's rowid stays the public report ID across all revisions.
-priv fn open_labs(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
-    let db = core.internal.open_database(path) catch { _ => fail .Storage }
-    errdefer bsqlite.Database.close(move db)
-    let _ = db.exec("""
+pub fn lab_schema() -> str {
+    """
         CREATE TABLE IF NOT EXISTS lab_events (
             id INTEGER PRIMARY KEY,
             person TEXT NOT NULL,
@@ -22,7 +17,16 @@ priv fn open_labs(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys
             CHECK ((kind = 'retracted') = (body IS NULL))
         );
         CREATE INDEX IF NOT EXISTS lab_timeline ON lab_events(person, revision, collected_ns, id);
-        """) catch { _ => fail .Storage }
+        """
+}
+
+// A revision carries its entire post-change report, or a tombstone. The unique
+// stream position arbitrates concurrent writers in a single SQLite statement.
+// The first event's rowid stays the public report ID across all revisions.
+priv fn open_labs(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(lab_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -30,9 +34,9 @@ priv fn close_labs(move connection: std.sync.Mutex<bsqlite.Database>) needs { st
     bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
 }
 
-priv fn lab_rows(mut db: bsqlite.Database, sql: str, move params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet
-    needs { std.sys.Fs } fails { Lab.Error } {
-    db.query_params(sql, params.view_of()) catch { _ => fail .Storage }
+priv fn lab_rows(shape: str, sql: str, move params: Vec<bsqlite.OwnedVal>) -> SqlRows
+    needs { Sql } fails { Lab.Error } {
+    Sql.query(sql, params, shape) catch { _ => fail .Storage }
 }
 
 priv fn lab_id(id: str) -> i64 fails { Lab.Error } {
@@ -46,10 +50,10 @@ priv fn lab_decode(cell: bsqlite.OwnedVal) -> Lab.Report fails { Lab.Error } {
     std.json.decode<Lab.Report>(raw) catch { _ => fail .Storage }
 }
 
-priv fn lab_current(mut db: bsqlite.Database, person: str, id: str) -> Lab.Record
-    needs { std.sys.Fs } fails { Lab.Error } {
+priv fn lab_current(person: str, id: str) -> Lab.Record
+    needs { Sql } fails { Lab.Error } {
     lab_key(person)?
-    let rows = lab_rows(mut db, """
+    let rows = lab_rows("is", """
         SELECT e.revision, e.body FROM lab_events r JOIN lab_events e
         ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id
         WHERE r.person=? AND r.id=? AND r.revision=1 ORDER BY e.revision DESC LIMIT 1
@@ -59,8 +63,8 @@ priv fn lab_current(mut db: bsqlite.Database, person: str, id: str) -> Lab.Recor
     Lab.Record { revision, report: lab_decode(rows.rows[0].vals[1])? }
 }
 
-priv fn lab_append(mut db: bsqlite.Database, person: str, report: Lab.Report, revision: i64,
-    kind: str, reason: Option<str>) -> Lab.Receipt needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
+priv fn lab_append(person: str, report: Lab.Report, revision: i64,
+    kind: str, reason: Option<str>) -> Lab.Receipt needs { Sql } fails { Lab.Error } {
     lab_key(person)?
     let taken = validate_lab_report(report)?
     let body = if kind == "retracted" { bsqlite.OwnedVal.Null } else { bsqlite.OwnedVal.text(std.json.encode(report)) }
@@ -75,49 +79,49 @@ priv fn lab_append(mut db: bsqlite.Database, person: str, report: Lab.Report, re
     let params = keys.clone()
     params.push(.Int(revision))
     params.push(.Int(taken))
-    params.push(.Int(std.sys.Clock.wall().ns))
+    params.push(.Int(Sql.now_ns()))
     params.push(bsqlite.OwnedVal.text(kind))
     params.push(move note)
     params.push(move body)
-    let changed = db.exec_params("""
+    let write = Sql.execute("""
         INSERT OR IGNORE INTO lab_events
         (person,laboratory,external_id,revision,collected_ns,recorded_ns,kind,reason,body)
         VALUES(?,?,?,?,?,?,?,?,?)
-        """, params.view_of()) catch { _ => fail .Storage }
-    if changed == 0 && revision != 1 { fail .Conflict }
-    let rows = lab_rows(mut db, """
+        """, params) catch { _ => fail .Storage }
+    if write.changed == 0 && revision != 1 { fail .Conflict }
+    let rows = lab_rows("is", """
         SELECT id,body FROM lab_events WHERE person=? AND laboratory=? AND external_id=? AND revision=1
         """, move keys)?
     if rows.is_empty() { fail .Storage }
     let .Some(id) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
-    if changed == 0 {
+    if write.changed == 0 {
         let .Some(original) = rows.rows[0].vals[1].as_str() else { fail .Storage }
         if original != std.json.encode(report) { fail .Conflict }
     }
     Lab.Receipt { report_id: "$id", revision }
 }
 
-priv fn lab_change(mut db: bsqlite.Database, person: str, id: str, revision: i64,
+priv fn lab_change(person: str, id: str, revision: i64,
     replacement: Option<Lab.Observation>, reason: str) -> Lab.Receipt
-    needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
-    let current = lab_current(mut db, person, id)?
+    needs { Sql } fails { Lab.Error } {
+    let current = lab_current(person, id)?
     if revision != current.revision { fail .Conflict }
     if replacement is .Some(item) {
         for i in 0..current.report.observations.len() {
             if current.report.observations[i].id == item.id {
                 let _ = current.report.observations.replace(i, item.clone()) catch { _ => fail .Storage }
-                return lab_append(mut db, person, current.report, revision + 1, "corrected", .Some(reason.clone()))?
+                return lab_append(person, current.report, revision + 1, "corrected", .Some(reason.clone()))?
             }
         }
         fail .NotFound
     }
-    lab_append(mut db, person, current.report, revision + 1, "retracted", .Some(reason.clone()))?
+    lab_append(person, current.report, revision + 1, "retracted", .Some(reason.clone()))?
 }
 
 // Fetch a bounded window of current revisions. A cursor points to a stable
 // original event, including when that report has subsequently been retracted.
-priv fn lab_page(mut db: bsqlite.Database, person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page
-    needs { std.sys.Fs } fails { Lab.Error } {
+priv fn lab_page(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page
+    needs { Sql } fails { Lab.Error } {
     lab_key(person)?
     if limit < 1 || limit > 100 { fail .InvalidInput }
     match filter {
@@ -129,7 +133,7 @@ priv fn lab_page(mut db: bsqlite.Database, person: str, filter: Lab.Filter, curs
     let tie: bsqlite.OwnedVal = .Null
     if cursor is .Some(key) {
         let id = lab_id(key) catch { _ => fail .InvalidCursor }
-        let edge = lab_rows(mut db, "SELECT collected_ns FROM lab_events WHERE person=? AND id=? AND revision=1",
+        let edge = lab_rows("i", "SELECT collected_ns FROM lab_events WHERE person=? AND id=? AND revision=1",
             [bsqlite.OwnedVal.text(person), .Int(id)])?
         if edge.is_empty() { fail .InvalidCursor }
         before = edge.rows[0].vals[0].clone()
@@ -138,7 +142,7 @@ priv fn lab_page(mut db: bsqlite.Database, person: str, filter: Lab.Filter, curs
     let items: Vec<Lab.Entry> = []
     let size: u64 = 0
     while true {
-        let rows = lab_rows(mut db, """
+        let rows = lab_rows("iiis", """
             SELECT r.id,r.collected_ns,e.revision,e.body FROM lab_events r JOIN lab_events e
             ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id
             LEFT JOIN lab_events newer ON newer.person=e.person AND newer.laboratory=e.laboratory
@@ -173,23 +177,42 @@ priv fn lab_page(mut db: bsqlite.Database, person: str, filter: Lab.Filter, curs
     Lab.Page { items, next_cursor: .None }
 }
 
+pub layer Lab.Events: Lab needs { Sql } {
+
+    fn log(person: str, report: Lab.Report) -> Lab.Receipt fails { Lab.Error } {
+        lab_append(person, report, 1, "recorded", .None)?
+    }
+    fn get(person: str, id: str) -> Lab.Record fails { Lab.Error } {
+        lab_current(person, id)?
+    }
+    fn adjust(person: str, id: str, revision: i64, replacement: Lab.Observation, reason: str) -> Lab.Receipt fails { Lab.Error } {
+        lab_change(person, id, revision, .Some(replacement.clone()), reason)?
+    }
+    fn retract(person: str, id: str, revision: i64, reason: str) -> Lab.Receipt fails { Lab.Error } {
+        lab_change(person, id, revision, .None, reason)?
+    }
+    fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error } {
+        lab_page(person, filter, cursor, limit)?
+    }
+}
+
 pub layer Lab.Sqlite(path: str): Lab needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
     let connection: std.sync.Mutex<bsqlite.Database> = open_labs(path)?
     defer close_labs(move connection)
 
     fn log(person: str, report: Lab.Report) -> Lab.Receipt fails { Lab.Error } {
-        connection.with { mut db => lab_append(mut db, person, report, 1, "recorded", .None)? }
+        provide { NativeSql(connection), Lab.Events } { Lab.log(person, report)? }
     }
     fn get(person: str, id: str) -> Lab.Record fails { Lab.Error } {
-        connection.with { mut db => lab_current(mut db, person, id)? }
+        provide { NativeSql(connection), Lab.Events } { Lab.get(person, id)? }
     }
     fn adjust(person: str, id: str, revision: i64, replacement: Lab.Observation, reason: str) -> Lab.Receipt fails { Lab.Error } {
-        connection.with { mut db => lab_change(mut db, person, id, revision, .Some(replacement.clone()), reason)? }
+        provide { NativeSql(connection), Lab.Events } { Lab.adjust(person, id, revision, replacement, reason)? }
     }
     fn retract(person: str, id: str, revision: i64, reason: str) -> Lab.Receipt fails { Lab.Error } {
-        connection.with { mut db => lab_change(mut db, person, id, revision, .None, reason)? }
+        provide { NativeSql(connection), Lab.Events } { Lab.retract(person, id, revision, reason)? }
     }
     fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error } {
-        connection.with { mut db => lab_page(mut db, person, filter, cursor, limit)? }
+        provide { NativeSql(connection), Lab.Events } { Lab.list(person, filter, cursor, limit)? }
     }
 }

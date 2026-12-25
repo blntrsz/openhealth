@@ -4,6 +4,7 @@ Package {
     entry: "openhealth.mcp.main"
     caps: [.Stdio, .Process, .Fs, .Clock, .Env]
     deps: [
+        Dep { name: "tools", caps: [.Fs, .Clock, .Stdio] }
         Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
         Dep { name: "mcp", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "1d679e5d654132ea44c9eb925278191f8d180a7e", path: "pkg/mcp" } }
         Dep { name: "mcp.stdio", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "1d679e5d654132ea44c9eb925278191f8d180a7e", path: "pkg/mcp/stdio" }, caps: [.Stdio] }

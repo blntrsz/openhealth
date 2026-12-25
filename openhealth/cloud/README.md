@@ -1,6 +1,6 @@
 # Cloud Worker with Durable Objects
 
-`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. It is **implemented and verified locally with Miniflare**, not yet deployed with live Cloudflare credentials or personal data. The existing local Blood applications remain unchanged.
+`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. It is **implemented and verified locally with Miniflare**, not yet deployed with live Cloudflare credentials or personal data. The local Blood applications still use native SQLite.
 
 ## Architecture
 
@@ -11,29 +11,32 @@ openhealth/
 │   └── mcp/              local stdio MCP server
 ├── packages/
 │   ├── core/             Blood domain services, validation and SQLite layers
-│   └── wasm/             Blood WASM package (validations + nutrition calculations)
+│   ├── tools/            shared argument decoding and tool execution
+│   └── wasm/             Blood Wasm entry points and SQL host adapter
 ├── cloud/
 │   ├── src/
 │   │   ├── index.js      Worker routes: /health, /api/view, /mcp, static assets
 │   │   ├── auth.js       Cloudflare Access JWT verification (RS256, WebCrypto)
 │   │   ├── registry.js   D1 user -> tenant/person membership lookup
 │   │   ├── tenant.js     Durable Object per tenant, SQLite transactions
-│   │   ├── storage/      weight.js, lab.js, meal.js event stores
+│   │   ├── sql.js        synchronous host import for Durable Object SQLite
 │   │   ├── mcp.js        Streamable HTTP JSON-RPC 2.0 MCP endpoint
-│   │   ├── handlers.js   mappings for the 30 MCP tools
+│   │   ├── handlers.js   schema check and authenticated dispatch
 │   │   ├── wasm.js       synchronous host ABI for Blood WASM exports
 │   │   └── openhealth.wasm (generated, ignored)
 │   ├── migrations/       D1 registry schema
-│   ├── scripts/          build-wasm.sh, sync-web.mjs
+│   ├── scripts/          Wasm build, dashboard and schema sync, parity check
 │   └── test/             Miniflare integration suite
 ├── infra/                local Tunnel provisioning (Thermite) + docs
 └── .gitignore            workspace binaries/cache (infra and cloud are siblings)
 ```
 
 - **Tenant isolation:** each tenant gets one SQLite-backed Durable Object via `env.TENANT.getByName(tenantId)`. The Worker authenticates the request, looks up the membership in D1, and selects the tenant/person on the server. The client cannot select a tenant or database. An optional `X-OpenHealth-Person` header must match one of the authenticated user's memberships.
-- **Blood owns calculations and validation:** `openhealth/packages/wasm` exports 13 JSON-in/JSON-out functions compiled to `wasm32-unknown-unknown` with **zero host imports**. The Worker/DO calls them synchronously inside a Durable Object transaction for weight/lab validation, meal catalog validation, portion/recipe calculations, sums, and display rounding.
-- **Persistence:** Durable Object SQLite event tables (`weight_events`, `lab_events`, `meal_events`) follow the same revision, replay, retraction, cursor, and ordering semantics as the local Blood SQLite slices.
-- **MCP:** `POST /mcp` accepts Streamable HTTP JSON-RPC requests (`initialize`, `ping`, `tools/list`, `tools/call`, notifications, batches). The 30 cloud tool schemas are derived from the local MCP server with `personId` removed; the authenticated membership supplies it.
+- **Shared tools:** [packages/tools](../packages/tools/) decodes the same 30 operations for the stdio server and the Worker. Cloud schemas omit `personId`. The Worker checks arguments against those schemas and the Durable Object injects the authenticated `personId` last. The dashboard maps its read-only views to those operations.
+- **Shared event stores:** [core.Sql](../packages/core/sql.blood) separates event queries, validation, replay and nutrition calculations from database access. Local `NativeSql` uses `bsqlite`. Cloud `HostedSql` calls [one Wasm host import](src/sql.js), `env.host_sql`. The schema and queries come from Blood. The registry remains in D1.
+- **Atomicity:** One [TenantStore](src/tenant.js) owns one Wasm instance at a time. A synchronous `transactionSync` covers the entire tool invocation. A failed or malformed result throws inside the transaction. Only pure calls can be retried for buffer growth. A trap discards the instance.
+- **Wire format:** The [Wasm adapter](../packages/wasm/host.blood) sends trusted SQL and typed parameters separately. The host executes once and returns the byte length; a second call copies the pending result into guest memory. Integer columns cross the JavaScript boundary as decimal strings. The operation output buffer is 4 MiB; SQL replies are limited to 24 MiB. An oversized result fails the operation. The original 13 pure Wasm functions remain available alongside `openhealth_schema` and `openhealth_dispatch`.
+- **Compatibility:** Existing local databases keep their schema. The [meal replay reader](../packages/core/meal/replay.blood) recognizes the earlier Worker's command encoding without modifying old events.
 
 ## Local build and test
 
@@ -50,16 +53,18 @@ npm test                             # Miniflare: D1 + DO + wasm + Access JWT
 
 To refresh the cloud schemas after changing native MCP tools, run `blood build openhealth.mcp.main` from `openhealth/`, then `cd cloud && node scripts/sync-tools.mjs ../mcp`. The script starts the native server with a temporary database and removes `personId` from the generated schemas.
 
+To compare native and cloud tool results, build the native server as above and run `node scripts/check-parity.mjs ../mcp` from `openhealth/cloud`. It creates isolated synthetic stores and compares 114 operations, including cursor boundaries, adjustments, exact decimals and retries after catalog changes. Only wall-clock measurement timestamps are excluded.
+
 The test harness uses the Miniflare 4 API. Its transitive `sharp`, `undici` and `ws` versions are pinned to patched releases. Wrangler uses its own Miniflare version.
 
-`npm run sync:web` copies `../apps/web/public` into the ignored `cloud/public` directory for Workers Static Assets. `npm run build:wasm` runs the same Wasm build script. Wrangler is pinned to the exact compatible version in `package.json` and `package-lock.json`.
+`npm run sync:web` copies `../apps/web/public` into the ignored `cloud/public` directory for Workers Static Assets. `npm run build:wasm` runs the same build script. Its linker wrapper permits only `host_sql` as an unresolved symbol, keeping Wasm-specific flags out of native builds. Wrangler is pinned to the exact compatible version in `package.json` and `package-lock.json`.
 
 The Miniflare tests cover:
 
 - missing, malformed, expired, wrong-audience and wrong-issuer Access tokens;
 - authenticated users without D1 membership and cross-person header attempts;
 - separate tenants with repeated record IDs and isolated data;
-- weight logging/correction/cursor;
+- weight logging, corrections, pagination and rollback after a host failure following an insert;
 - lab exact decimal values, qualifiers, filters/search, revisions and retractions;
 - meals: ingredient catalog, density/portions, full batch yield, macros (synthetic pancakes = `269.36` kcal), replay/conflict, updates, concurrent adjustments, summaries and retraction;
 - all 30 MCP tools and protocol edge cases;

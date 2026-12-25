@@ -134,8 +134,8 @@ test("decimal precision survives JSON-RPC parsing, validation and dispatch", asy
 
   let received;
   const stub = {
-    mealWrite: async (person, requestId, change) => {
-      received = { person, requestId, change };
+    tool: async (person, name, args) => {
+      received = { person, name, args };
       return { ok: true, value: { id: "synthetic-ingredient-1" } };
     },
   };
@@ -144,20 +144,18 @@ test("decimal precision survives JSON-RPC parsing, validation and dispatch", asy
     { ok: true, value: { id: "synthetic-ingredient-1" } },
   );
   assert.equal(received.person, "synthetic-person");
-  assert.equal(received.requestId, "synthetic-request-precision");
-  assert.deepEqual(received.change.ingredient.nutrition, exact);
+  assert.equal(received.name, "ingredient.create");
+  assert.equal(received.args.requestId, "synthetic-request-precision");
+  assert.deepEqual(received.args.ingredient.nutrition, exact);
 });
 
 test("dispatchTool preserves tool error envelopes for schema failures", async () => {
   let calls = 0;
   const stub = {
-    weightLog: async () => {
+    tool: async (person, name) => {
       calls += 1;
-      return { ok: false, error: "InvalidWeight" };
-    },
-    weightGetLatest: async () => {
-      calls += 1;
-      return { ok: true, value: { id: 1, kg: 70.5, loggedAtMs: 1 } };
+      return name === "weight.log" ? { ok: false, error: "InvalidWeight" }
+        : { ok: true, value: { measurement: { id: 1, kg: 70.5, loggedAtMs: 1 } } };
     },
   };
 

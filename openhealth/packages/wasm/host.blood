@@ -1,0 +1,63 @@
+namespace openhealth.wasm
+
+extern service Imports {
+    fn sql(request: [u8], mut response: [u8]) -> i32 = "host_sql"
+}
+
+priv layer Host: core.SqlHost needs { Imports } {
+    fn request(payload: str) -> str fails { core.SqlError } {
+        // Size and copy are separate: never repeat a statement to grow a buffer.
+        let empty: Vec<u8> = []
+        let n = Imports.sql(std.bytes.of_str(payload), mut empty)
+        if n < 1 || n > 25165824 { fail .Storage }
+        let bytes = Vec.filled<u8>(n.to_u64(), 0)
+        if Imports.sql([], mut bytes) != n { fail .Storage }
+        std.text.from_utf8(bytes) catch { _ => fail core.SqlError.Storage }
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Request {
+    priv name: str
+    priv args: str
+    priv now: i64
+}
+
+priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal } {
+    let name = request.name
+    let json = if name.starts_with("weight.") {
+        tools.weight(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(weight_error_name(error))
+        }
+    } else if name.starts_with("lab.") {
+        tools.lab(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(lab_error_name(error))
+        }
+    } else {
+        tools.food(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(meal_error_name(error))
+        }
+    }
+    "{\"ok\":true,\"value\":${json}}"
+}
+
+@export("openhealth_dispatch")
+pub fn handle(input: [u8], mut out: [u8]) -> i32 needs { Imports } {
+    let request = match decode_input<Request>(input) {
+        .Ok(value) => value
+        .Err(code) => return write_response(error_envelope(code), mut out)
+    }
+    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events } {
+        write_response(dispatch(request), mut out)
+    }
+}
+
+@export("openhealth_schema")
+pub fn schema(input: [u8], mut out: [u8]) -> i32 {
+    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema()]
+    write_response(ok_envelope(statements), mut out)
+}

@@ -1,0 +1,116 @@
+namespace core
+
+pub struct SqlRows {
+    pub rows: Vec<bsqlite.OutRow>
+}
+
+pub fn SqlRows.is_empty(result: SqlRows) -> bool { result.rows.is_empty() }
+pub fn SqlRows.len(result: SqlRows) -> u64 { result.rows.len() }
+
+@derive(Copy)
+pub struct WriteResult {
+    pub changed: i64
+    pub id: i64
+}
+
+@derive(Copy)
+pub enum SqlError { Storage }
+
+// One synchronous operation. The caller owns the transaction and the connection.
+// Result shape: i = exact integer, f = real, s = text. Any column may be NULL.
+pub service Sql {
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> SqlRows fails { SqlError }
+    fn execute(sql: str, params: Vec<bsqlite.OwnedVal>) -> WriteResult fails { SqlError }
+    fn now_ns() -> i64
+}
+
+pub layer NativeSql(connection: std.sync.Mutex<bsqlite.Database>): Sql needs { std.sys.Fs, std.sys.Clock } {
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> SqlRows fails { SqlError } {
+        connection.with { mut db =>
+            let result = db.query_params(sql, params.view_of()) catch { _ => fail SqlError.Storage }
+            for row in result.rows {
+                if row.vals.len() != shape.len() { fail SqlError.Storage }
+            }
+            SqlRows { rows: result.rows }
+        }
+    }
+
+    fn execute(sql: str, params: Vec<bsqlite.OwnedVal>) -> WriteResult fails { SqlError } {
+        connection.with { mut db =>
+            let changed = db.exec_params(sql, params.view_of()) catch { _ => fail SqlError.Storage }
+            WriteResult { changed, id: db.last_insert_rowid() }
+        }
+    }
+
+    fn now_ns() -> i64 { std.sys.Clock.wall().ns }
+}
+
+// The Wasm adapter implements this service with a synchronous host import.
+pub service SqlHost {
+    fn request(payload: str) -> str fails { SqlError }
+}
+
+@derive(std.Json)
+priv struct Binding {
+    priv kind: str
+    priv value: str
+}
+
+@derive(std.Json)
+priv struct Statement {
+    priv sql: str
+    priv params: Vec<Binding>
+    priv shape: str
+}
+
+priv fn statement(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> str needs { SqlHost } fails { SqlError } {
+    let values: Vec<Binding> = []
+    for param in params {
+        let binding = match param {
+            .Null => Binding { kind: "null", value: "" }
+            .Int(n) => Binding { kind: "integer", value: "$n" }
+            .Real(n) => Binding { kind: "real", value: std.json.encode(n) }
+            .Text(_) => {
+                let .Some(s) = param.as_str() else { fail .Storage }
+                Binding { kind: "text", value: s }
+            }
+            .Blob(_) => fail .Storage
+        }
+        values.push(move binding)
+    }
+    SqlHost.request(std.json.encode(Statement { sql: sql.clone(), params: values, shape: shape.clone() }))?
+}
+
+priv fn cell(raw: Option<str>, kind: u8) -> bsqlite.OwnedVal fails { SqlError } {
+    let .Some(s) = raw else { return .Null }
+    if kind == 'i' { return .Int(std.num.parse_i64(s) catch { _ => fail SqlError.Storage }) }
+    if kind == 'f' { return .Real(std.num.parse_f64(s) catch { _ => fail SqlError.Storage }) }
+    if kind == 's' { return bsqlite.OwnedVal.text(s) }
+    fail .Storage
+}
+
+pub layer HostedSql(now_ms: i64): Sql needs { SqlHost } {
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> SqlRows fails { SqlError } {
+        let response = statement(sql, params, shape)?
+        let raw = std.json.decode<Vec<Vec<Option<str>>>>(response) catch { _ => fail SqlError.Storage }
+        let rows: Vec<bsqlite.OutRow> = []
+        for row in raw {
+            if row.len() != shape.len() { fail .Storage }
+            let vals: Vec<bsqlite.OwnedVal> = []
+            for i in 0..row.len() { vals.push(cell(row[i], shape.byte(i))?) }
+            rows.push(bsqlite.OutRow { vals, keys: [], ord: rows.len(), bytes: 0 })
+        }
+        SqlRows { rows }
+    }
+
+    fn execute(sql: str, params: Vec<bsqlite.OwnedVal>) -> WriteResult fails { SqlError } {
+        let response = statement(sql, params, "")?
+        let result = std.json.decode<Vec<str>>(response) catch { _ => fail SqlError.Storage }
+        if result.len() != 2 { fail .Storage }
+        let changed = std.num.parse_i64(result[0]) catch { _ => fail SqlError.Storage }
+        let id = std.num.parse_i64(result[1]) catch { _ => fail SqlError.Storage }
+        WriteResult { changed, id }
+    }
+
+    fn now_ns() -> i64 { now_ms * 1_000_000 }
+}

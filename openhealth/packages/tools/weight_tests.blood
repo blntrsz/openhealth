@@ -1,0 +1,18 @@
+namespace tools
+
+test "native tool decoding preserves owner boundaries and measurement receipts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/tools.db") } {
+        let logged = weight("weight.log", r#"{"personId":"a","kg":68.125}"#)?
+        let row = std.json.decode<core.weight.Measurement>(logged)?
+        assert row.id == 1
+        assert row.kg == 68.125
+        let changed = weight("weight.adjust", r#"{"personId":"a","id":1,"kg":70.25}"#)?
+        let adjusted = std.json.decode<core.weight.Measurement>(changed)?
+        assert adjusted.logged_at_ms == row.logged_at_ms
+        assert weight("weight.getLatest", r#"{"personId":"b"}"#)? == r#"{"measurement":null}"#
+        let list = weight("weight.list", r#"{"personId":"a","cursor":null}"#)?
+        let page = std.json.decode<core.weight.Page>(list)?
+        assert page.items.len() == 1
+        assert page.items[0].kg == 70.25
+    }
+}

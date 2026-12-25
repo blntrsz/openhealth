@@ -35,3 +35,11 @@ Implemented the Access-authenticated, per-tenant Durable Objects Worker with a B
 ## [2026-12-25] review | Cloud isolation and replay
 
 Reviewed the [Worker and tenant store](concepts/cloud-tenancy.md) against the native services. Added checks for membership consistency, transaction rollback, request limits and exact [meal](concepts/meal.md) decimals. See [verification](sources/cloud-tenancy.md).
+
+## [2026-12-25] research | Wasm bindings
+
+Recorded the [entry point and SQL import experiment](sources/cloud-tenancy.md#wasm-bindings-probe) and [shared storage proposal](concepts/cloud-tenancy.md#wasm-and-durable-object-bindings). No application or deployment changes.
+
+## [2026-12-25] refactor | Shared Blood event stores
+
+Replaced the JavaScript event implementations and per-tool mappings with shared Blood operations. Recorded the [SQL import boundary](concepts/cloud-tenancy.md#wasm-and-durable-object-bindings), [verification](sources/cloud-tenancy.md#shared-event-stores-2026-12-25) and compatibility with prior meal replay keys.

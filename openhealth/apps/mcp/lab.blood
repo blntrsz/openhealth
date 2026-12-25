@@ -1,53 +1,5 @@
 namespace openhealth.mcp
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct RecordLab {
-    priv person_id: str
-    priv report: core.Lab.Report
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct GetLab {
-    priv person_id: str
-    priv report_id: str
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct AdjustLab {
-    priv person_id: str
-    priv report_id: str
-    priv revision: i64
-    priv observation: core.Lab.Observation
-    priv reason: str
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct RetractLab {
-    priv person_id: str
-    priv report_id: str
-    priv revision: i64
-    priv reason: str
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct LabQuery {
-    priv person_id: str
-    priv cursor: Option<str> = .None
-    priv limit: Option<u64> = .None
-    priv biomarker: Option<str> = .None
-    priv query: Option<str> = .None
-}
-
-@derive(std.Json)
-priv struct LatestLab {
-    priv item: Option<core.Lab.Entry>
-}
-
 // Reuse the exact observation schema for importing and correcting a row.
 priv fn observation_schema() -> str {
     r#"{"type":"object","additionalProperties":false,"required":["id","source","value"],"properties":{
@@ -111,55 +63,8 @@ priv fn add_lab_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
         lab_schema(r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?))
 }
 
-priv fn lab_query(call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { core.Lab } fails { core.Lab.Error, std.json.Bad, mcp.Error } {
-    let args = call.decode<LabQuery>()?
-    let latest = call.name == "lab.getLatest"
-    let by_key = latest || call.name == "lab.history"
-    if by_key != args.biomarker.is_some() || (call.name == "lab.search") != args.query.is_some() {
-        fail core.Lab.Error.InvalidInput
-    }
-    if latest && (args.cursor.is_some() || args.limit.is_some()) { fail core.Lab.Error.InvalidInput }
-    let filter: core.Lab.Filter = match call.name {
-        "lab.list" => .Reports
-        "lab.flagged" => .Flagged
-        "lab.search" => .Search(args.query ?? "")
-        "lab.getLatest" | "lab.history" => .Biomarker(args.biomarker ?? "")
-        _ => fail core.Lab.Error.InvalidInput
-    }
-    let limit = if latest { 1 } else { args.limit ?? 100 }
-    let page = core.Lab.list(args.person_id, filter, args.cursor, limit)?
-    if latest {
-        return mcp.Tool.Result.structured(LatestLab { item: page.items.try_pop() })?
-    }
-    mcp.Tool.Result.structured(page)?
-}
-
-priv fn execute_lab(call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { core.Lab } fails { core.Lab.Error, std.json.Bad, mcp.Error } {
-    match call.name {
-        "lab.log" => {
-            let args = call.decode<RecordLab>()?
-            mcp.Tool.Result.structured(core.Lab.log(args.person_id, args.report)?)?
-        }
-        "lab.get" => {
-            let args = call.decode<GetLab>()?
-            mcp.Tool.Result.structured(core.Lab.get(args.person_id, args.report_id)?)?
-        }
-        "lab.adjust" => {
-            let args = call.decode<AdjustLab>()?
-            mcp.Tool.Result.structured(core.Lab.adjust(args.person_id, args.report_id, args.revision, args.observation, args.reason)?)?
-        }
-        "lab.retract" => {
-            let args = call.decode<RetractLab>()?
-            mcp.Tool.Result.structured(core.Lab.retract(args.person_id, args.report_id, args.revision, args.reason)?)?
-        }
-        _ => lab_query(call)?
-    }
-}
-
 priv fn handle_lab(call: mcp.Tool.Call) -> mcp.Tool.Result needs { core.Lab } {
-    execute_lab(call) catch {
+    try { structured(tools.lab(call.name, call.arguments_raw)?)? } catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("Invalid lab arguments. Check the input schema.")
         mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode lab result.")
         core.Lab.Error.InvalidInput => mcp.Tool.Result.error("Invalid identifiers, fields, reason or page limit.")

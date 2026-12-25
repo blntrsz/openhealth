@@ -91,28 +91,21 @@ async function viewResult(query, stub, person) {
   switch (query.view) {
     case "settings":
       return { connected: true };
-    case "weight":
-      return await stub.weightList(person, cursor);
+    case "weight": {
+      if (cursor !== null && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+        throw new HttpError(400, "InvalidCursor");
+      }
+      return stub.tool(person, "weight.list", { cursor: cursor === null ? null : Number(cursor) });
+    }
     case "meals":
-      return await stub.mealList(
-        person,
-        {
-          kind: "diary",
-          start: query.start ?? null,
-          end: query.end ?? null,
-          type: null,
-        },
-        cursor,
-        25,
-      );
+      return stub.tool(person, "meal.list", { from: query.start, to: query.end, cursor, limit: 25 });
     case "summary":
-      return await stub.mealSummary(person, query.start ?? "", query.end ?? "", null);
+      return stub.tool(person, "meal.summary", { from: query.start, to: query.end });
     case "labs":
-      return await stub.labList(person, { kind: "reports" }, cursor, 25);
     case "flagged":
-      return await stub.labList(person, { kind: "flagged" }, cursor, 25);
+      return stub.tool(person, query.view === "labs" ? "lab.list" : "lab.flagged", { cursor, limit: 25 });
     case "report":
-      return await stub.labGet(person, query.report ?? "");
+      return stub.tool(person, "lab.get", { reportId: query.report });
     default:
       throw new HttpError(400, "InvalidView");
   }

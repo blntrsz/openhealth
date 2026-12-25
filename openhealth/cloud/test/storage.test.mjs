@@ -5,8 +5,6 @@ import { existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
-import { isKey, parseRowId, parseStringRowId, nowNs } from "../src/util.js";
-import { schema } from "../src/schema.js";
 
 const cloudDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const wasmPath = resolve(cloudDir, "src/openhealth.wasm");
@@ -25,43 +23,50 @@ async function sourceModules(dir) {
 }
 
 const probeModule = `
-import { DurableObject } from "cloudflare:workers";
-import { initSchema } from "./src/schema.js";
-import * as lab from "./src/storage/lab.js";
-import * as meal from "./src/storage/meal.js";
-import * as weight from "./src/storage/weight.js";
+import { createStore } from "./src/wasm.js";
+import { TenantStore } from "./src/tenant.js";
 
-export class StorageProbe extends DurableObject {
-  constructor(ctx, env) {
-    super(ctx, env);
-    initSchema(ctx.storage.sql);
-  }
-
+export class StorageProbe extends TenantStore {
   sql(query, params = []) {
     return this.ctx.storage.sql.exec(query, ...params).toArray().map((row) => ({ ...row }));
   }
 
-  labLog(person, report) { return lab.log(this.ctx.storage.sql, person, report); }
-  labGet(person, id) { return lab.get(this.ctx.storage.sql, person, id); }
+  labLog(person, report) { return this.tool(person, "lab.log", { report }); }
+  labGet(person, id) { return this.tool(person, "lab.get", { reportId: id }); }
   labList(person, filter, cursor, limit) {
-    return lab.list(this.ctx.storage.sql, person, filter, cursor, limit);
+    return this.tool(person, "lab.list", { cursor, limit });
   }
 
-  mealWrite(person, request, change, nowMs) {
-    return meal.write(this.ctx.storage.sql, person, request, change, nowMs);
+  mealWrite(person, requestId, change, now) {
+    return this.run(() => this.dispatch(person, "ingredient.create", { requestId, ingredient: change.ingredient }, now));
   }
   mealList(person, filter, cursor, limit) {
-    return meal.list(this.ctx.storage.sql, person, filter, cursor, limit);
+    return this.tool(person, "ingredient.search", { query: filter.query, cursor, limit });
   }
 
-  weightLog(person, kg, nowMs) {
-    return weight.log(this.ctx.storage.sql, person, kg, nowMs);
+  failAfterInsert() {
+    const sql = this.ctx.storage.sql;
+    let inserted = false;
+    const dispatch = createStore({
+      exec(statement, ...args) {
+        if (inserted) throw new Error("Injected failure reading insert receipt");
+        const result = sql.exec(statement, ...args);
+        if (statement.startsWith("INSERT INTO weight_events")) inserted = true;
+        return result;
+      },
+    });
+    const result = this.run(() => dispatch("rollback", "weight.log", { kg: 73 }));
+    return { inserted, result };
   }
-  weightAdjust(person, id, kg, nowMs) {
-    return weight.adjust(this.ctx.storage.sql, person, id, kg, nowMs);
+
+  weightLog(person, kg, now) {
+    return this.run(() => this.dispatch(person, "weight.log", { kg }, now));
+  }
+  weightAdjust(person, id, kg, now) {
+    return this.run(() => this.dispatch(person, "weight.adjust", { id, kg }, now));
   }
   weightList(person, cursor) {
-    return weight.list(this.ctx.storage.sql, person, cursor);
+    return this.tool(person, "weight.list", { cursor });
   }
 }
 
@@ -111,30 +116,16 @@ async function createProbe() {
   };
 }
 
-test("keys use UTF-8 byte length and string row IDs preserve signed 64-bit decimals", () => {
-  assert.equal(isKey("é".repeat(128)), true);
-  assert.equal(isKey("é".repeat(129)), false);
-  assert.equal(isKey("€".repeat(86)), false);
-  assert.equal(parseStringRowId("9007199254740993"), "9007199254740993");
-  assert.equal(parseStringRowId("9223372036854775807"), "9223372036854775807");
-  assert.equal(parseStringRowId("9223372036854775808"), null);
-  assert.equal(parseStringRowId("01"), null);
-  assert.equal(parseStringRowId(1), null);
-  assert.equal(parseRowId(42), 42);
-  assert.equal(parseRowId("9007199254740992"), null);
-  assert.equal(nowNs(1700000000123), "1700000000123000000");
-});
-
-test("meal timestamps and indexes use integer storage columns", () => {
-  const mealTable = schema.find((statement) => statement.includes("CREATE TABLE IF NOT EXISTS meal_events"));
-  assert.match(mealTable, /recorded_ns INTEGER NOT NULL/);
-  assert.match(mealTable, /sort_ns INTEGER NOT NULL/);
-  assert.doesNotMatch(mealTable, /sort_ns TEXT/);
-});
-
 test("storage preserves 64-bit IDs and integer time precision without changing weight numbers", async (t) => {
   const { mf, stub } = await createProbe();
   t.after(async () => { await mf.dispose(); });
+
+  await t.test("the shared schema stores meal timestamps as integers", async () => {
+    const columns = await stub.sql("PRAGMA table_info(meal_events)");
+    for (const key of ["recorded_ns", "sort_ns"]) {
+      assert.equal(columns.find(column => column.name === key).type, "INTEGER");
+    }
+  });
 
   await t.test("lab report IDs and nanosecond cursors stay exact text", async () => {
     const person = "person-lab-storage";
@@ -234,6 +225,22 @@ test("storage preserves 64-bit IDs and integer time precision without changing w
     assert.equal(next[0].seq, "9223372036854775800");
   });
 
+  await t.test("pre-refactor Worker replay keys keep their original receipts", async () => {
+    const person = "legacy";
+    const ingredient = {
+      name: "Rice", nutrition: { kcal: "120", carbs: "26", fat: "1", protein: "2" },
+      source: { type: "product_label" },
+    };
+    const change = { kind: "ingredient", previous: null, ingredient };
+    const original = await stub.mealWrite(person, "prior", change, 1700000000123);
+    assert.equal(original.ok, true);
+    const legacy = JSON.stringify({ ingredient, kind: "ingredient", previous: null, stream: "ingredient" });
+    await stub.sql("UPDATE meal_events SET command=? WHERE person=? AND request=?", [legacy, person, "prior"]);
+    assert.deepEqual(await stub.mealWrite(person, "prior", change, 1700000000124), original);
+    const altered = { ...change, ingredient: { ...ingredient, name: "Other" } };
+    assert.equal((await stub.mealWrite(person, "prior", altered, 1700000000125)).error, "Conflict");
+  });
+
   await t.test("meal request keys enforce the UTF-8 byte limit", async () => {
     const ingredient = {
       name: "Flour",
@@ -248,6 +255,16 @@ test("storage preserves 64-bit IDs and integer time precision without changing w
     );
     assert.equal(rejected.ok, false);
     assert.equal(rejected.error, "InvalidInput");
+    const accepted = await stub.mealWrite("person-utf8", "é".repeat(128),
+      { kind: "ingredient", previous: null, ingredient }, 1700000000123);
+    assert.equal(accepted.ok, true);
+  });
+
+  await t.test("a host exception after the Wasm insert rolls back the event", async () => {
+    const { inserted, result } = await stub.failAfterInsert();
+    assert.equal(inserted, true);
+    assert.deepEqual(result, { ok: false, error: "Storage" });
+    assert.deepEqual((await stub.weightList("rollback", null)).value.items, []);
   });
 
   await t.test("weight keeps its native numeric API", async () => {

@@ -1,9 +1,7 @@
 namespace core
 
-priv fn open_meals(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
-    let db = core.internal.open_database(path) catch { _ => fail .Storage }
-    errdefer bsqlite.Database.close(move db)
-    let _ = db.exec("""
+pub fn meal_schema() -> str {
+    """
         CREATE TABLE IF NOT EXISTS meal_events (
             seq INTEGER PRIMARY KEY,
             person TEXT NOT NULL, request TEXT NOT NULL, command TEXT NOT NULL,
@@ -13,7 +11,13 @@ priv fn open_meals(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sy
             UNIQUE(person, request), UNIQUE(person, stream, entity, revision)
         );
         CREATE INDEX IF NOT EXISTS meal_order ON meal_events(person, stream, sort_ns, seq);
-        """) catch { _ => fail .Storage }
+        """
+}
+
+priv fn open_meals(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(meal_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -21,9 +25,9 @@ priv fn close_meals(move connection: std.sync.Mutex<bsqlite.Database>) needs { s
     bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
 }
 
-priv fn meal_rows(mut db: bsqlite.Database, sql: str, move params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet
-    needs { std.sys.Fs } fails { Meal.Error } {
-    db.query_params(sql, params.view_of()) catch { _ => fail .Storage }
+priv fn meal_rows(shape: str, sql: str, move params: Vec<bsqlite.OwnedVal>) -> SqlRows
+    needs { Sql } fails { Meal.Error } {
+    Sql.query(sql, params, shape) catch { _ => fail .Storage }
 }
 
 priv fn meal_stream(stream: Meal.Stream) -> str {
@@ -35,8 +39,8 @@ priv fn read_record(cell: bsqlite.OwnedVal) -> Meal.Record fails { Meal.Error } 
     std.json.decode<Meal.Record>(raw) catch { _ => fail .Storage }
 }
 
-priv fn lookup_meal(mut db: bsqlite.Database, person: str, stream: Meal.Stream, id: str, revision: Option<i64>)
-    -> Meal.Record needs { std.sys.Fs } fails { Meal.Error } {
+priv fn lookup_meal(person: str, stream: Meal.Stream, id: str, revision: Option<i64>)
+    -> Meal.Record needs { Sql } fails { Meal.Error } {
     meal_key(person)?
     meal_key(id)?
     let rev: bsqlite.OwnedVal = .Null
@@ -44,7 +48,7 @@ priv fn lookup_meal(mut db: bsqlite.Database, person: str, stream: Meal.Stream, 
         if n < 1 { fail .InvalidInput }
         rev = .Int(n)
     }
-    let rows = meal_rows(mut db, """
+    let rows = meal_rows("si", """
         SELECT body,removed FROM meal_events WHERE person=?1 AND stream=?2 AND entity=?3
         AND (?4 IS NULL OR revision=?4) ORDER BY revision DESC LIMIT 1
         """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(meal_stream(stream)), bsqlite.OwnedVal.text(id), move rev])?
@@ -59,13 +63,13 @@ priv fn sum_lines(lines: Vec<Meal.Line>) -> Meal.Total fails { Meal.Error } {
     total
 }
 
-priv fn resolve_recipe(mut db: bsqlite.Database, person: str, version: Meal.Version, input: Meal.Recipe)
-    -> Meal.Record needs { std.sys.Fs } fails { Meal.Error } {
+priv fn resolve_recipe(person: str, version: Meal.Version, input: Meal.Recipe)
+    -> Meal.Record needs { Sql } fails { Meal.Error } {
     validate_recipe(input)?
     let recipe = input.clone()
     let lines: Vec<Meal.Line> = []
     for component in mut recipe.ingredients {
-        let record = lookup_meal(mut db, person, .Ingredient, component.ingredient_id, component.revision)?
+        let record = lookup_meal(person, .Ingredient, component.ingredient_id, component.revision)?
         let .Ingredient { revision, ingredient, .. } = record else { fail .Storage }
         component.revision = .Some(revision)
         lines.push(ingredient_line(ingredient, component.quantity)?)
@@ -74,8 +78,8 @@ priv fn resolve_recipe(mut db: bsqlite.Database, person: str, version: Meal.Vers
     .Recipe { id: version.id.clone(), revision: version.revision, recipe, lines, total }
 }
 
-priv fn resolve_meal(mut db: bsqlite.Database, person: str, input: Meal.Entry)
-    -> Meal.Details needs { std.sys.Fs } fails { Meal.Error } {
+priv fn resolve_meal(person: str, input: Meal.Entry)
+    -> Meal.Details needs { Sql } fails { Meal.Error } {
     meal_key(person)?
     let _ = meal_time(input)?
     let entry = input.clone()
@@ -84,13 +88,13 @@ priv fn resolve_meal(mut db: bsqlite.Database, person: str, input: Meal.Entry)
     for item in input.items {
         match item {
             .Ingredient { ingredient_id, revision, quantity } => {
-                let record = lookup_meal(mut db, person, .Ingredient, ingredient_id, revision)?
+                let record = lookup_meal(person, .Ingredient, ingredient_id, revision)?
                 let .Ingredient { revision: pinned, ingredient, .. } = record else { fail .Storage }
                 lines.push(ingredient_line(ingredient, quantity)?)
                 entry.items.push(.Ingredient { ingredient_id: ingredient_id.clone(), revision: .Some(pinned), quantity: quantity.clone() })
             }
             .Recipe { recipe_id, revision, quantity } => {
-                let record = lookup_meal(mut db, person, .Recipe, recipe_id, revision)?
+                let record = lookup_meal(person, .Recipe, recipe_id, revision)?
                 let .Recipe { revision: pinned, recipe, total, .. } = record else { fail .Storage }
                 lines.push(recipe_line(recipe, total, quantity)?)
                 entry.items.push(.Recipe { recipe_id: recipe_id.clone(), revision: .Some(pinned), quantity: quantity.clone() })
@@ -101,10 +105,10 @@ priv fn resolve_meal(mut db: bsqlite.Database, person: str, input: Meal.Entry)
     Meal.Details { entry, lines, total }
 }
 
-priv fn next_version(mut db: bsqlite.Database, person: str, stream: Meal.Stream, previous: Option<Meal.Version>)
-    -> Meal.Version needs { std.sys.Fs } fails { Meal.Error } {
+priv fn next_version(person: str, stream: Meal.Stream, previous: Option<Meal.Version>)
+    -> Meal.Version needs { Sql } fails { Meal.Error } {
     if previous is .Some(v) {
-        let current = lookup_meal(mut db, person, stream, v.id, .None)?
+        let current = lookup_meal(person, stream, v.id, .None)?
         let rev = match current {
             .Ingredient { revision, .. } => revision
             .Recipe { revision, .. } => revision
@@ -114,24 +118,24 @@ priv fn next_version(mut db: bsqlite.Database, person: str, stream: Meal.Stream,
         if rev != v.revision { fail .Conflict }
         return Meal.Version { id: v.id.clone(), revision: rev + 1 }
     }
-    let rows = meal_rows(mut db, "SELECT COALESCE(MAX(seq),0)+1 FROM meal_events", [])?
+    let rows = meal_rows("i", "SELECT COALESCE(MAX(seq),0)+1 FROM meal_events", [])?
     let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
     Meal.Version { id: "$n", revision: 1 }
 }
 
 // Serialize resolution of every unpinned reference with the event insert.
 // Check replay before validation against a catalog that may since have changed.
-priv fn append_meal(mut db: bsqlite.Database, person: str, request: str, change: Meal.Change)
-    -> Meal.Record needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
+priv fn append_meal(person: str, request: str, change: Meal.Change)
+    -> Meal.Record needs { Sql } fails { Meal.Error } {
     meal_key(person)?
     meal_key(request)?
     let command = std.json.encode(change)
     if command.len() > 262144 { fail .InvalidInput }
-    let rows = meal_rows(mut db, "SELECT command,body FROM meal_events WHERE person=? AND request=?",
+    let rows = meal_rows("ss", "SELECT command,body FROM meal_events WHERE person=? AND request=?",
         [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request)])?
     if !rows.is_empty() {
         let .Some(prior) = rows.rows[0].vals[0].as_str() else { fail .Storage }
-        if prior != command { fail .Conflict }
+        if prior != command && !prior_cloud_command(prior, command) { fail .Conflict }
         return read_record(rows.rows[0].vals[1])?
     }
     let stream: Meal.Stream = match change {
@@ -146,8 +150,8 @@ priv fn append_meal(mut db: bsqlite.Database, person: str, request: str, change:
         .Log { previous, .. } => previous.clone()
         .Archive { previous, .. } => .Some(previous.clone())
     }
-    let v = next_version(mut db, person, stream, previous)?
-    let now = std.sys.Clock.wall().ns
+    let v = next_version(person, stream, previous)?
+    let now = Sql.now_ns()
     let sort = now
     let day: bsqlite.OwnedVal = .Null
     let record: Meal.Record = match change {
@@ -155,9 +159,9 @@ priv fn append_meal(mut db: bsqlite.Database, person: str, request: str, change:
             validate_ingredient(ingredient)?
             .Ingredient { id: v.id.clone(), revision: v.revision, ingredient: ingredient.clone() }
         }
-        .Recipe { recipe, .. } => resolve_recipe(mut db, person, v, recipe)?
+        .Recipe { recipe, .. } => resolve_recipe(person, v, recipe)?
         .Log { entry, .. } => {
-            let result = resolve_meal(mut db, person, entry)?
+            let result = resolve_meal(person, entry)?
             sort = meal_time(entry)?
             day = bsqlite.OwnedVal.text(entry.eaten_at[0..10])
             .Logged { id: v.id.clone(), revision: v.revision, meal: result.entry, lines: result.lines, total: result.total }
@@ -170,23 +174,9 @@ priv fn append_meal(mut db: bsqlite.Database, person: str, request: str, change:
         bsqlite.OwnedVal.text(meal_stream(stream)), bsqlite.OwnedVal.text(v.id), .Int(v.revision),
         .Int(now), .Int(sort), move day, .Int(removed), bsqlite.OwnedVal.text(std.json.encode(record))
     ]
-    let _ = db.exec_params("""
+    let _ = Sql.execute("""
         INSERT INTO meal_events(person,request,command,stream,entity,revision,recorded_ns,sort_ns,day,removed,body)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)
-        """, params.view_of()) catch { _ => fail .Storage }
+        """, params) catch { _ => fail .Storage }
     record
-}
-
-priv fn write_meal(mut db: bsqlite.Database, person: str, request: str, change: Meal.Change)
-    -> Meal.Record needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
-    let _ = db.exec("BEGIN IMMEDIATE") catch { _ => fail .Storage }
-    let result = append_meal(mut db, person, request, change) catch {
-        error => { rollback_meal(mut db)?; fail error }
-    }
-    let _ = db.exec("COMMIT") catch { _ => { rollback_meal(mut db)?; fail .Storage } }
-    result
-}
-
-priv fn rollback_meal(mut db: bsqlite.Database) needs { std.sys.Fs } fails { Meal.Error } {
-    let _ = db.exec("ROLLBACK") catch { _ => fail .Storage }
 }

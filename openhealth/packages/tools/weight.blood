@@ -1,0 +1,58 @@
+namespace tools
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Log {
+    priv person_id: str
+    priv kg: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Adjust {
+    priv person_id: str
+    priv id: i64
+    priv kg: f64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Latest {
+    priv person_id: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct List {
+    priv person_id: str
+    priv cursor: Option<i64> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct LatestResult {
+    priv measurement: Option<core.weight.Measurement>
+}
+
+pub fn weight(name: str, raw: str) -> str
+    needs { core.weight.Weight } fails { core.weight.Error, std.json.Bad } {
+    match name {
+        "weight.log" => {
+            let args = std.json.decode<Log>(raw)?
+            std.json.encode(core.weight.Weight.log(args.person_id, args.kg)?)
+        }
+        "weight.adjust" => {
+            let args = std.json.decode<Adjust>(raw)?
+            std.json.encode(core.weight.Weight.adjust(args.person_id, args.id, args.kg)?)
+        }
+        "weight.getLatest" => {
+            let args = std.json.decode<Latest>(raw)?
+            let measurement = core.weight.Weight.getLatest(args.person_id)?
+            std.json.encode(LatestResult { measurement })
+        }
+        "weight.list" => {
+            let args = std.json.decode<List>(raw)?
+            std.json.encode(core.weight.Weight.list(args.person_id, args.cursor)?)
+        }
+        _ => fail core.weight.Error.NotFound
+    }
+}

@@ -12,10 +12,18 @@
 
 ## Implementation status (2026-12-25)
 
-- [openhealth/cloud](../../openhealth/cloud/) contains the Worker routes (/api/view, /mcp, static assets), RS256 Access JWT verification, D1 membership resolution, the transactional per-tenant Durable Object, and storage adapters for weight, lab and meal events. All 30 cloud MCP schemas omit personId; the server selects the authorized membership (or validates X-OpenHealth-Person against the caller's memberships).
-- [openhealth/packages/wasm](../../openhealth/packages/wasm/) is a Blood package compiled to wasm32-unknown-unknown with 13 JSON envelope exports (validations, meal lines/totals, display rounding). The built module has zero host imports and [openhealth/cloud/README.md](../../openhealth/cloud/README.md) documents the build.
+- [openhealth/cloud](../../openhealth/cloud/) contains the Worker routes (/api/view, /mcp, static assets), RS256 Access JWT verification, D1 membership resolution, the transactional per-tenant Durable Object, and the SQL host adapter. All 30 cloud MCP schemas omit personId; the server selects the authorized membership (or validates X-OpenHealth-Person against the caller's memberships).
+- [openhealth/packages/wasm](../../openhealth/packages/wasm/) is a Blood package compiled to wasm32-unknown-unknown with one synchronous SQL import. The [cloud README](../../openhealth/cloud/README.md) documents the build and buffer limits.
 - **Verified locally with Miniflare** against isolated SQLite Durable Objects, D1 and signed test JWTs: access rejection, separate tenants with repeated IDs, weight lifecycle, lab exact decimals/filters/corrections/retraction, meal catalog/revisions/concurrent adjustments/retraction, dashboard views and MCP protocol. The [integration suite](../../openhealth/cloud/test/cloud.test.mjs) also checks archive and historical reads.
 - **Not yet done:** live Cloudflare deployment, D1 registry production seeding, a chosen Durable Object jurisdiction (the placeholder config does not set one), automated off-account backups/restore drills, R2 attachments, tenant onboarding UI, service-token identity mapping (the Worker currently requires a non-empty email claim), production load/cost measurement, and migration of any personal data. The placeholder Wrangler config must be completed.
+
+## Wasm and Durable Object bindings
+
+**Implemented locally, 2026-12-25.** A standalone Wasm binary cannot serve as the Workers module entry point in the [tested runtimes](../sources/cloud-tenancy.md#wasm-bindings-probe). The Worker handles HTTP, asynchronous Access/D1 calls and tenant routing. Each Durable Object binds `env.host_sql` to its own SQLite storage. The authenticated person is supplied by the host. Client input cannot supply SQL or choose a namespace.
+
+The [native and hosted SQL layers](../../openhealth/packages/core/sql.blood) run the same [weight](weight.md), [lab](lab.md) and [meal](meal.md) event operations. [Tool decoding](../../openhealth/packages/tools/) is shared with stdio. The [Wasm adapter](../../openhealth/packages/wasm/host.blood) executes inside one synchronous [host transaction](../../openhealth/cloud/src/tenant.js). A failed envelope, trap or oversized response rolls back the operation. The [SQL import](../../openhealth/cloud/src/sql.js) separates execution from result copying to avoid repeating writes and projects integer columns as text to preserve exact IDs and nanoseconds.
+
+The original cloud prototype used a different meal replay encoding. A [compatibility reader](../../openhealth/packages/core/meal/replay.blood) compares old requests with typed commands before resolving any catalog references. [Storage tests](../../openhealth/cloud/test/storage.test.mjs) cover this path and high IDs; [runtime tests](../../openhealth/cloud/test/runtime.test.mjs) cover rollback and output buffers.
 
 ## Alternatives and costs
 

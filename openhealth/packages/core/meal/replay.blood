@@ -1,0 +1,40 @@
+namespace core
+
+// The original Worker stored normalized payloads with a `kind` tag and
+// a redundant stream. Decode only on a retry mismatch, never rewrite history.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case", deny_unknown_fields)
+priv enum CloudCommand {
+    Ingredient { stream: str, previous: Option<Meal.Version>, ingredient: Meal.Ingredient }
+    Recipe { stream: str, previous: Option<Meal.Version>, recipe: Meal.Recipe }
+    Log { stream: str, previous: Option<Meal.Version>, entry: Meal.Entry }
+    Archive { stream: str, previous: Meal.Version }
+}
+
+priv fn prior_cloud_command(raw: str, command: str) -> bool {
+    let old = std.json.decode<CloudCommand>(raw) catch { std.json.Bad { .. } => return false }
+    let change: Meal.Change = match move old {
+        .Ingredient { stream, previous, ingredient } => {
+            if stream != "ingredient" { return false }
+            .Ingredient { previous, ingredient }
+        }
+        .Recipe { stream, previous, recipe } => {
+            if stream != "recipe" { return false }
+            .Recipe { previous, recipe }
+        }
+        .Log { stream, previous, entry } => {
+            if stream != "meal" { return false }
+            .Log { previous, entry }
+        }
+        .Archive { stream, previous } => {
+            let target: Meal.Stream = match stream {
+                "ingredient" => .Ingredient
+                "recipe" => .Recipe
+                "meal" => .Diary
+                _ => return false
+            }
+            .Archive { stream: target, previous }
+        }
+    }
+    std.json.encode(change) == command
+}

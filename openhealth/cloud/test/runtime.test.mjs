@@ -23,7 +23,7 @@ async function sourceModules(dir) {
 
 const workerSource = `
 import { TenantStore } from "../src/tenant.js";
-import { blood, createWasmRuntime } from "../src/wasm.js";
+import { pure, createWasmRuntime } from "../src/wasm.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -151,6 +151,17 @@ export default {
         const stub = env.TENANT.getByName("runtime-tenant");
         return Response.json(await stub.rollbackCase());
       }
+      if (url.pathname === "/wasm/no-retry") {
+        let calls = 0;
+        const runtime = createWasmRuntime(() => ({
+          memory: { buffer: new ArrayBuffer(256) },
+          blood_alloc: () => 16,
+          blood_free: () => {},
+          openhealth_dispatch() { calls++; return -2; },
+        }));
+        const response = runtime.call("openhealth_dispatch", {});
+        return Response.json({ calls, response });
+      }
       if (url.pathname === "/wasm/retry-size") {
         const fake = makeRuntime();
         const result = fake.runtime.call("openhealth_weight_validate", {
@@ -220,12 +231,12 @@ export default {
             },
           ],
         };
-        const large = blood.labValidate(report);
+        const large = pure.call("openhealth_lab_validate", report);
         return Response.json({
           largeOk: large.ok,
           largeNotes: large.ok ? large.value.report.notes.length : null,
-          invalidWeight: blood.weightValidate("p", 0),
-          badLab: blood.labValidate(null),
+          invalidWeight: pure.call("openhealth_weight_validate", { person: "p", kg: 0 }),
+          badLab: pure.call("openhealth_lab_validate", null),
         });
       }
       return new Response("Not found", { status: 404 });
@@ -278,6 +289,12 @@ test("cloud runtime: transaction rollback, Wasm buffers, traps and error mapping
       assert.equal(result.afterFailure, 0);
       assert.deepEqual(result.success, { ok: true, value: { id: 1 } });
       assert.equal(result.afterSuccess, 1);
+    });
+
+    await t.test("dispatch cannot repeat a write to resize its output", async () => {
+      const result = await jsonRequest(mf, "/wasm/no-retry");
+      assert.equal(result.calls, 1);
+      assert.deepEqual(result.response, { ok: false, error: "Storage" });
     });
 
     await t.test("Wasm output retry frees the allocated buffer size", async () => {

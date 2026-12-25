@@ -1,3 +1,4 @@
+import { sqlImport } from "./sql.js";
 import wasmModule from "./openhealth.wasm";
 
 const encoder = new TextEncoder();
@@ -16,8 +17,9 @@ function storageError() {
   return { ok: false, error: "Storage" };
 }
 
-function instantiate() {
-  const instance = new WebAssembly.Instance(wasmModule, {});
+function instantiate(db) {
+  const host_sql = sqlImport(db, () => instance.exports.memory);
+  const instance = new WebAssembly.Instance(wasmModule, { env: { host_sql } });
   const wasm = instance.exports;
   wasm.__wasm_call_ctors?.();
   return wasm;
@@ -53,7 +55,9 @@ export function createWasmRuntime(createInstance) {
 
       let result = storageError();
       for (let attempt = 0; attempt < MAX_OUTPUT_ATTEMPTS; attempt++) {
-        const size = INITIAL_OUTPUT_BYTES * 2 ** attempt;
+        // Dispatch can write events. Never repeat it to grow the output.
+        const effectful = name === "openhealth_dispatch";
+        const size = effectful ? 4194304 : INITIAL_OUTPUT_BYTES * 2 ** attempt;
         const outPtr = wasm.blood_alloc(size, 16) >>> 0;
         if (!outPtr) break;
         const written = fn(inPtr, bytes.length, outPtr, size);
@@ -65,7 +69,7 @@ export function createWasmRuntime(createInstance) {
           }
         }
         wasm.blood_free(outPtr, size);
-        if (written !== -2) break;
+        if (effectful || written !== -2) break;
       }
       wasm.blood_free(inPtr, bytes.length);
       return result;
@@ -77,49 +81,20 @@ export function createWasmRuntime(createInstance) {
     }
   }
 
-  const blood = {
-    weightValidate(person, kg) {
-      return call("openhealth_weight_validate", { person, kg });
-    },
-    labValidate(report) {
-      return call("openhealth_lab_validate", report);
-    },
-    mealValidateIngredient(ingredient) {
-      return call("openhealth_meal_validate_ingredient", ingredient);
-    },
-    mealValidateRecipe(recipe) {
-      return call("openhealth_meal_validate_recipe", recipe);
-    },
-    mealValidateEntry(entry) {
-      return call("openhealth_meal_validate_entry", entry);
-    },
-    mealValidateWindow(start, end) {
-      return call("openhealth_meal_validate_window", { start: start ?? null, end: end ?? null });
-    },
-    mealIngredientLine(ingredient, quantity) {
-      return call("openhealth_meal_ingredient_line", { ingredient, quantity });
-    },
-    mealRecipeLine(recipe, batch, quantity) {
-      return call("openhealth_meal_recipe_line", { recipe, batch, quantity });
-    },
-    mealAddTotals(a, b) {
-      return call("openhealth_meal_add_totals", { a, b });
-    },
-    mealSumLines(lines) {
-      return call("openhealth_meal_sum_lines", { lines });
-    },
-    mealDisplayTotal(total) {
-      return call("openhealth_meal_display_total", total);
-    },
-    mealDisplayRecord(record) {
-      return call("openhealth_meal_display_record", record);
-    },
-    mealDisplayDetails(details) {
-      return call("openhealth_meal_display_details", details);
-    },
-  };
-
-  return { blood, call };
+  return { call };
 }
 
-export const blood = createWasmRuntime(instantiate).blood;
+export function createStore(db) {
+  const runtime = createWasmRuntime(() => instantiate(db));
+  const schema = runtime.call("openhealth_schema", {});
+  if (!schema.ok) throw new Error("Cannot load OpenHealth schema");
+  db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('version', '1')");
+  for (const ddl of schema.value) db.exec(ddl);
+  return (person, name, args, now = Date.now()) =>
+    runtime.call("openhealth_dispatch", {
+      name, now, args: JSON.stringify({ ...args, personId: person }),
+    });
+}
+
+export const pure = createWasmRuntime(instantiate);

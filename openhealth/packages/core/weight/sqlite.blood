@@ -1,16 +1,7 @@
 namespace core.weight
 
-priv struct Store {
-    priv db: bsqlite.Database
-}
-
-// A NULL target denotes a log. Corrections point directly to the original log.
-// No operation updates or deletes events, so the target cannot disappear between
-// the ownership check and the single-statement append.
-priv fn Store.open(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let db = core.internal.open_database(path) catch { _ => fail .Storage }
-    errdefer bsqlite.Database.close(move db)
-    let _ = db.exec("""
+pub fn weight_schema() -> str {
+    """
         CREATE TABLE IF NOT EXISTS weight_events (
             id INTEGER PRIMARY KEY,
             person TEXT NOT NULL,
@@ -19,44 +10,53 @@ priv fn Store.open(path: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails
             occurred_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS weight_stream ON weight_events(person, target, id);
-        """) catch { _ => fail .Storage }
-    Store { db }
+        """
 }
 
-priv fn Store.close(move store: Store) needs { std.sys.Fs } {
-    bsqlite.Database.close(move store.db)
+// A NULL target denotes a log. Corrections point directly to the original log.
+// No operation updates or deletes events, so the target cannot disappear between
+// the ownership check and the single-statement append.
+priv fn open_weights(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(weight_schema()) catch { _ => fail .Storage }
+    std.sync.Mutex.new(move db)
 }
 
-priv fn Store.append(mut store: Store, person: str, target: i64, kg: f64, time: i64) -> i64
-    needs { std.sys.Fs } fails { Error } {
+priv fn close_weights(move connection: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+}
+
+priv fn append(person: str, target: i64, kg: f64, time: i64) -> i64
+    needs { core.Sql } fails { Error } {
     let params: Vec<bsqlite.OwnedVal> = [
         bsqlite.OwnedVal.text(person),
         if target == 0 { .Null } else { .Int(target) },
         .Real(kg), .Int(time),
     ]
-    let _ = store.db.exec_params(
+    let result = core.Sql.execute(
         "INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)",
-        params.view_of(),
+        params,
     ) catch { _ => fail .Storage }
-    store.db.last_insert_rowid()
+    result.id
 }
 
-priv fn Store.log_time(mut store: Store, person: str, id: i64) -> Option<i64>
-    needs { std.sys.Fs } fails { Error } {
+priv fn log_time(person: str, id: i64) -> Option<i64>
+    needs { core.Sql } fails { Error } {
     let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), .Int(id)]
-    let rows = store.db.query_params(
+    let rows = core.Sql.query(
         "SELECT occurred_ms FROM weight_events WHERE person = ? AND id = ? AND target IS NULL",
-        params.view_of(),
+        params, "i",
     ) catch { _ => fail .Storage }
     if rows.is_empty() { return .None }
     rows.rows[0].vals[0].as_i64()
 }
 
 // Rebuild each value from the most recent correction, falling back to the log.
-priv fn Store.read(mut store: Store, person: str, before: i64, count: i64) -> Vec<Measurement>
-    needs { std.sys.Fs } fails { Error } {
+priv fn read(person: str, before: i64, count: i64) -> Vec<Measurement>
+    needs { core.Sql } fails { Error } {
     let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), .Int(before), .Int(count)]
-    let rows = store.db.query_params("""
+    let rows = core.Sql.query("""
         SELECT l.id, l.occurred_ms, COALESCE((
             SELECT a.kg FROM weight_events a
             WHERE a.person = l.person AND a.target = l.id
@@ -65,7 +65,7 @@ priv fn Store.read(mut store: Store, person: str, before: i64, count: i64) -> Ve
         FROM weight_events l
         WHERE l.person = ?1 AND l.target IS NULL AND (?2 = 0 OR l.id < ?2)
         ORDER BY l.id DESC LIMIT ?3
-        """, params.view_of()) catch { _ => fail .Storage }
+        """, params, "iif") catch { _ => fail .Storage }
     let items: Vec<Measurement> = []
     for row in rows.rows {
         let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
@@ -86,64 +86,62 @@ pub fn validate_weight(kg: f64) fails { Error } {
     if !kg.is_finite() || kg <= 0.0 { fail .InvalidWeight }
 }
 
-priv fn connect(path: str) -> std.sync.Mutex<Store> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let store = Store.open(path)?
-    std.sync.Mutex.new(move store)
-}
-
-priv fn disconnect(move connection: std.sync.Mutex<Store>) needs { std.sys.Fs } {
-    Store.close(std.sync.Mutex.into_inner(move connection))
-}
-
-pub layer Sqlite(path: str): Weight needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let connection: std.sync.Mutex<Store> = connect(path)?
-    defer disconnect(move connection)
-
+pub layer Events: Weight needs { core.Sql } {
     /// Append a measurement taken now. The log event ID is the stable measurement ID.
     fn log(person: str, kg: f64) -> Measurement fails { Error } {
-        connection.with { mut store =>
-            validate_person(person)?
-            validate_weight(kg)?
-            let now = std.sys.Clock.wall().ns / 1_000_000
-            let id = store.append(person, 0, kg, now)?
-            Measurement { id, kg, logged_at_ms: now }
-        }
+        validate_person(person)?
+        validate_weight(kg)?
+        let now = core.Sql.now_ns() / 1_000_000
+        let id = append(person, 0, kg, now)?
+        Measurement { id, kg, logged_at_ms: now }
     }
 
     /// Replace the effective value without changing the original measurement time.
     fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error } {
-        connection.with { mut store =>
-            validate_person(person)?
-            validate_weight(kg)?
-            let .Some(time) = store.log_time(person, id)? else { fail .NotFound }
-            let _ = store.append(person, id, kg, std.sys.Clock.wall().ns / 1_000_000)?
-            Measurement { id, kg, logged_at_ms: time }
-        }
+        validate_person(person)?
+        validate_weight(kg)?
+        let .Some(time) = log_time(person, id)? else { fail .NotFound }
+        let _ = append(person, id, kg, core.Sql.now_ns() / 1_000_000)?
+        Measurement { id, kg, logged_at_ms: time }
     }
 
     fn getLatest(person: str) -> Option<Measurement> fails { Error } {
-        connection.with { mut store =>
-            validate_person(person)?
-            let rows = store.read(person, 0, 1)?
-            rows.try_pop()
-        }
+        validate_person(person)?
+        let rows = read(person, 0, 1)?
+        rows.try_pop()
     }
 
     /// Cursor is the last log ID returned on the previous page, excluded here.
     fn list(person: str, cursor: Option<i64>) -> Page fails { Error } {
-        connection.with { mut store =>
-            validate_person(person)?
-            if cursor is .Some(id) {
-                if store.log_time(person, id)?.is_none() { fail .InvalidCursor }
-            }
-            let items = store.read(person, cursor ?? 0, 101)?
-            let next_cursor: Option<i64> = if items.len() > 100 {
-                let _ = items.try_pop()
-                .Some(items[99].id)
-            } else {
-                .None
-            }
-            Page { items, next_cursor }
+        validate_person(person)?
+        if cursor is .Some(id) {
+            if log_time(person, id)?.is_none() { fail .InvalidCursor }
         }
+        let items = read(person, cursor ?? 0, 101)?
+        let next_cursor: Option<i64> = if items.len() > 100 {
+            let _ = items.try_pop()
+            .Some(items[99].id)
+        } else {
+            .None
+        }
+        Page { items, next_cursor }
+    }
+}
+
+pub layer Sqlite(path: str): Weight needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let connection: std.sync.Mutex<bsqlite.Database> = open_weights(path)?
+    defer close_weights(move connection)
+
+    fn log(person: str, kg: f64) -> Measurement fails { Error } {
+        provide { core.NativeSql(connection), Events } { Weight.log(person, kg)? }
+    }
+    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error } {
+        provide { core.NativeSql(connection), Events } { Weight.adjust(person, id, kg)? }
+    }
+    fn getLatest(person: str) -> Option<Measurement> fails { Error } {
+        provide { core.NativeSql(connection), Events } { Weight.getLatest(person)? }
+    }
+    fn list(person: str, cursor: Option<i64>) -> Page fails { Error } {
+        provide { core.NativeSql(connection), Events } { Weight.list(person, cursor)? }
     }
 }

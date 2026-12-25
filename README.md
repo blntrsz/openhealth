@@ -40,7 +40,7 @@ Only use the loopback server on a trusted host. It has no login of its own. See 
 
 ## Cloud deployment
 
-The `openhealth/cloud` Worker uses Cloudflare Access JWT authentication, a D1 membership registry, one SQLite-backed Durable Object per tenant, and the Blood Wasm package (`openhealth/packages/wasm`) for validation and calculations. It serves the same dashboard assets and an authenticated Streamable HTTP MCP endpoint with 30 tools. See [openhealth/cloud/README.md](openhealth/cloud/README.md) for build, test, deploy and security steps. The cloud stack is verified locally with Miniflare; it has not been deployed with live credentials or personal data.
+The `openhealth/cloud` Worker uses Cloudflare Access JWT authentication, a D1 membership registry, one SQLite-backed Durable Object per tenant, and the Blood Wasm package (`openhealth/packages/wasm`) for shared event storage, validation and calculations. The native and cloud servers use the same [Blood tool handlers](openhealth/packages/tools/). The Worker serves the same dashboard assets and an authenticated Streamable HTTP MCP endpoint with 30 tools. See [openhealth/cloud/README.md](openhealth/cloud/README.md) for build, test, deploy and security steps. The cloud stack is verified locally with Miniflare; it has not been deployed with live credentials or personal data.
 
 ## Weight tools
 
