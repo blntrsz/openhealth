@@ -24,7 +24,7 @@ priv struct Request {
     priv now: i64
 }
 
-priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal } {
+priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } {
     let name = request.name
     let json = if name.starts_with("weight.") {
         tools.weight(name, request.args) catch {
@@ -35,6 +35,11 @@ priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, 
         tools.lab(name, request.args) catch {
             std.json.Bad { .. } => return error_envelope("InvalidInput")
             error => return error_envelope(lab_error_name(error))
+        }
+    } else if name.starts_with("medication_") {
+        tools.medication(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(medication_error_name(error))
         }
     } else {
         tools.food(name, request.args) catch {
@@ -51,13 +56,13 @@ pub fn handle(input: [u8], mut out: [u8]) -> i32 needs { Imports } {
         .Ok(value) => value
         .Err(code) => return write_response(error_envelope(code), mut out)
     }
-    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events } {
+    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events } {
         write_response(dispatch(request), mut out)
     }
 }
 
 @export("openhealth_schema")
 pub fn schema(input: [u8], mut out: [u8]) -> i32 {
-    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema()]
+    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema(), core.medication_schema()]
     write_response(ok_envelope(statements), mut out)
 }

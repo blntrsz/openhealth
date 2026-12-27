@@ -2957,5 +2957,607 @@ export const toolSchemas = [
         }
       }
     }
+  },
+  {
+    "name": "medication_set_regimen",
+    "description": "Create a medication regimen plan or replace an existing plan by id and revision. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "dependentRequired": {
+        "id": [
+          "revision"
+        ],
+        "revision": [
+          "id"
+        ]
+      },
+      "required": [
+        "requestId",
+        "regimen"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "regimen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "category",
+            "source",
+            "dose",
+            "schedule",
+            "startsOn",
+            "timeZone"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Regimen plan name."
+            },
+            "category": {
+              "enum": [
+                "medicine",
+                "supplement"
+              ],
+              "description": "Plan or intake category: medicine or supplement."
+            },
+            "strength": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional strength text such as 500 mg."
+            },
+            "source": {
+              "enum": [
+                "prescribed",
+                "self_directed",
+                "unspecified"
+              ],
+              "description": "Independent source: prescribed, self_directed or unspecified."
+            },
+            "dose": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "amount",
+                "unit"
+              ],
+              "properties": {
+                "amount": {
+                  "description": "Positive dose amount as a number or exact decimal string.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Dose unit such as mg, g, mL, tablet or capsule."
+                }
+              }
+            },
+            "schedule": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "times"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "daily"
+                    },
+                    "times": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 8,
+                      "uniqueItems": true,
+                      "description": "One to eight distinct local times in 24-hour HH:MM format.",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "weekdays",
+                    "times"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "weekdays"
+                    },
+                    "weekdays": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 7,
+                      "uniqueItems": true,
+                      "description": "Chosen local weekdays.",
+                      "items": {
+                        "enum": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri",
+                          "sat",
+                          "sun"
+                        ]
+                      }
+                    },
+                    "times": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 8,
+                      "uniqueItems": true,
+                      "description": "One to eight distinct local times in 24-hour HH:MM format.",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "startsOn": {
+              "type": "string",
+              "format": "date",
+              "description": "First included local date in YYYY-MM-DD format."
+            },
+            "endsOn": {
+              "type": "string",
+              "format": "date",
+              "description": "Optional last included local date in YYYY-MM-DD format."
+            },
+            "timeZone": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Explicit supported IANA time zone identifier such as UTC or America/New_York."
+            }
+          }
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regimen identifier returned by medication_set_regimen."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Existing regimen revision. Supply with id to replace a plan, or omit both to create one."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_end_regimen",
+    "description": "Set an inclusive end date for a regimen using its current revision. Omit endsOn to end on the current local date in the regimen time zone. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regimen identifier returned by medication_set_regimen."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current revision for optimistic concurrency."
+        },
+        "endsOn": {
+          "type": "string",
+          "format": "date",
+          "description": "Optional inclusive end date. Omit to end on the current local date in the regimen time zone."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_regimens",
+    "description": "List medication regimen plans with status and course progress. Optional status filter defaults to all.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "active",
+            "ended",
+            "upcoming",
+            "all"
+          ],
+          "default": "all",
+          "description": "Optional regimen status filter. Defaults to all."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_record_intake",
+    "description": "Record a taken intake for an existing scheduled occurrence or as a standalone intake. Supply exactly one of occurrenceId or standalone; dose may override the planned dose only with occurrenceId. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "occurrenceId"
+          ],
+          "not": {
+            "required": [
+              "standalone"
+            ]
+          }
+        },
+        {
+          "required": [
+            "standalone"
+          ],
+          "properties": {
+            "occurrenceId": false,
+            "dose": false
+          }
+        }
+      ],
+      "required": [
+        "requestId",
+        "occurredAt"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the intake occurred, as an RFC 3339 timestamp with an explicit offset."
+        },
+        "occurrenceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable scheduled occurrence identifier in <regimenId>:<YYYY-MM-DD>:<HH:MM> format."
+        },
+        "standalone": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "category",
+            "source",
+            "dose"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Standalone intake name."
+            },
+            "category": {
+              "enum": [
+                "medicine",
+                "supplement"
+              ],
+              "description": "Plan or intake category: medicine or supplement."
+            },
+            "strength": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional strength text such as 500 mg."
+            },
+            "source": {
+              "enum": [
+                "prescribed",
+                "self_directed",
+                "unspecified"
+              ],
+              "description": "Independent source: prescribed, self_directed or unspecified."
+            },
+            "dose": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "amount",
+                "unit"
+              ],
+              "properties": {
+                "amount": {
+                  "description": "Positive dose amount as a number or exact decimal string.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Dose unit such as mg, g, mL, tablet or capsule."
+                }
+              }
+            }
+          }
+        },
+        "dose": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount",
+            "unit"
+          ],
+          "properties": {
+            "amount": {
+              "description": "Positive dose amount as a number or exact decimal string.",
+              "oneOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Dose unit such as mg, g, mL, tablet or capsule."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_skip_dose",
+    "description": "Mark a scheduled medication occurrence as explicitly skipped. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "occurrenceId"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "occurrenceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable scheduled occurrence identifier in <regimenId>:<YYYY-MM-DD>:<HH:MM> format."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_correct_record",
+    "description": "Correct or retract a medication record using its current revision. Omit replacement to retract and preserve history. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "recordId",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "recordId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Record identifier returned by a previous intake or correction write."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current revision for optimistic concurrency."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional reason for the correction or retraction."
+        },
+        "replacement": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "taken",
+                    "skipped"
+                  ],
+                  "description": "Replacement state: taken or skipped."
+                },
+                "occurredAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "RFC 3339 timestamp with offset. Required for taken; omit for skipped."
+                },
+                "dose": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "amount",
+                    "unit"
+                  ],
+                  "properties": {
+                    "amount": {
+                      "description": "Positive dose amount as a number or exact decimal string.",
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      ]
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Dose unit such as mg, g, mL, tablet or capsule."
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_schedule",
+    "description": "List inclusive local-date scheduled occurrences with taken, skipped, unlogged or upcoming state.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive start local date in YYYY-MM-DD format."
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive end local date in YYYY-MM-DD format."
+        },
+        "regimenId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regimen identifier returned by medication_set_regimen."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_history",
+    "description": "List medication records newest first with optional local-date, regimen and retraction filters. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "description": "Optional inclusive start local date in YYYY-MM-DD format."
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "description": "Optional inclusive end local date in YYYY-MM-DD format."
+        },
+        "regimenId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regimen identifier returned by medication_set_regimen."
+        },
+        "includeRetracted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include retracted records when true. Defaults to false."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100,
+          "description": "Maximum records per page (1-100). Defaults to 100."
+        }
+      }
+    }
+  },
+  {
+    "name": "medication_adherence",
+    "description": "Summarize recorded adherence, streaks and course progress over an inclusive local-date range. Unlogged elapsed occurrences remain unknown.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive start local date in YYYY-MM-DD format."
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive end local date in YYYY-MM-DD format."
+        },
+        "regimenId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regimen identifier returned by medication_set_regimen."
+        }
+      }
+    }
   }
 ];

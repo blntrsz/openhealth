@@ -187,3 +187,201 @@ test("dispatchTool preserves tool error envelopes for schema failures", async ()
   );
   assert.equal(calls, 2);
 });
+
+test("medication tool schemas accept exact doses and document unsupported keyword limits", () => {
+  const regimen = {
+    name: "Synthetic Med",
+    category: "medicine",
+    source: "prescribed",
+    dose: { amount: "1.5", unit: "tablet" },
+    schedule: { type: "daily", times: ["08:00", "20:00"] },
+    startsOn: "2026-01-01",
+    endsOn: "2026-01-07",
+    timeZone: "Europe/Berlin",
+  };
+  const args = (extra = {}) => ({ requestId: "synthetic-med", regimen, ...extra });
+
+  assert.equal(validateToolInput("medication_set_regimen", args()), true);
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, dose: { amount: 1.5, unit: "tablet" } },
+    })),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: {
+        ...regimen,
+        schedule: { type: "weekdays", weekdays: ["mon", "wed"], times: ["08:00"] },
+      },
+    })),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({ regimen: { ...regimen, category: "food" } })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({ regimen: { ...regimen, source: "doctor" } })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, schedule: { type: "weekly", times: ["08:00"] } },
+    })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, schedule: { type: "daily", times: [] } },
+    })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, schedule: { type: "weekdays", weekdays: ["monday"], times: ["08:00"] } },
+    })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, dose: { amount: true, unit: "tablet" } },
+    })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({ regimen: { ...regimen, startsOn: "2026-02-30" } })),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({ regimen: { ...regimen, timeZone: 5 } })),
+    false,
+  );
+
+  // The cloud JSON Schema subset ignores pattern, uniqueItems and dependentRequired.
+  // These pass the schema layer and are enforced by the shared Blood tool/core.
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, schedule: { type: "daily", times: ["25:00"] } },
+    })),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_set_regimen", args({
+      regimen: { ...regimen, schedule: { type: "daily", times: ["08:00", "08:00"] } },
+    })),
+    true,
+  );
+  assert.equal(validateToolInput("medication_set_regimen", args({ id: "1" })), true);
+  assert.equal(validateToolInput("medication_set_regimen", args({ revision: 1 })), true);
+  assert.equal(validateToolInput("medication_set_regimen", args({ id: "1", revision: 1 })), true);
+
+  const intake = {
+    requestId: "synthetic-intake",
+    occurredAt: "2026-01-01T08:05:00+01:00",
+    occurrenceId: "1:2026-01-01:08:00",
+  };
+  const standalone = {
+    name: "Synthetic Vitamin D",
+    category: "supplement",
+    source: "self_directed",
+    dose: { amount: "1", unit: "drop" },
+  };
+  assert.equal(validateToolInput("medication_record_intake", intake), true);
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      ...intake,
+      dose: { amount: 2, unit: "tablet" },
+    }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      requestId: "synthetic-intake",
+      occurredAt: "2026-01-01T08:05:00+01:00",
+      standalone,
+    }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      requestId: "synthetic-intake",
+      occurredAt: "2026-01-01T08:05:00+01:00",
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      ...intake,
+      standalone,
+    }),
+    false,
+  );
+  // The oneOf branch disallowing standalone+dose uses nested boolean schemas,
+  // which this subset ignores; the Blood tool rejects the combination.
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      requestId: "synthetic-intake",
+      occurredAt: "2026-01-01T08:05:00+01:00",
+      standalone,
+      dose: { amount: 2, unit: "tablet" },
+    }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_record_intake", {
+      ...intake,
+      occurredAt: "2026-01-01 08:05:00",
+    }),
+    false,
+  );
+
+  assert.equal(
+    validateToolInput("medication_schedule", { from: "2026-01-01", to: "2026-01-07" }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_schedule", { from: "2026-02-30", to: "2026-01-07" }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_schedule", { from: "2026-1-1", to: "2026-01-07" }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_history", { includeRetracted: true, limit: 100 }),
+    true,
+  );
+  assert.equal(validateToolInput("medication_history", { limit: 101 }), false);
+  assert.equal(validateToolInput("medication_history", { from: "2026-02-30" }), false);
+  assert.equal(
+    validateToolInput("medication_adherence", { from: "2026-01-01", to: "2026-13-01" }),
+    false,
+  );
+
+  const correction = {
+    requestId: "synthetic-correct",
+    recordId: "1",
+    revision: 1,
+    replacement: { state: "taken", occurredAt: "2026-01-01T08:05:00Z" },
+  };
+  assert.equal(validateToolInput("medication_correct_record", correction), true);
+  assert.equal(
+    validateToolInput("medication_correct_record", { ...correction, replacement: null }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("medication_correct_record", {
+      ...correction,
+      replacement: { state: "unlogged" },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("medication_correct_record", {
+      ...correction,
+      replacement: { state: "taken", occurredAt: "2026-01-01 08:05:00" },
+    }),
+    false,
+  );
+});

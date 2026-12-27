@@ -341,7 +341,6 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
         ...args, ingredient: { ...food, nutrition: { ...food.nutrition, protein: "0.123456789012345679" } },
       });
     });
-
     await t.test("MCP protocol, web views and dispatch validation", async () => {
       const api = await mint(c, "tenant-api", "person-api", "api@example.test");
       const init = await c.mcp(api.token, {
@@ -354,7 +353,7 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
       assert.equal(init.json.id, "init-1");
       assert.equal(init.json.result.protocolVersion, "2025-11-25");
       const list = await c.mcp(api.token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-      assert.equal(list.json.result.tools.length, 30);
+      assert.equal(list.json.result.tools.length, 39);
       for (const tool of list.json.result.tools) {
         assert.equal(tool.inputSchema.properties.personId, undefined, tool.name);
         assert.ok(!(tool.inputSchema.required ?? []).includes("personId"), tool.name);
@@ -389,6 +388,675 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
       const extra = await c.request("/api/view", { method: "POST", token: api.token, body: { view: "weight", personId: "x" } });
       assert.equal(extra.status, 400);
       assert.deepEqual((await c.request("/api/view", { method: "POST", token: api.token, body: { view: "settings" } })).json, { connected: true });
+    });
+  } finally {
+    await c.dispose();
+  }
+});
+
+test("OpenHealth cloud: medication tracking, Wasm dispatch, isolation, concurrency and read-only views", async (t) => {
+  const c = await createCloud();
+  try {
+    const med = await mint(c, "tenant-med", "person-med", "med@example.test");
+    const baseRegimen = {
+      name: "Synthetic Med A",
+      category: "medicine",
+      strength: "10 mg",
+      source: "prescribed",
+      dose: { amount: "1.5", unit: "tablet" },
+      schedule: { type: "daily", times: ["08:00", "20:00"] },
+      startsOn: "2026-01-01",
+      endsOn: "2026-01-07",
+      timeZone: "Europe/Berlin",
+    };
+    let firstRecord;
+    let overrideRecord;
+    let skipRecord;
+    let standaloneRecord;
+
+    await t.test("regimen schedule, validation messages, intake lifecycle and adherence", async () => {
+      const created = await ok(c, med.token, "medication_set_regimen", {
+        requestId: "regimen-1",
+        regimen: baseRegimen,
+      });
+      assert.deepEqual(created, { id: "1", revision: 1, ...baseRegimen });
+      assert.deepEqual(
+        await ok(c, med.token, "medication_set_regimen", { requestId: "regimen-1", regimen: baseRegimen }),
+        created,
+      );
+
+      const schedule = await ok(c, med.token, "medication_schedule", {
+        from: "2026-01-01",
+        to: "2026-01-08",
+      });
+      assert.equal(schedule.items.length, 14);
+      assert.deepEqual(schedule.items.slice(0, 4).map((item) => item.scheduledAt), [
+        "2026-01-01T08:00:00+01:00",
+        "2026-01-01T20:00:00+01:00",
+        "2026-01-02T08:00:00+01:00",
+        "2026-01-02T20:00:00+01:00",
+      ]);
+      assert.equal(schedule.items.at(-1).occurrenceId, "1:2026-01-07:20:00");
+      assert.equal(schedule.items.at(-1).scheduledAt, "2026-01-07T20:00:00+01:00");
+      assert.ok(schedule.items.every((item) => item.localDate <= "2026-01-07"));
+      assert.equal(schedule.items.some((item) => item.localDate === "2026-01-08"), false);
+      assert.ok(schedule.items.every((item) => item.state === "unlogged" && item.dose.amount === "1.5"));
+
+      assert.match(
+        await err(c, med.token, "medication_set_regimen", {
+          requestId: "bad-schedule",
+          regimen: { ...baseRegimen, schedule: { type: "daily", times: ["25:00"] } },
+        }),
+        /schedule|HH:MM/i,
+      );
+      assert.match(
+        await err(c, med.token, "medication_set_regimen", {
+          requestId: "bad-zone",
+          regimen: { ...baseRegimen, timeZone: "Mars/Olympus" },
+        }),
+        /time zone/i,
+      );
+      assert.match(
+        await err(c, med.token, "medication_set_regimen", {
+          requestId: "bad-dose",
+          regimen: { ...baseRegimen, dose: { amount: "0", unit: "tablet" } },
+        }),
+        /positive dose/i,
+      );
+      assert.match(
+        await err(c, med.token, "medication_set_regimen", {
+          requestId: "bad-date",
+          regimen: { ...baseRegimen, startsOn: "2026-02-30" },
+        }),
+        /Invalid input/i,
+      );
+      assert.match(
+        await err(c, med.token, "medication_set_regimen", {
+          requestId: "id-only",
+          id: "1",
+          regimen: { ...baseRegimen, name: "Should not apply" },
+        }),
+        /Invalid input/i,
+      );
+
+      firstRecord = await ok(c, med.token, "medication_record_intake", {
+        requestId: "record-1",
+        occurrenceId: "1:2026-01-01:08:00",
+        occurredAt: "2026-01-01T08:05:00+01:00",
+      });
+      assert.equal(firstRecord.id, "2");
+      assert.equal(firstRecord.revision, 1);
+      assert.equal(firstRecord.state, "taken");
+      assert.equal(firstRecord.dose.amount, "1.5");
+      assert.equal(firstRecord.occurrenceId, "1:2026-01-01:08:00");
+      assert.equal(firstRecord.regimenId, "1");
+      assert.equal(firstRecord.scheduledAt, "2026-01-01T08:00:00+01:00");
+      assert.equal(firstRecord.occurredAt, "2026-01-01T08:05:00+01:00");
+      assert.equal(firstRecord.localDate, "2026-01-01");
+      assert.equal(firstRecord.retracted, false);
+
+      assert.deepEqual(
+        await ok(c, med.token, "medication_record_intake", {
+          requestId: "record-1",
+          occurrenceId: "1:2026-01-01:08:00",
+          occurredAt: "2026-01-01T08:05:00+01:00",
+        }),
+        firstRecord,
+      );
+      assert.match(
+        await err(c, med.token, "medication_record_intake", {
+          requestId: "record-1",
+          occurrenceId: "1:2026-01-01:08:00",
+          occurredAt: "2026-01-01T08:06:00+01:00",
+        }),
+        /Conflicting/i,
+      );
+      assert.match(
+        await err(c, med.token, "medication_record_intake", {
+          requestId: "record-duplicate-outcome",
+          occurrenceId: "1:2026-01-01:08:00",
+          occurredAt: "2026-01-01T08:07:00+01:00",
+        }),
+        /Conflicting/i,
+      );
+
+      overrideRecord = await ok(c, med.token, "medication_record_intake", {
+        requestId: "record-override",
+        occurrenceId: "1:2026-01-01:20:00",
+        dose: { amount: "2", unit: "tablet" },
+        occurredAt: "2026-01-01T20:05:00+01:00",
+      });
+      assert.equal(overrideRecord.id, "3");
+      assert.equal(overrideRecord.dose.amount, "2");
+
+      standaloneRecord = await ok(c, med.token, "medication_record_intake", {
+        requestId: "standalone-1",
+        occurredAt: "2026-01-02T10:00:00+01:00",
+        standalone: {
+          name: "Synthetic Vitamin D",
+          category: "supplement",
+          source: "self_directed",
+          dose: { amount: "1", unit: "drop" },
+        },
+      });
+      assert.equal(standaloneRecord.id, "4");
+      assert.equal(standaloneRecord.occurrenceId, undefined);
+      assert.equal(standaloneRecord.regimenId, undefined);
+      assert.equal(standaloneRecord.scheduledAt, undefined);
+      assert.equal(standaloneRecord.localDate, "2026-01-02");
+      assert.equal(standaloneRecord.dose.unit, "drop");
+
+      assert.match(
+        await err(c, med.token, "medication_record_intake", {
+          requestId: "standalone-with-dose",
+          occurredAt: "2026-01-02T10:05:00+01:00",
+          standalone: {
+            name: "Synthetic Vitamin D",
+            category: "supplement",
+            source: "self_directed",
+            dose: { amount: "1", unit: "drop" },
+          },
+          dose: { amount: "2", unit: "tablet" },
+        }),
+        /Invalid input/i,
+      );
+
+      skipRecord = await ok(c, med.token, "medication_skip_dose", {
+        requestId: "skip-1",
+        occurrenceId: "1:2026-01-03:08:00",
+      });
+      assert.equal(skipRecord.id, "5");
+      assert.equal(skipRecord.state, "skipped");
+      assert.equal(skipRecord.occurredAt, undefined);
+      assert.equal(skipRecord.dose.amount, "1.5");
+      assert.equal(skipRecord.scheduledAt, "2026-01-03T08:00:00+01:00");
+
+      const correctedSkipped = await ok(c, med.token, "medication_correct_record", {
+        requestId: "correct-skip",
+        recordId: overrideRecord.id,
+        revision: 1,
+        reason: "synthetic correction",
+        replacement: { state: "skipped" },
+      });
+      assert.equal(correctedSkipped.revision, 2);
+      assert.equal(correctedSkipped.state, "skipped");
+      assert.equal(correctedSkipped.occurredAt, undefined);
+      assert.equal(correctedSkipped.dose.amount, "1.5");
+
+      const correctedTaken = await ok(c, med.token, "medication_correct_record", {
+        requestId: "correct-taken",
+        recordId: overrideRecord.id,
+        revision: 2,
+        replacement: { state: "taken", occurredAt: "2026-01-01T20:10:00+01:00" },
+      });
+      assert.equal(correctedTaken.revision, 3);
+      assert.equal(correctedTaken.state, "taken");
+      assert.equal(correctedTaken.occurredAt, "2026-01-01T20:10:00+01:00");
+      assert.equal(correctedTaken.dose.amount, "1.5");
+      assert.match(
+        await err(c, med.token, "medication_correct_record", {
+          requestId: "correct-stale",
+          recordId: overrideRecord.id,
+          revision: 2,
+          replacement: { state: "skipped" },
+        }),
+        /Conflicting|stale/i,
+      );
+
+      const retracted = await ok(c, med.token, "medication_correct_record", {
+        requestId: "retract-1",
+        recordId: overrideRecord.id,
+        revision: 3,
+        reason: "synthetic retraction",
+      });
+      assert.equal(retracted.revision, 4);
+      assert.equal(retracted.retracted, true);
+      assert.equal(retracted.reason, "synthetic retraction");
+      assert.match(
+        await err(c, med.token, "medication_correct_record", {
+          requestId: "retract-again",
+          recordId: overrideRecord.id,
+          revision: 4,
+        }),
+        /No matching/i,
+      );
+
+      const activeHistory = await ok(c, med.token, "medication_history", {});
+      assert.deepEqual(activeHistory.items.map((item) => item.id), ["5", "4", "2"]);
+      assert.equal(activeHistory.nextCursor, null);
+      assert.ok(activeHistory.items.every((item) => item.retracted === false));
+      const fullHistory = await ok(c, med.token, "medication_history", { includeRetracted: true, limit: 100 });
+      assert.equal(fullHistory.items.length, 4);
+      const tombstone = fullHistory.items.find((item) => item.id === overrideRecord.id);
+      assert.equal(tombstone.retracted, true);
+      assert.equal(tombstone.revision, 4);
+      assert.equal(tombstone.reason, "synthetic retraction");
+      const regimenHistory = await ok(c, med.token, "medication_history", { regimenId: "1" });
+      assert.deepEqual(regimenHistory.items.map((item) => item.id), ["5", "2"]);
+
+      const afterRetract = await ok(c, med.token, "medication_schedule", {
+        from: "2026-01-01",
+        to: "2026-01-03",
+      });
+      const jan1Evening = afterRetract.items.find((item) => item.occurrenceId === "1:2026-01-01:20:00");
+      assert.equal(jan1Evening.state, "unlogged");
+      assert.equal(jan1Evening.recordId, undefined);
+      const jan1Morning = afterRetract.items.find((item) => item.occurrenceId === "1:2026-01-01:08:00");
+      assert.equal(jan1Morning.state, "taken");
+      assert.equal(jan1Morning.recordId, "2");
+      assert.equal(jan1Morning.actualDose.amount, "1.5");
+      const jan3Morning = afterRetract.items.find((item) => item.occurrenceId === "1:2026-01-03:08:00");
+      assert.equal(jan3Morning.state, "skipped");
+      assert.equal(jan3Morning.recordId, "5");
+
+      const adherence = await ok(c, med.token, "medication_adherence", {
+        from: "2026-01-01",
+        to: "2026-01-07",
+      });
+      assert.equal(adherence.expected, 14);
+      assert.equal(adherence.taken, 1);
+      assert.equal(adherence.skipped, 1);
+      assert.equal(adherence.unlogged, 12);
+      assert.equal(adherence.recordedAdherencePercent, "7.14");
+      assert.equal(adherence.currentStreak, 0);
+      assert.equal(adherence.longestStreak, 0);
+      assert.deepEqual(adherence.lastIntake, {
+        recordId: "4",
+        name: "Synthetic Vitamin D",
+        dose: { amount: "1", unit: "drop" },
+        occurredAt: "2026-01-02T10:00:00+01:00",
+      });
+      assert.deepEqual(adherence.courses, [{
+        regimenId: "1",
+        name: "Synthetic Med A",
+        startsOn: "2026-01-01",
+        endsOn: "2026-01-07",
+        totalExpected: 14,
+        elapsedExpected: 14,
+        taken: 1,
+        skipped: 1,
+        unlogged: 12,
+        remaining: 0,
+        recordedAdherencePercent: "7.14",
+      }]);
+      const scoped = await ok(c, med.token, "medication_adherence", {
+        from: "2026-01-01",
+        to: "2026-01-07",
+        regimenId: "1",
+      });
+      assert.equal(scoped.lastIntake.recordId, "2");
+      assert.equal(scoped.lastIntake.regimenId, "1");
+      assert.equal(scoped.lastIntake.occurrenceId, "1:2026-01-01:08:00");
+      assert.equal(scoped.expected, 14);
+
+      const all = await ok(c, med.token, "medication_regimens", {});
+      assert.equal(all.items.length, 1);
+      assert.equal(all.items[0].id, "1");
+      assert.equal(all.items[0].revision, 1);
+      assert.equal(all.items[0].status, "ended");
+      assert.equal(all.items[0].progress.totalExpected, 14);
+      assert.equal(all.items[0].progress.taken, 1);
+      assert.equal(all.items[0].progress.recordedAdherencePercent, "7.14");
+      assert.deepEqual((await ok(c, med.token, "medication_regimens", { status: "active" })).items, []);
+      assert.equal((await ok(c, med.token, "medication_regimens", { status: "ended" })).items.length, 1);
+      assert.match(
+        await err(c, med.token, "medication_regimens", { status: "unknown" }),
+        /Invalid input/i,
+      );
+    });
+
+    await t.test("medication schedule shifts UTC offsets across the Berlin DST transition", async () => {
+      const dst = await mint(c, "tenant-med-dst", "person-med-dst", "med-dst@example.test");
+      const regimen = await ok(c, dst.token, "medication_set_regimen", {
+        requestId: "dst-regimen",
+        regimen: {
+          name: "Synthetic DST",
+          category: "medicine",
+          source: "prescribed",
+          dose: { amount: "1", unit: "tablet" },
+          schedule: { type: "daily", times: ["08:00"] },
+          startsOn: "2026-03-28",
+          endsOn: "2026-03-30",
+          timeZone: "Europe/Berlin",
+        },
+      });
+      assert.equal(regimen.id, "1");
+      const schedule = await ok(c, dst.token, "medication_schedule", {
+        from: "2026-03-28",
+        to: "2026-03-30",
+      });
+      assert.deepEqual(schedule.items.map((item) => item.scheduledAt), [
+        "2026-03-28T08:00:00+01:00",
+        "2026-03-29T08:00:00+02:00",
+        "2026-03-30T08:00:00+02:00",
+      ]);
+      assert.ok(schedule.items.every((item) => item.localTime === "08:00"));
+      assert.equal(
+        Date.parse(schedule.items[1].scheduledAt) - Date.parse(schedule.items[0].scheduledAt),
+        23 * 3600 * 1000,
+      );
+      assert.equal(
+        Date.parse(schedule.items[2].scheduledAt) - Date.parse(schedule.items[1].scheduledAt),
+        24 * 3600 * 1000,
+      );
+    });
+
+    await t.test("weekday regimens schedule only chosen weekdays", async () => {
+      const weekly = await mint(c, "tenant-med-weekday", "person-med-weekday", "med-weekday@example.test");
+      const regimen = await ok(c, weekly.token, "medication_set_regimen", {
+        requestId: "weekday-regimen",
+        regimen: {
+          name: "Synthetic Weekday supplement",
+          category: "supplement",
+          source: "self_directed",
+          dose: { amount: "1", unit: "capsule" },
+          schedule: { type: "weekdays", weekdays: ["mon", "wed", "fri"], times: ["09:00"] },
+          startsOn: "2026-01-01",
+          endsOn: "2026-01-11",
+          timeZone: "UTC",
+        },
+      });
+      assert.equal(regimen.id, "1");
+      const schedule = await ok(c, weekly.token, "medication_schedule", {
+        from: "2026-01-01",
+        to: "2026-01-11",
+      });
+      assert.deepEqual(schedule.items.map((item) => item.localDate), [
+        "2026-01-02", "2026-01-05", "2026-01-07", "2026-01-09",
+      ]);
+      assert.ok(schedule.items.every((item) => item.localTime === "09:00"));
+    });
+
+    await t.test("regimen revisions preserve past expectations and ending rejects stale revisions", async () => {
+      const edit = await mint(c, "tenant-med-edit", "person-med-edit", "med-edit@example.test");
+      const addDays = (value, days) => {
+        const date = new Date(value + "T00:00:00Z");
+        date.setUTCDate(date.getUTCDate() + days);
+        return date.toISOString().slice(0, 10);
+      };
+      const today = new Date().toISOString().slice(0, 10);
+      const startsOn = addDays(today, -3);
+      const endsOn = addDays(today, 3);
+      const yesterday = addDays(today, -1);
+      const original = {
+        name: "Synthetic Edit",
+        category: "medicine",
+        source: "self_directed",
+        dose: { amount: "1", unit: "tablet" },
+        schedule: { type: "daily", times: ["08:00"] },
+        startsOn,
+        endsOn,
+        timeZone: "UTC",
+      };
+      const created = await ok(c, edit.token, "medication_set_regimen", {
+        requestId: "edit-create",
+        regimen: original,
+      });
+      assert.equal(created.id, "1");
+      assert.equal(created.revision, 1);
+      const edited = await ok(c, edit.token, "medication_set_regimen", {
+        requestId: "edit-update",
+        id: "1",
+        revision: 1,
+        regimen: {
+          ...original,
+          name: "Synthetic Edit v2",
+          dose: { amount: "2", unit: "tablet" },
+          schedule: { type: "daily", times: ["09:00", "21:00"] },
+        },
+      });
+      assert.equal(edited.revision, 2);
+      assert.equal(edited.name, "Synthetic Edit v2");
+      assert.deepEqual(edited.schedule.times, ["09:00", "21:00"]);
+      assert.match(
+        await err(c, edit.token, "medication_set_regimen", {
+          requestId: "edit-stale",
+          id: "1",
+          revision: 1,
+          regimen: { ...original, name: "Synthetic Edit stale" },
+        }),
+        /Conflicting|stale/i,
+      );
+
+      const schedule = await ok(c, edit.token, "medication_schedule", {
+        from: startsOn,
+        to: endsOn,
+        regimenId: "1",
+      });
+      const past = schedule.items.filter((item) => item.localDate < today);
+      const current = schedule.items.filter((item) => item.localDate >= today);
+      assert.equal(past.length, 3);
+      assert.ok(past.every((item) => item.localTime === "08:00" && item.regimenRevision === 1 && item.name === "Synthetic Edit"));
+      assert.equal(current.length, 8);
+      assert.ok(current.every((item) => item.regimenRevision === 2 && item.name === "Synthetic Edit v2"));
+      assert.deepEqual(current.slice(0, 2).map((item) => item.localTime), ["09:00", "21:00"]);
+
+      const ended = await ok(c, edit.token, "medication_end_regimen", {
+        requestId: "edit-end",
+        id: "1",
+        revision: 2,
+        endsOn: yesterday,
+      });
+      assert.equal(ended.revision, 3);
+      assert.equal(ended.endsOn, yesterday);
+      assert.equal(ended.name, "Synthetic Edit v2");
+      assert.match(
+        await err(c, edit.token, "medication_end_regimen", {
+          requestId: "end-stale",
+          id: "1",
+          revision: 2,
+          endsOn: yesterday,
+        }),
+        /Conflicting|stale/i,
+      );
+      const afterEnd = await ok(c, edit.token, "medication_schedule", {
+        from: startsOn,
+        to: endsOn,
+        regimenId: "1",
+      });
+      assert.equal(afterEnd.items.length, 3);
+      assert.ok(afterEnd.items.every((item) => item.localDate < today && item.localTime === "08:00"));
+      const views = await ok(c, edit.token, "medication_regimens", { status: "ended" });
+      assert.equal(views.items.length, 1);
+      assert.equal(views.items[0].revision, 3);
+      assert.equal(views.items[0].endsOn, yesterday);
+      assert.equal(views.items[0].status, "ended");
+    });
+
+    await t.test("medication records are isolated between people and repeated IDs are safe across tenant objects", async () => {
+      const alice = await mint(c, "tenant-med-iso", "person-med-iso-a", "med-iso-a@example.test");
+      const bob = await mint(c, "tenant-med-iso", "person-med-iso-b", "med-iso-b@example.test");
+      const regimen = {
+        name: "Synthetic Iso",
+        category: "medicine",
+        source: "prescribed",
+        dose: { amount: "1", unit: "tablet" },
+        schedule: { type: "daily", times: ["08:00"] },
+        startsOn: "2026-01-01",
+        endsOn: "2026-01-02",
+        timeZone: "UTC",
+      };
+      const created = await ok(c, alice.token, "medication_set_regimen", { requestId: "regimen-1", regimen });
+      assert.equal(created.id, "1");
+      const record = await ok(c, alice.token, "medication_record_intake", {
+        requestId: "iso-record",
+        occurrenceId: "1:2026-01-01:08:00",
+        occurredAt: "2026-01-01T08:05:00Z",
+      });
+      assert.equal(record.id, "2");
+
+      assert.deepEqual((await ok(c, bob.token, "medication_regimens", {})).items, []);
+      assert.deepEqual((await ok(c, bob.token, "medication_schedule", { from: "2026-01-01", to: "2026-01-02" })).items, []);
+      assert.deepEqual((await ok(c, bob.token, "medication_history", { includeRetracted: true })).items, []);
+      const bobAdherence = await ok(c, bob.token, "medication_adherence", { from: "2026-01-01", to: "2026-01-02" });
+      assert.equal(bobAdherence.expected, 0);
+      assert.equal(bobAdherence.lastIntake, null);
+      assert.match(
+        await err(c, bob.token, "medication_end_regimen", { requestId: "bob-end", id: "1", revision: 1 }),
+        /No matching/i,
+      );
+      assert.match(
+        await err(c, bob.token, "medication_correct_record", { requestId: "bob-correct", recordId: "2", revision: 1 }),
+        /No matching/i,
+      );
+      assert.match(
+        await err(c, bob.token, "medication_skip_dose", {
+          requestId: "bob-skip",
+          occurrenceId: "1:2026-01-02:08:00",
+        }),
+        /No matching/i,
+      );
+      const bobRegimen = await ok(c, bob.token, "medication_set_regimen", { requestId: "regimen-1", regimen });
+      assert.notEqual(bobRegimen.id, created.id);
+      assert.equal(bobRegimen.revision, 1);
+      const aliceSchedule = await ok(c, alice.token, "medication_schedule", { from: "2026-01-01", to: "2026-01-02" });
+      assert.equal(aliceSchedule.items.find((item) => item.occurrenceId === "1:2026-01-01:08:00").state, "taken");
+      assert.deepEqual((await ok(c, bob.token, "medication_history", {})).items, []);
+
+      const carol = await mint(c, "tenant-med-other", "person-med-other", "med-other@example.test");
+      const carolRegimen = await ok(c, carol.token, "medication_set_regimen", { requestId: "regimen-1", regimen });
+      assert.equal(carolRegimen.id, "1");
+      assert.equal(carolRegimen.revision, 1);
+      const carolSchedule = await ok(c, carol.token, "medication_schedule", { from: "2026-01-01", to: "2026-01-02" });
+      assert.equal(carolSchedule.items.length, 2);
+      assert.ok(carolSchedule.items.every((item) => item.state === "unlogged"));
+      assert.deepEqual((await ok(c, carol.token, "medication_history", {})).items, []);
+      assert.equal(
+        (await ok(c, alice.token, "medication_schedule", { from: "2026-01-01", to: "2026-01-02" }))
+          .items.find((item) => item.occurrenceId === "1:2026-01-01:08:00").state,
+        "taken",
+      );
+    });
+
+    await t.test("concurrent medication intakes on one occurrence allow exactly one success", async () => {
+      const race = await mint(c, "tenant-med-race", "person-med-race", "med-race@example.test");
+      const created = await ok(c, race.token, "medication_set_regimen", {
+        requestId: "race-regimen",
+        regimen: {
+          name: "Synthetic Race",
+          category: "medicine",
+          source: "prescribed",
+          dose: { amount: "1", unit: "tablet" },
+          schedule: { type: "daily", times: ["08:00"] },
+          startsOn: "2026-01-01",
+          endsOn: "2026-01-01",
+          timeZone: "UTC",
+        },
+      });
+      assert.equal(created.id, "1");
+      const attempts = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => c.mcpCall(race.token, "medication_record_intake", {
+          requestId: `race-${i}`,
+          occurrenceId: "1:2026-01-01:08:00",
+          occurredAt: "2026-01-01T08:05:00Z",
+        })),
+      );
+      assert.equal(attempts.filter((result) => !result.isError).length, 1);
+      const failures = attempts.filter((result) => result.isError);
+      assert.equal(failures.length, 7);
+      for (const failure of failures) {
+        assert.match(failure.content[0].text, /Conflicting|active outcome/i);
+      }
+      const success = attempts.find((result) => !result.isError).structuredContent;
+      assert.equal(success.state, "taken");
+      const history = await ok(c, race.token, "medication_history", {});
+      assert.equal(history.items.length, 1);
+      assert.equal(history.items[0].id, success.id);
+    });
+
+    await t.test("configured medication views return data and reject invalid dates, tenants and persons", async () => {
+      const medications = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medications" },
+      });
+      assert.equal(medications.status, 200, medications.text);
+      assert.equal(medications.json.items.length, 1);
+      assert.equal(medications.json.items[0].id, "1");
+      assert.equal(medications.json.items[0].status, "ended");
+      assert.equal(medications.json.items[0].progress.recordedAdherencePercent, "7.14");
+
+      const schedule = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medicationSchedule", start: "2026-01-01", end: "2026-01-03" },
+      });
+      assert.equal(schedule.status, 200, schedule.text);
+      assert.equal(schedule.json.items.length, 6);
+      assert.equal(
+        schedule.json.items.find((item) => item.occurrenceId === "1:2026-01-01:08:00").state,
+        "taken",
+      );
+      assert.equal(
+        schedule.json.items.find((item) => item.occurrenceId === "1:2026-01-01:20:00").state,
+        "unlogged",
+      );
+      assert.equal(
+        schedule.json.items.find((item) => item.occurrenceId === "1:2026-01-03:08:00").state,
+        "skipped",
+      );
+
+      const history = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medicationHistory", start: "2026-01-01", end: "2026-01-03" },
+      });
+      assert.equal(history.status, 200, history.text);
+      assert.deepEqual(history.json.items.map((item) => item.id), ["5", "4", "2"]);
+      assert.equal(history.json.nextCursor, null);
+
+      const adherence = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medicationAdherence", start: "2026-01-01", end: "2026-01-07" },
+      });
+      assert.equal(adherence.status, 200, adherence.text);
+      assert.equal(adherence.json.expected, 14);
+      assert.equal(adherence.json.taken, 1);
+      assert.equal(adherence.json.skipped, 1);
+      assert.equal(adherence.json.unlogged, 12);
+      assert.equal(adherence.json.recordedAdherencePercent, "7.14");
+      assert.equal(adherence.json.lastIntake.recordId, "4");
+
+      for (const body of [
+        { view: "medicationSchedule", start: "2026-02-30", end: "2026-03-01" },
+        { view: "medicationSchedule", start: "2026-01-03", end: "2026-01-01" },
+        { view: "medicationHistory", start: "2026-01-03", end: "2026-01-01" },
+        { view: "medicationAdherence", start: "2026-02-30", end: "2026-03-01" },
+      ]) {
+        const bad = await c.request("/api/view", { method: "POST", token: med.token, body });
+        assert.equal(bad.status, 400, JSON.stringify(body) + " " + bad.text);
+        assert.equal(bad.json.error, "InvalidDate");
+      }
+      const missingDates = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medicationSchedule" },
+      });
+      assert.equal(missingDates.status, 400);
+      assert.equal(missingDates.json.error, "InvalidInput");
+
+      const wrongPerson = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        headers: { "X-OpenHealth-Person": "person-med-other" },
+        body: { view: "medications" },
+      });
+      assert.equal(wrongPerson.status, 403);
+      const personInBody = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medications", personId: "person-med-other" },
+      });
+      assert.equal(personInBody.status, 400);
+      const tenantInBody = await c.request("/api/view", {
+        method: "POST",
+        token: med.token,
+        body: { view: "medicationHistory", tenantId: "other" },
+      });
+      assert.equal(tenantInBody.status, 400);
+      assert.equal(medications.headers.get("cache-control"), "no-store");
+      assert.equal(medications.headers.get("x-content-type-options"), "nosniff");
     });
   } finally {
     await c.dispose();

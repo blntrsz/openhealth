@@ -59,6 +59,32 @@ export class StorageProbe extends TenantStore {
     return { inserted, result };
   }
 
+  medRegimen(person, requestId, regimen, now) {
+    return this.run(() => this.dispatch(person, "medication_set_regimen", { requestId, regimen }, now));
+  }
+  medUpdate(person, requestId, id, revision, regimen, now) {
+    return this.run(() => this.dispatch(person, "medication_set_regimen", {
+      requestId, id, revision, regimen,
+    }, now));
+  }
+  medHistory(person, args = {}) {
+    return this.tool(person, "medication_history", args);
+  }
+  failAfterMedicationInsert(person, requestId, regimen, now) {
+    const sql = this.ctx.storage.sql;
+    let inserted = false;
+    const dispatch = createStore({
+      exec(statement, ...args) {
+        if (inserted) throw new Error("Injected failure reading medication insert receipt");
+        const result = sql.exec(statement, ...args);
+        if (statement.startsWith("INSERT INTO medication_events")) inserted = true;
+        return result;
+      },
+    });
+    const result = this.run(() => dispatch(person, "medication_set_regimen", { requestId, regimen }, now));
+    return { inserted, result };
+  }
+
   weightLog(person, kg, now) {
     return this.run(() => this.dispatch(person, "weight.log", { kg }, now));
   }
@@ -283,4 +309,66 @@ test("storage preserves 64-bit IDs and integer time precision without changing w
     assert.equal(typeof page.value.items[0].id, "number");
     assert.equal(page.value.items[0].kg, 71.5);
   });
+});
+
+test("medication storage uses integer time columns, rolls back failed inserts and keeps append-only revisions", async (t) => {
+  const { mf, stub } = await createProbe();
+  t.after(async () => { await mf.dispose(); });
+
+  const columns = await stub.sql("PRAGMA table_info(medication_events)");
+  for (const key of ["seq", "revision", "recorded_ns", "sort_ns", "retracted"]) {
+    assert.equal(columns.find((column) => column.name === key).type, "INTEGER", key);
+  }
+
+  const regimen = {
+    name: "Synthetic Storage Med",
+    category: "medicine",
+    source: "prescribed",
+    dose: { amount: "1.5", unit: "tablet" },
+    schedule: { type: "daily", times: ["08:00"] },
+    startsOn: "2026-01-01",
+    endsOn: "2026-01-02",
+    timeZone: "UTC",
+  };
+  const person = "person-med-rollback";
+  const failed = await stub.failAfterMedicationInsert(person, "med-rollback", regimen, 1700000000123);
+  assert.equal(failed.inserted, true);
+  assert.deepEqual(failed.result, { ok: false, error: "Storage" });
+  assert.equal(
+    Number((await stub.sql("SELECT COUNT(*) AS n FROM medication_events WHERE person=?", [person]))[0].n),
+    0,
+  );
+  assert.deepEqual((await stub.medHistory(person, {})).value.items, []);
+
+  const first = await stub.medRegimen(person, "med-rollback-ok", regimen, 1700000000124);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.value.id, "1");
+  assert.equal(first.value.revision, 1);
+
+  const second = await stub.medUpdate(
+    person,
+    "med-update",
+    "1",
+    1,
+    { ...regimen, name: "Synthetic Storage Med v2", dose: { amount: "2", unit: "tablet" } },
+    1700000000456,
+  );
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(second.value.id, "1");
+  assert.equal(second.value.revision, 2);
+
+  const rows = await stub.sql(
+    "SELECT CAST(seq AS TEXT) AS seq, entity, revision, typeof(recorded_ns) AS recorded_type, typeof(sort_ns) AS sort_type, body FROM medication_events WHERE person=? ORDER BY seq",
+    [person],
+  );
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((row) => row.revision), [1, 2]);
+  assert.ok(rows.every((row) => row.entity === "1"));
+  assert.ok(rows.every((row) => row.recorded_type === "integer" && row.sort_type === "integer"));
+  const bodies = rows.map((row) => JSON.parse(row.body));
+  assert.equal(bodies[0].name, "Synthetic Storage Med");
+  assert.equal(bodies[0].revision, 1);
+  assert.equal(bodies[1].name, "Synthetic Storage Med v2");
+  assert.equal(bodies[1].revision, 2);
+  assert.deepEqual((await stub.medHistory(person, {})).value.items, []);
 });

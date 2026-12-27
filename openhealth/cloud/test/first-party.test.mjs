@@ -170,7 +170,7 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
   assert.equal(tokens.expires_in, 900);
   const tools = await mcp(tokens.access_token);
   assert.equal(tools.status, 200);
-  assert.equal((await tools.json()).result.tools.length, 30);
+  assert.equal((await tools.json()).result.tools.length, 39);
   assert.equal((await mcp(tokens.refresh_token)).status, 401);
   const next = await (await refresh(tokens.refresh_token)).json();
   assert.notEqual(next.refresh_token, tokens.refresh_token);

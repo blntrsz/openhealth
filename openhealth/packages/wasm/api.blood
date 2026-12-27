@@ -126,6 +126,23 @@ priv fn meal_error_name(error: core.Meal.Error) -> str {
     }
 }
 
+priv fn medication_error_name(error: core.Medication.Error) -> str {
+    match error {
+        .InvalidInput => "InvalidInput"
+        .InvalidTime => "InvalidTime"
+        .InvalidDate => "InvalidDate"
+        .InvalidTimeZone => "InvalidTimeZone"
+        .InvalidDose => "InvalidDose"
+        .InvalidSchedule => "InvalidSchedule"
+        .InvalidOccurrence => "InvalidOccurrence"
+        .InvalidCursor => "InvalidCursor"
+        .TooLarge => "TooLarge"
+        .NotFound => "NotFound"
+        .Conflict => "Conflict"
+        .Storage => "Storage"
+    }
+}
+
 priv fn run_weight_validate(input: [u8]) -> str {
     let request = match decode_input<WeightInput>(input) {
         .Ok(value) => value,
