@@ -13,7 +13,7 @@ test("PR deployments share production storage without taking ownership of it", (
   function generate(target) {
     return spawnSync(process.execPath, [script, target], {
       cwd,
-      env: { ACCESS_AUD: "a".repeat(64), REGISTRY_ID: "00000000-0000-4000-8000-000000000001" },
+      env: { REGISTRY_ID: "00000000-0000-4000-8000-000000000001" },
     });
   }
   function config(target) {
@@ -29,7 +29,14 @@ test("PR deployments share production storage without taking ownership of it", (
     { ...main.durable_objects.bindings[0], script_name: main.name },
   ]);
   assert.equal(pr.migrations, undefined);
-  assert.equal(pr.vars.AUTH_MODE, "access");
+  for (const deployment of [main, pr]) {
+    assert.equal(deployment.vars.AUTH_MODE, "openhealth");
+    assert.equal(deployment.vars.AUTH_ORIGIN, "https://" + deployment.name + ".orosz-balint-97.workers.dev");
+    assert.equal(deployment.vars.AUTH_SECRET, undefined);
+    assert.deepEqual(deployment.send_email, [
+      { name: "EMAIL", allowed_sender_addresses: ["codes@login.useopenhealth.com"] },
+    ]);
+  }
   assert.equal(pr.preview_urls, false);
   for (const bad of ["", "0", "main/1", "openhealth-cloud"]) assert.notEqual(generate(bad).status, 0);
 });
