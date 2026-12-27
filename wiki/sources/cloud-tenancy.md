@@ -44,8 +44,12 @@ The owner selected invited email addresses and Cloudflare's emailed one-time PIN
 
 ## First-party authentication (2026-12-26)
 
-The owner requested [OpenHealth-owned authentication](../concepts/cloud-tenancy.md#br-003-first-party-authentication-local-only) with local implementation only. The [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best practice](https://www.rfc-editor.org/rfc/rfc9700), [PKCE](https://www.rfc-editor.org/rfc/rfc7636) and [OpenCode client documentation](https://opencode.ai/docs/mcp-servers) inform the authorization-code flow and pre-registered public client. The callback was exercised locally in Chromium with a synthetic inbox and loopback listener. Miniflare covered token issuance, rotation, replay, revocation and listing tools. This evidence does not establish production readiness.
+The owner requested [OpenHealth-owned authentication](../concepts/cloud-tenancy.md#br-003-first-party-authentication) with local implementation only. The [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best practice](https://www.rfc-editor.org/rfc/rfc9700), [PKCE](https://www.rfc-editor.org/rfc/rfc7636) and [OpenCode client documentation](https://opencode.ai/docs/mcp-servers) inform the authorization-code flow and pre-registered public client. The callback was exercised locally in Chromium with a synthetic inbox and loopback listener. Miniflare covered token issuance, rotation, replay, revocation and listing tools. This evidence does not establish production readiness.
 
 ## Shared deployments 2026-12-27
 
 The owner requested shared databases for main and PRs. [Cloudflare isolation rules](https://developers.cloudflare.com/workers/previews/resources/) create a separate namespace for local Durable Object classes. [BR-004](../concepts/cloud-tenancy.md#br-004-shared-deployment-storage) therefore uses an external production TenantStore binding for PR Workers.
+
+## Access removal 2026-12-27
+
+The owner requested removal of Cloudflare Access after encountering its login screen. [BR-003](../concepts/cloud-tenancy.md#br-003-first-party-authentication) replaces Access with invitation-only email verification and OAuth on production and PRs. The existing owner membership is retained.

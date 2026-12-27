@@ -1,6 +1,6 @@
 # Cloud Worker with Durable Objects
 
-`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. The live Worker uses Cloudflare Access on its workers.dev hostname. The checked-in Wrangler configuration is a template. The local Blood applications still use native SQLite.
+`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. The live Worker uses OpenHealth email codes and OAuth on its workers.dev hostname. The checked-in Wrangler configuration is a template. The local Blood applications still use native SQLite.
 
 ## Architecture
 
@@ -82,7 +82,7 @@ The demo sends from `codes@login.useopenhealth.com` through the verified `login.
 
 The separate `scripts/otp-mail-worker.js` Worker requires an Email Sending domain and an `EMAIL` send_email binding restricted to the configured sender and recipient. Set Worker secrets `SENDER`, `RECIPIENT` and `KEY_HASH` (standard Base64 SHA-256 digest of the token string). Store `endpoint` (HTTPS workers.dev URL ending in /code), optional `from` override, `email` and `token` (32 random bytes encoded as unpadded base64url) in `~/.local/state/openhealth/demo-mail.json` with mode 0600. Keep credentials outside the repo. Cloudflare's free plan requires verified recipients.
 
-The OpenHealth Worker owns both browser login and MCP authorization in `AUTH_MODE = "openhealth"`. The live site still uses [Cloudflare Access](#live-deployment). The native Blood loopback app remains separate. Switching identity providers is a deployment decision. The Worker never falls back to another provider when a credential fails.
+The OpenHealth Worker owns both browser login and MCP authorization in `AUTH_MODE = "openhealth"`. The [live site](#live-deployment) uses this mode. The native Blood loopback app remains separate. Switching identity providers is a deployment decision. The Worker never falls back to another provider when a credential fails.
 
 | Caller | Contract |
 | --- | --- |
@@ -93,7 +93,7 @@ The OpenHealth Worker owns both browser login and MCP authorization in `AUTH_MOD
 
 ### OpenCode client for the first-party issuer
 
-The public client `opencode` is pre-registered with the exact loopback callback below. No dynamic registration or client secret is needed. Example for a **trusted HTTPS** test issuer (substitute its origin). Keep the live Access entry separate. The OpenCode process must trust the issuer's certificate.
+The public client `opencode` is pre-registered with the exact loopback callback below. No dynamic registration or client secret is needed. Example for a **trusted HTTPS** test issuer (substitute its origin).  The OpenCode process must trust the issuer's certificate.
 
 ```json
 {
@@ -119,26 +119,26 @@ The authorization request needs `state`, `response_type=code`, the callback, a P
 
 ### Before any rollout
 
-1. Use an isolated environment, the D1 migrations in order, and a dedicated registry per issuer. Populate `auth_invites(email)` only with approved, normalized lowercase addresses, including existing owners. No accounts are automatically invited. Deleting a row invalidates browser sessions and OAuth grants; changing membership also revokes existing grants. The registration marker prevents automatic re-enrollment after membership revocation.
+1. Apply D1 migrations in order. Separate registries isolate installations; the owner-approved live previews share production data. Populate `auth_invites(email)` only with approved, normalized lowercase addresses, including existing owners. No accounts are automatically invited. Deleting a row invalidates browser sessions and OAuth grants; changing membership also revokes existing grants. The registration marker prevents automatic re-enrollment after membership revocation.
 2. Configure `AUTH_MODE = "openhealth"`, `AUTH_ORIGIN` (exact HTTPS origin, no trailing slash), `AUTH_FROM` (verified sender), a `send_email` binding named `EMAIL`, and an independently generated high-entropy `AUTH_SECRET` (at least 32 random bytes) in the secret store. Keep `run_worker_first = true` and previews disabled. The demo uses temporary storage and defaults to simulated email. Check [Email Sending requirements](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) and recipient eligibility first.
 3. Validate real delivery, sender restrictions, invitation removal, abuse limits, session expiration, consent, refresh and revocation with a trusted test origin. Verify OpenCode `/mcps` sign-in, `tools/list` and tenant isolation. Run `node scripts/check-oauth.mjs https://health.example.test/mcp https://health.example.test` with the test origin. Have the implementation independently reviewed before processing personal data.
-4. A hostname covered by an Access application still presents the Access login screen. Keep the existing protection until a separate cutover is approved. For rollback, restore Access protection and its prior Worker configuration and invalidate first-party grants and sessions. Never publish an unprotected Worker relying on the legacy Access assertion alone.
+4. A hostname covered by an Access application still presents the Access login screen. Remove it only after confirming first-party bindings. For rollback, restore Access protection and its prior Worker configuration and invalidate first-party grants and sessions. Never publish an unprotected Worker relying on the legacy Access assertion alone.
 
 ## Live deployment
 
-[GitHub Actions](../../.github/workflows/deploy.yml) builds and tests pushes to main and owner-authored PRs from this repository. Production stays at https://openhealth-cloud.orosz-balint-97.workers.dev. PR 42 would run at https://42-openhealth-pr.orosz-balint-97.workers.dev until closed. Both use Cloudflare Access with separate audiences and the owner policy. Forks are excluded.
+[GitHub Actions](../../.github/workflows/deploy.yml) builds and tests pushes to main and owner-authored PRs from this repository. Production stays at https://openhealth-cloud.orosz-balint-97.workers.dev. PR 42 would run at https://42-openhealth-pr.orosz-balint-97.workers.dev until closed. Both use OpenHealth with distinct origins and secrets. Browser sessions and MCP tokens are origin-bound. Only the latest email challenge per address is valid across deployments; delivery limits are shared. Forks are excluded.
 
 **Preview writes affect production.** The [deployment config](scripts/deployment.mjs) binds the existing D1 registry and uses the production Worker’s EU TenantStore namespace. PRs exercise their dashboard and HTTP code against main’s tenant implementation. Test changes to TenantStore and Wasm locally. Review and apply compatible database migrations separately; CI never initializes storage. Closing a PR removes only its Worker. Keep repository write access restricted to trusted administrators.
 
-GitHub Actions uses repository variables OPENHEALTH_ACCOUNT, OPENHEALTH_REGISTRY, OPENHEALTH_MAIN_AUD and OPENHEALTH_PR_AUD, plus the OPENHEALTH_WORKERS_TOKEN secret (Workers Scripts Write). The checked-in wrangler.toml is for fresh installations.
+GitHub Actions uses OPENHEALTH_ACCOUNT and OPENHEALTH_REGISTRY variables, the OPENHEALTH_WORKERS_TOKEN secret (Workers Scripts Write) and the OPENHEALTH_AUTH_SECRET production secret. PR deployments generate a fresh secret each time. The checked-in wrangler.toml is an alternative Access installation template.
 
 ### Invite-only browser registration
 
-Open the [dashboard](https://openhealth-cloud.orosz-balint-97.workers.dev/) in a browser. Enter the invited email at Cloudflare Access and use the one-time PIN delivered to that inbox. On first visit choose **Create workspace**. Existing users go directly to their dashboard. **My records → Sign out** uses Cloudflare Access logout, which can sign you out of other Access applications on the same team.
+Open the [dashboard](https://openhealth-cloud.orosz-balint-97.workers.dev/) in a browser. Enter the invited email and the six-digit code in the same browser. Existing owners keep their workspace. New users choose **Create workspace**. Signing out ends the current OpenHealth session.
 
-- **Invite:** In the OpenHealth Access application's allow policy, add an exact email address to the email include list, preserving existing entries. Send the dashboard link to that person. Access controls invitations: never add Everyone, a domain-wide rule or a bypass. No invitation mail is sent by OpenHealth. The PIN is sent when the invitee requests it.
-- **Provision:** Apply the registry and registration migrations before deploying. The Worker verifies the Access assertion and derives the email on the server. Registration creates an independent tenant, person and owner membership in one D1 batch. It cannot join another user's workspace. The account must be active before MCP or dashboard record requests are authorized. For a new installation, manual seeding below is optional.
-- **Revoke:** Remove the email from the Access policy, revoke its active sessions and grants, and remove its D1 memberships. The registration marker retains the normalized email after revocation to prevent automatic re-enrollment. Restore an authorized membership explicitly to reinstate access. Review retention requirements before deleting an account.
+- **Invite:** Add the normalized address to `auth_invites` after confirming Cloudflare Email Sending eligibility. The free plan requires verified recipients.
+- **Provision:** Apply the registry and registration migrations before deploying. The Worker verifies the session and derives the email on the server. Registration creates an independent tenant, person and owner membership in one D1 batch. It cannot join another user's workspace. The account must be active before MCP or dashboard record requests are authorized. For a new installation, manual seeding below is optional.
+- **Revoke:** Delete the auth_invites row to revoke sessions and grants. Remove memberships separately for permanent revocation. The registration marker retains the normalized email after revocation to prevent automatic re-enrollment. Restore an authorized membership explicitly to reinstate access. Review retention requirements before deleting an account.
 - **Local mode:** The native Blood server identifies itself via `GET /api/account` with status `local`. It stays loopback-only and serves the existing sample or server-selected profile. It cannot create cloud accounts.
 
 ### OpenCode sign-in
@@ -154,6 +154,8 @@ The remote server is `openhealth-cloud`. In OpenCode, open `/mcps`, select it an
         "type": "remote",
         "url": "https://openhealth-cloud.orosz-balint-97.workers.dev/mcp",
         "oauth": {
+          "client_id": "opencode",
+          "scope": "mcp",
           "callback_port": 19876,
           "redirect_uri": "http://127.0.0.1:19876/callback"
         }
@@ -163,11 +165,9 @@ The remote server is `openhealth-cloud`. In OpenCode, open `/mcps`, select it an
 }
 ```
 
-The self-hosted Access application uses [managed OAuth (beta)](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) with dynamic client registration restricted to that callback. Keep both “allow any” loopback options off. The OAuth settings apply to the entire hostname. Browser navigation still uses the Access login page. Non-browser requests receive a `401` Bearer challenge with protected resource metadata. [OpenCode](https://opencode.ai/docs/mcp-servers) uses authorization code with S256 PKCE. The access token lasts 15 minutes; the grant lasts 24 hours. Access resolves the opaque token to a signed `Cf-Access-Jwt-Assertion`. The Worker verifies the assertion and checks D1 membership before invoking Blood. Never put tokens or cookies in project configuration.
+Reauthorize clients after switching issuers. Check discovery with `node scripts/check-oauth.mjs https://openhealth-cloud.orosz-balint-97.workers.dev/mcp https://openhealth-cloud.orosz-balint-97.workers.dev`.
 
-Check discovery with `node scripts/check-oauth.mjs https://openhealth-cloud.orosz-balint-97.workers.dev/mcp https://orosz-balint-97.cloudflareaccess.com`. After signing in, verify `tools/list` exposes the 30 tools and repeat after token expiry to check refresh. To roll back, disable managed OAuth on the OpenHealth Access application while retaining its owner policy. Remove only the `openhealth-cloud` config entry.
-
-## Deploy to Cloudflare using Access
+## Deploy to Cloudflare using Access (alternative installation)
 
 Do these only after replacing placeholders and reviewing the security settings. No credentials belong in Git.
 
@@ -205,9 +205,9 @@ Do these only after replacing placeholders and reviewing the security settings. 
 
 ## Security and limits
 
-- The Worker is the only component with the `TENANT` namespace binding; keep it that way. The binding can reach every tenant object, so the JWT + D1 membership check is the authorization boundary. There are no test-auth headers or bypasses in the Worker.
+- The Worker is the only component with the `TENANT` namespace binding; keep it that way. The binding can reach every tenant object, so the session or OAuth credential plus D1 membership check is the authorization boundary. There are no test-auth headers or bypasses in the Worker.
 - Cloudflare Access service tokens may not include an `email` claim. This implementation currently requires an authenticated identity with a non-empty `email` JWT claim; use an Access identity/OIDC flow that supplies it, or add an explicit service-token identity mapping before relying on service tokens for remote MCP.
 - Each tenant Durable Object stores up to **10 GB** (Workers Paid); attachments/documents should use private R2 (not implemented here). D1 registry access is outside the tenant object.
 - Cloudflare offers 30 days of point-in-time recovery for deployed SQLite Durable Objects and CLI exports are for debugging; neither is a complete off-account backup. Add encrypted event exports to R2/off-site storage and test restores before storing personal data.
-- The local `apps/web` dashboard host and stdio MCP remain separate. The cloud dashboard reuses the same static assets served by the Worker; its HTTP API is authenticated by Access and always scoped to the server-selected membership.
+- The local `apps/web` dashboard host and stdio MCP remain separate. The cloud dashboard reuses the same static assets served by the Worker; its HTTP API is authenticated by OpenHealth and always scoped to the server-selected membership.
 - The initial deployment created one owner membership and imported no health records. See [cloud tenancy](../../wiki/concepts/cloud-tenancy.md) and [evidence](../../wiki/sources/cloud-tenancy.md) for the investigation, limits, and remaining gates.

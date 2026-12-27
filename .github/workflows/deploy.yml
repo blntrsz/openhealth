@@ -63,17 +63,26 @@ jobs:
           npm run sync:web
           npm test
       - id: target
-        name: Select shared storage and Access audience
+        name: Select shared storage and sign-in origin
         env:
           REGISTRY_ID: ${{ vars.OPENHEALTH_REGISTRY }}
-          ACCESS_AUD: ${{ github.event.number && vars.OPENHEALTH_PR_AUD || vars.OPENHEALTH_MAIN_AUD }}
         run: |
           node scripts/deployment.mjs "${PR_NUMBER:-main}"
           node_modules/.bin/wrangler deploy --dry-run -c .wrangler/deploy.json
       - name: Deploy Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.OPENHEALTH_WORKERS_TOKEN }}
-        run: node_modules/.bin/wrangler deploy -c .wrangler/deploy.json
+          OPENHEALTH_AUTH_SECRET: ${{ github.event_name == 'push' && secrets.OPENHEALTH_AUTH_SECRET || '' }}
+        run: |
+          umask 077
+          secrets_file=$(mktemp --suffix=.json)
+          trap 'rm -f "$secrets_file"' EXIT
+          if [[ -n "$PR_NUMBER" ]]; then
+            export OPENHEALTH_AUTH_SECRET=$(openssl rand -hex 32)
+          fi
+          : "${OPENHEALTH_AUTH_SECRET:?Missing OpenHealth authentication secret}"
+          jq -n '{AUTH_SECRET: env.OPENHEALTH_AUTH_SECRET}' > "$secrets_file"
+          node_modules/.bin/wrangler deploy -c .wrangler/deploy.json --secrets-file "$secrets_file"
 
   cleanup:
     if: >-
