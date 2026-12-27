@@ -735,23 +735,202 @@ body.booting main {
 .authLink:hover {
   text-decoration: underline;
 }
-.authLoading {
-  display: flex;
-  justify-content: center;
-  margin-top: 24px;
+.sk {
+  display: block;
+  flex: none;
+  border-radius: 7px;
+  background-color: #eaf0ed;
+  background-image: linear-gradient(90deg, #eaf0ed 20%, #f6faf8 45%, #eaf0ed 70%);
+  background-size: 300% 100%;
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
 }
-.authLoading span {
-  width: 22px;
-  height: 22px;
-  border: 2.5px solid var(--mint);
-  border-top-color: var(--green);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 100% 0;
   }
+  to {
+    background-position: 0 0;
+  }
+}
+.skeleton-card,
+.authSkeleton,
+.reportSkeleton {
+  pointer-events: none;
+  user-select: none;
+}
+.skel-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.sk-icon {
+  width: 37px;
+  height: 37px;
+  border-radius: 11px;
+}
+.sk-title {
+  width: 118px;
+  max-width: 55%;
+  height: 18px;
+  border-radius: 6px;
+}
+.sk-control {
+  width: 112px;
+  height: 31px;
+  border-radius: 9px;
+}
+.sk-link {
+  width: 66px;
+  height: 14px;
+  border-radius: 6px;
+}
+.sk-badge {
+  width: 58px;
+  height: 24px;
+  border-radius: 20px;
+}
+.skel-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 3px;
+}
+.sk-main {
+  width: 112px;
+  height: 38px;
+  border-radius: 9px;
+}
+.sk-unit {
+  width: 22px;
+  height: 18px;
+  align-self: flex-end;
+  margin-bottom: 4px;
+  border-radius: 5px;
+}
+.sk-trend {
+  width: 68px;
+  height: 29px;
+  margin-left: 8px;
+  border-radius: 20px;
+}
+.sk-chart {
+  width: 100%;
+  height: 174px;
+  margin-top: 16px;
+  border-radius: 14px;
+}
+.sk-ring {
+  border-radius: 50%;
+  mask-image: radial-gradient(circle closest-side, transparent 75%, black 76%);
+}
+.skeleton .legend .sk {
+  height: 14px;
+  max-width: 55%;
+  border-radius: 5px;
+}
+.skeleton .legend .sk:last-child {
+  width: 32%;
+}
+.skel-rowtext {
+  display: grid;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+.skel-rowtext .sk:first-child {
+  height: 14px;
+  border-radius: 5px;
+}
+.skel-rowtext .sk:last-child {
+  height: 12px;
+  border-radius: 5px;
+}
+.skel-rowicon {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+}
+.sk-amount,
+.sk-measure {
+  width: 58px;
+  height: 14px;
+  border-radius: 5px;
+}
+.sk-chevron {
+  width: 11px;
+  height: 17px;
+  border-radius: 5px;
+}
+.sk-reportSummary {
+  width: 52%;
+  height: 14px;
+  margin: 4px 0;
+  border-radius: 5px;
+}
+.sk-reportInput {
+  width: 100%;
+  height: 43px;
+  margin: 12px 0;
+  border-radius: 10px;
+}
+.sk-reportValue {
+  width: 72px;
+  height: 14px;
+  border-radius: 5px;
+}
+.skel-range {
+  display: grid;
+  gap: 4px;
+}
+.skel-range .sk {
+  height: 12px;
+  border-radius: 5px;
+}
+.authSkeleton .sk-authIcon {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 20px;
+  border-radius: 14px;
+}
+.authSkeleton .sk-kicker {
+  width: 88px;
+  height: 11px;
+  margin-bottom: 10px;
+  border-radius: 5px;
+}
+.authSkeleton .sk-authTitle {
+  width: 64%;
+  height: 27px;
+  margin-bottom: 12px;
+  border-radius: 7px;
+}
+.authSkeleton .sk-authText {
+  width: 100%;
+  height: 13px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+}
+.authSkeleton .sk-authText.sk-short {
+  width: 72%;
+}
+.authSkeleton .sk-fieldLabel {
+  width: 94px;
+  height: 12px;
+  margin: 22px 0 9px;
+  border-radius: 5px;
+}
+.authSkeleton .sk-input {
+  width: 100%;
+  height: 46px;
+  border-radius: 11px;
+}
+.authSkeleton .sk-authButton {
+  width: 100%;
+  height: 46px;
+  margin-top: 20px;
+  border-radius: 11px;
 }
 #detail .authEmail {
   margin: 14px 0 18px;
@@ -761,8 +940,37 @@ body.booting main {
   text-align: center;
 }
 @media (prefers-reduced-motion: reduce) {
-  .authLoading span {
+  .sk {
     animation: none;
+  }
+}
+@media (min-width: 1000px) {
+  .stack .sk-chart {
+    height: 245px;
+  }
+}
+@media (max-width: 780px) {
+  .sk-chart {
+    height: 158px;
+  }
+  .skel-head {
+    gap: 8px;
+  }
+  .sk-title {
+    height: 17px;
+  }
+  .authSkeleton .sk-authTitle {
+    height: 24px;
+  }
+}
+@media (max-width: 480px) {
+  .skel-rowicon {
+    width: 34px;
+    height: 34px;
+  }
+  .sk-icon {
+    width: 32px;
+    height: 32px;
   }
 }
 @media (min-width: 1000px) {

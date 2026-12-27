@@ -49,6 +49,8 @@ sh cloud/scripts/build-wasm.sh       # writes cloud/src/openhealth.wasm (ignored
 cd cloud
 npm ci
 npm test                             # Miniflare: D1 + DO + wasm + Access JWT
+npx playwright-core install chromium --only-shell  # once, or set CHROME_BIN
+npm run test:dashboard               # synthetic browser tests, no live API
 ```
 
 To refresh the cloud schemas after changing native MCP tools, run `blood build openhealth.mcp.main` from `openhealth/`, then `cd cloud && node scripts/sync-tools.mjs ../mcp`. The script starts the native server with a temporary database and removes `personId` from the generated schemas.

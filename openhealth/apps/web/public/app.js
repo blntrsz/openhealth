@@ -170,12 +170,17 @@ function renderAuth(focusId = "") {
     ? `<div class="authEmail"><span>Verified email</span><strong>${esc(accountEmail)}</strong></div>`
     : ""
   if (session === "checking")
-    auth.innerHTML = `<section class="authcard" role="status">
-      <span class="authIcon">${icon("shield", 25)}</span>
-      <p class="authKicker">OpenHealth</p>
-      <h1>Checking your access…</h1>
-      <p class="authText">Verifying your sign-in before opening your workspace.</p>
-      <div class="authLoading" aria-hidden="true"><span></span></div>
+    auth.innerHTML = `<section class="authcard authSkeleton skeleton" role="status" aria-label="Checking your access" aria-live="polite">
+      <div aria-hidden="true">
+        <span class="sk sk-authIcon"></span>
+        <span class="sk sk-kicker"></span>
+        <span class="sk sk-authTitle"></span>
+        <span class="sk sk-authText"></span>
+        <span class="sk sk-authText sk-short"></span>
+        <span class="sk sk-fieldLabel"></span>
+        <span class="sk sk-input"></span>
+        <span class="sk sk-authButton"></span>
+      </div>
     </section>`
   else if (session === "signed_out" && authStep === "code")
     auth.innerHTML = `<section class="authcard">
@@ -276,11 +281,15 @@ function showScreen(kind, error = "", focusId = "") {
   if (kind === "signed_out") authMode = "openhealth"
   loading++
   reportRequest++
+  clearQueries()
   if (dialog.open) dialog.close()
+  $(".dialogHead h2").textContent = ""
   $("#detail").textContent = ""
+  $("#profile").innerHTML = ""
   data = undefined
   connected = undefined
   content.innerHTML = ""
+  content.removeAttribute("aria-busy")
   document.body.classList.add("auth-mode")
   document.body.classList.remove("booting")
   auth.hidden = false
@@ -298,6 +307,7 @@ function activateDashboard() {
   auth.hidden = true
   auth.innerHTML = ""
   document.body.classList.remove("auth-mode", "booting")
+  clearQueries()
   data = undefined
   connected = undefined
   load()
@@ -445,6 +455,7 @@ async function submitCode() {
   if (res && res.status === 200) {
     authBusy = ""
     codeDraft = ""
+    sessionChanges?.postMessage("changed")
     await checkAccount()
     return
   }
@@ -518,6 +529,7 @@ async function logout(button) {
     }
     return
   }
+  sessionChanges?.postMessage("changed")
   authBusy = ""
   accountEmail = ""
   pendingEmail = ""
@@ -527,7 +539,44 @@ async function logout(button) {
   authMode = "openhealth"
   showScreen("signed_out", "", "auth-email")
 }
-async function api(view, args = {}) {
+// The session cookie is shared across tabs. Never broadcast records or credentials.
+const sessionChanges = typeof BroadcastChannel === "function" ? new BroadcastChannel("openhealth-session") : null
+if (sessionChanges) sessionChanges.onmessage = () => {
+  if (authMode === "openhealth") checkAccount()
+}
+
+// Treat cached responses as immutable; only the weight history builder needs a mutable copy.
+const queryCache = new Map()
+const pendingQueries = new Map()
+const QUERY_FRESH_MS = 45_000
+const QUERY_LIMIT = 100
+let queryEpoch = 0
+function clearQueries() {
+  queryEpoch++
+  queryCache.clear()
+  pendingQueries.clear()
+}
+const queryKey = (view, args = {}) =>
+  JSON.stringify([view, Object.keys(args).sort().map((key) => [key, args[key]])])
+function freshQuery(view, args = {}) {
+  const key = queryKey(view, args)
+  const hit = queryCache.get(key)
+  if (!hit) return null
+  if (Date.now() - hit.at >= QUERY_FRESH_MS) {
+    queryCache.delete(key)
+    return null
+  }
+  queryCache.delete(key)
+  queryCache.set(key, hit)
+  return hit
+}
+function cacheQuery(view, args, value) {
+  const key = queryKey(view, args)
+  queryCache.delete(key)
+  queryCache.set(key, { value, at: Date.now() })
+  while (queryCache.size > QUERY_LIMIT) queryCache.delete(queryCache.keys().next().value)
+}
+async function fetchApi(view, args, epoch) {
   const res = await fetch("/api/view", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-OpenHealth": "read" },
@@ -536,6 +585,7 @@ async function api(view, args = {}) {
     credentials: "same-origin",
     redirect: "manual",
   })
+  if (epoch !== queryEpoch) throw Error("Stale request")
   if (!nativeHost && authExpired(res)) {
     showScreen("expired")
     throw Error("Session expired")
@@ -543,6 +593,7 @@ async function api(view, args = {}) {
   if (!res.ok) {
     if (!nativeHost && res.status === 403) {
       const result = await fetchAccount()
+      if (epoch !== queryEpoch) throw Error("Stale request")
       if (result.kind === "expired") showScreen("expired")
       else if (result.kind === "signed_out") {
         authMode = "openhealth"
@@ -557,7 +608,26 @@ async function api(view, args = {}) {
     }
     throw Error("Could not read records")
   }
-  return res.json()
+  const value = await res.json()
+  if (epoch !== queryEpoch) throw Error("Stale request")
+  cacheQuery(view, args, value)
+  return value
+}
+async function api(view, args = {}) {
+  const hit = freshQuery(view, args)
+  if (hit) return hit.value
+  const key = queryKey(view, args)
+  const epoch = queryEpoch
+  let pending = pendingQueries.get(key)
+  if (!pending) {
+    pending = fetchApi(view, args, epoch).finally(() => {
+      if (pendingQueries.get(key) === pending) pendingQueries.delete(key)
+    })
+    pendingQueries.set(key, pending)
+  }
+  const value = await pending
+  if (epoch !== queryEpoch) throw Error("Stale request")
+  return value
 }
 const views = { diary: "meals", weights: "weight", reports: "labs" }
 function page(key, cursor) {
@@ -588,8 +658,16 @@ async function load() {
   $("#picker input").value = day
   $("#picker input").max = today()
   $("#next").disabled = day >= today()
+  content.className = tab === "overview" ? "grid" : "stack"
   content.setAttribute("aria-busy", "true")
-  content.textContent = "Loading records…"
+  const keys =
+    tab === "overview"
+      ? Object.keys(views)
+      : [{ weight: "weights", meals: "diary", labs: "reports" }[tab]]
+  // Cached promises (including paginated history) settle before the next paint.
+  const frame = requestAnimationFrame(() => {
+    if (id === loading) content.innerHTML = dashboardSkeleton(tab)
+  })
   try {
     connected = (await api("settings")).connected
     if (id !== loading) return
@@ -599,16 +677,21 @@ async function load() {
       Object.assign(result, (await import("./sample.js")).sample(day, shift))
       if (flagsOnly) result.reports = result.reports.filter((r) => r.observations.some(flagged))
     } else {
-      const keys =
-        tab === "overview"
-          ? Object.keys(views)
-          : [{ weight: "weights", meals: "diary", labs: "reports" }[tab]]
       await Promise.all(
         keys.map(async (key) => {
-          const p = await page(key)
-          result[key] = p.items
-          result[key + "Cursor"] = p.nextCursor
-          if (key === "diary") result.total = (await api("summary", { start: day, end: shift(1) })).total
+          if (key === "diary") {
+            const [p, summary] = await Promise.all([
+              page(key),
+              api("summary", { start: day, end: shift(1) }),
+            ])
+            result.diary = p.items
+            result.diaryCursor = p.nextCursor
+            result.total = summary.total
+          } else {
+            const p = await page(key)
+            result[key] = key === "weights" ? [...p.items] : p.items
+            result[key + "Cursor"] = p.nextCursor
+          }
           if (key === "weights") {
             const since = shift(1 - period)
             while (
@@ -633,6 +716,7 @@ async function load() {
         'Unable to load records. Check the connection and database.<button class="action" data-retry>Try again</button>',
       )
   } finally {
+    cancelAnimationFrame(frame)
     if (id === loading) content.removeAttribute("aria-busy")
   }
 }
@@ -801,6 +885,78 @@ function render() {
   content.innerHTML = body
   chart()
 }
+function dashboardSkeleton(tab) {
+  const header = (width, right = "") =>
+    `<div class="cardhead"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:${width}px"></span></span>${right}</div>`
+  const weightCard = `<section class="card skeleton skeleton-card" aria-hidden="true">
+    ${header(112, '<span class="sk sk-control"></span>')}
+    <div class="skel-value"><span class="sk sk-main"></span><span class="sk sk-unit"></span><span class="sk sk-trend"></span></div>
+    <div class="sk sk-chart"></div>
+  </section>`
+  const nutritionCard = `<section class="card skeleton skeleton-card" aria-hidden="true">
+    ${header(138)}
+    <div class="ringbox"><span class="sk ring sk-ring"></span><div class="legend">${[72, 58, 42]
+      .map(
+        (width) =>
+          `<div class="between"><span class="sk" style="width:${width}px"></span><span class="sk"></span></div>`,
+      )
+      .join("")}</div></div>
+  </section>`
+  const rows = (count, amount = false) => {
+    const nameWidths = [36, 42, 31, 39, 34]
+    const detailWidths = [72, 66, 78, 62, 70]
+    return Array.from({ length: count }, (_, i) => {
+      const amountHtml = amount ? '<span class="sk sk-amount"></span>' : ""
+      return `<div class="row"><span class="sk skel-rowicon"></span><span class="grow skel-rowtext"><span class="sk" style="width:${nameWidths[i % 5]}%"></span><span class="sk" style="width:${detailWidths[i % 5]}%"></span></span>${amountHtml}<span class="sk sk-chevron"></span></div>`
+    }).join("")
+  }
+  const mealsCard = `<section class="card rows skeleton skeleton-card" aria-hidden="true">
+    ${header(82, tab === "overview" ? '<span class="sk sk-link"></span>' : "")}
+    ${rows(tab === "overview" ? 4 : 5, true)}
+  </section>`
+  const labsCard = `<section class="card rows skeleton skeleton-card" aria-hidden="true">
+    ${header(tab === "overview" ? 94 : 64, tab === "overview" ? '<span class="sk sk-link"></span>' : '<span class="sk sk-control"></span>')}
+    ${rows(tab === "overview" ? 4 : 5, false)}
+  </section>`
+  const historyCard = `<section class="card rows skeleton skeleton-card" aria-hidden="true">
+    ${header(168)}
+    ${Array.from(
+      { length: 5 },
+      (_, i) =>
+        `<div class="row between"><span class="grow skel-rowtext"><span class="sk" style="width:${[118, 132, 124, 108, 128][i]}px;max-width:64%"></span><span class="sk" style="width:46px"></span></span><span class="sk sk-measure"></span></div>`,
+    ).join("")}
+  </section>`
+  if (tab === "overview") return weightCard + nutritionCard + mealsCard + labsCard
+  if (tab === "weight") return weightCard + historyCard
+  if (tab === "meals") return nutritionCard + mealsCard
+  return labsCard
+}
+function reportSkeleton() {
+  const rowWidths = [
+    [58, 40],
+    [48, 34],
+    [64, 44],
+    [54, 38],
+    [50, 36],
+    [62, 42],
+  ]
+  const rows = Array.from({ length: 6 }, (_, i) => {
+    const [label, section] = rowWidths[i]
+    const badge = i % 3 === 0 ? '<span class="sk sk-badge"></span>' : ""
+    const range =
+      i % 2 === 0
+        ? `<div class="range skel-range"><span class="sk" style="width:${(i / 2) % 2 ? 48 : 62}%"></span><span class="sk" style="width:${i % 4 === 0 ? 39 : 31}%"></span></div>`
+        : ""
+    return `<div class="row"><span class="grow skel-rowtext"><span class="sk" style="width:${label}%"></span><span class="sk" style="width:${section}%"></span></span><span class="sk sk-reportValue"></span>${badge}${range}</div>`
+  }).join("")
+  return `<div class="reportSkeleton skeleton" role="status" aria-label="Loading report" aria-live="polite">
+    <div aria-hidden="true">
+      <span class="sk sk-reportSummary"></span>
+      <span class="sk sk-reportInput"></span>
+      <div class="reportRows">${rows}</div>
+    </div>
+  </div>`
+}
 function mealDetail(r) {
   const n = r.total.nutrition
   open(
@@ -817,7 +973,8 @@ function mealDetail(r) {
   )
 }
 async function reportDetail(r) {
-  open(r.laboratory, "Loading report…")
+  const cached = !connected || freshQuery("report", { report: r.reportId })
+  open(r.laboratory, cached ? "" : reportSkeleton())
   const id = ++reportRequest
   try {
     const report = connected ? (await api("report", { report: r.reportId })).report : r
@@ -867,8 +1024,7 @@ content.onclick = async (e) => {
     try {
       const p = await page(key, data[key + "Cursor"])
       if (id !== loading) return
-      data[key].push(...p.items)
-      data[key + "Cursor"] = p.nextCursor
+      data = { ...data, [key]: [...data[key], ...p.items], [key + "Cursor"]: p.nextCursor }
       render()
     } catch {
       button.disabled = false
@@ -892,7 +1048,17 @@ $("#next").onclick = () => {
   day = shift(1)
   load()
 }
-$("#refresh").onclick = load
+let refreshing = false
+$("#refresh").onclick = async () => {
+  if (refreshing || session !== "active") return
+  refreshing = true
+  try {
+    clearQueries()
+    await load()
+  } finally {
+    refreshing = false
+  }
+}
 $("#profile").onclick = () => {
   reportRequest++
   if (!nativeHost) {

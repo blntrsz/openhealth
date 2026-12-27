@@ -30,7 +30,7 @@ OPENHEALTH_PERSON=your-person-id \
 blood run openhealth.web.main
 ```
 
-The [Blood server](openhealth/apps/web/main.blood) serves the local HTML, CSS and JavaScript from `apps/web/public` (override with `OPENHEALTH_PUBLIC`). It uses the same domain services and SQLite layers as MCP. The web API only reads the configured profile. The SQLite layers may initialize tables and indexes on startup. Refresh after recording changes through MCP.
+The [Blood server](openhealth/apps/web/main.blood) serves the local HTML, CSS and JavaScript from `apps/web/public` (override with `OPENHEALTH_PUBLIC`). It uses the same domain services and SQLite layers as MCP. The web API only reads the configured profile. The SQLite layers may initialize tables and indexes on startup. The dashboard reuses successful reads for 45 seconds within a tab, keeping at most 100 results in memory. Refresh clears them immediately, so use it after recording changes through MCP. Signing out clears the dashboard and cache in open tabs.
 
 - Review 7-, 30- and 90-day weight trends using the browser's local dates.
 - Select a day to see meal details and nutrient totals by the meal's recorded local date. The ring estimates relative energy from protein, carbohydrate and fat at 4/4/9 kcal per gram. The center shows reported energy.
