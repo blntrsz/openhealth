@@ -21,6 +21,7 @@ const config = {
   assets: { directory: "../public", binding: "ASSETS", run_worker_first: true },
   vars: { AUTH_MODE: "access", ACCESS_TEAM_DOMAIN: "orosz-balint-97.cloudflareaccess.com", ACCESS_AUD },
   d1_databases: [{ binding: "REGISTRY", database_name: "openhealth-registry", database_id: REGISTRY_ID }],
+  ...(preview ? {} : { exports: { TenantStore: { type: "durable-object", storage: "sqlite" } } }),
   durable_objects: {
     bindings: [{
       name: "TENANT",
