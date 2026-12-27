@@ -9,6 +9,11 @@ test "preview needs no database and only exposes settings and assets" {
         std.sys.write_text("/index.html", "test")?
         let index = http.call(.Get, "/", "Host: 127.0.0.1:8787")
         assert index.status == 200
+        let account = http.call(.Get, "/api/account", "Host: localhost:8787")
+        let .Text(body) = account.body else { assert false; return }
+        assert std.json.decode<LocalAccount>(body)?.status == "local"
+        assert http.call(.Get, "/api/account", "Host: external.example").status == 403
+        assert http.call(.Post, "/api/register", "Host: localhost:8787", "{}").status == 404
         assert index.header("cache-control") == .Some("private, no-store")
         assert http.call(.Get, "/", "Host: external.example").status == 403
         assert http.call(.Get, "/private.db", "Host: localhost:8787").status == 404

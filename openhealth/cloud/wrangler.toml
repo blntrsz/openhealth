@@ -29,6 +29,8 @@ database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "migrations"
 
 [vars]
+# Live-compatible default. See README for the isolated first-party demo.
+AUTH_MODE = "access"
 ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM_DOMAIN"
 ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD"
 

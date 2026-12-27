@@ -1,6 +1,26 @@
 # Cloud hosting and tenant isolation
 
-**2026-12-25 implemented prototype, not yet deployed.** The [cloud Worker](../../openhealth/cloud/src/index.js) verifies Cloudflare Access JWTs, resolves memberships from a D1 registry, and routes each authenticated request to one SQLite-backed Durable Object per tenant. [Blood Wasm](../../openhealth/packages/wasm/) performs the domain calculations and validation; the existing local [dashboard](../../openhealth/apps/web/main.blood), [stdio MCP](../../openhealth/apps/mcp/server.blood) and local SQLite workflow remain the default. See [implementation status](#implementation-status-2026-12-25), [evidence](../sources/cloud-tenancy.md) and the [cloud README](../../openhealth/cloud/README.md).
+**2026-12-26 deployed with EU storage and owner-only Cloudflare Access.** The [cloud Worker](../../openhealth/cloud/src/index.js) verifies Cloudflare Access JWTs, resolves memberships from a D1 registry, and routes each authenticated request to one SQLite-backed Durable Object per tenant. [Blood Wasm](../../openhealth/packages/wasm/) performs the domain calculations and validation; the existing local [dashboard](../../openhealth/apps/web/main.blood), [stdio MCP](../../openhealth/apps/mcp/server.blood) and local SQLite workflow remain the default. See [implementation status](#implementation-status-2026-12-25), [evidence](../sources/cloud-tenancy.md) and the [cloud README](../../openhealth/cloud/README.md).
+
+## BR-001: Remote MCP sign-in
+
+For the deployed hostname, [managed OAuth](../sources/cloud-tenancy.md#managed-oauth-2026-12-26) handles interactive client grants. The [Worker](../../openhealth/cloud/src/auth.js) must verify the signed Access identity and recheck D1 membership on every call. An opaque bearer alone grants no Worker access. Browser login and local stdio remain available. See [OpenCode setup](../../openhealth/cloud/README.md#opencode-sign-in) and [assertion tests](../../openhealth/cloud/test/oauth.test.mjs). Live owner sign-in and refresh remain unverified.
+
+## BR-002: Invited browser accounts
+
+[Owner decision](../sources/cloud-tenancy.md#invited-accounts-2026-12-26): Cloudflare Access admits explicitly invited email addresses using an emailed PIN. A signed identity can load the registration page. Only an explicit same-origin registration creates a private workspace with one owner. Concurrent attempts and retries must leave one workspace. Existing memberships remain unchanged. After the last membership is removed, the retained registration marker blocks self-registration. No records or MCP tools are accessible without membership. The native Blood dashboard continues to use its local profile.
+
+See [account routes](../../openhealth/cloud/src/index.js), [registry](../../openhealth/cloud/src/registry.js), [migration](../../openhealth/cloud/migrations/0002_registrations.sql), [tests](../../openhealth/cloud/test/account.test.mjs) and [invitation procedure](../../openhealth/cloud/README.md#invite-only-browser-registration).
+
+## BR-003: First-party authentication (local only)
+
+[Owner decision and protocol sources](../sources/cloud-tenancy.md#first-party-authentication-2026-12-26). BR-001 and BR-002 remain in force on the live site. In OpenHealth mode, D1 invitations replace the Access allow list. A browser-bound email code establishes a session; registration remains explicit. Browser cookies cannot authorize MCP. The OpenCode public client must obtain consent for the exact MCP resource with authorization code and S256 PKCE. Refresh tokens rotate; replay revokes the whole grant. Invitation withdrawal invalidates existing sessions and grants. Recheck membership for each profile request.
+
+See [implementation and local demo](../../openhealth/cloud/README.md#openhealth-authentication-local-implementation), [browser sessions](../../openhealth/cloud/src/sessions.js), [OAuth](../../openhealth/cloud/src/oauth.js), [grant storage](../../openhealth/cloud/src/grants.js) and [tests](../../openhealth/cloud/test/first-party.test.mjs). No production switch was authorized. The IP demo uses verified Cloudflare email. Real OpenCode sign-in, independent security review and a rollout decision remain outstanding.
+
+## BR-004: Shared deployment storage
+
+[Owner decision](../sources/cloud-tenancy.md#shared-deployments-2026-12-27): main and trusted PR previews share memberships and live workspace data. Resolve each signed identity against the same registry and use the same EU namespace. A PR has its own Access audience. Preview writes persist after closure. See [deployment and verification](../../openhealth/cloud/README.md#live-deployment). The local demo stays isolated.
 
 ## Cloudflare design
 
@@ -15,7 +35,7 @@
 - [openhealth/cloud](../../openhealth/cloud/) contains the Worker routes (/api/view, /mcp, static assets), RS256 Access JWT verification, D1 membership resolution, the transactional per-tenant Durable Object, and the SQL host adapter. All 30 cloud MCP schemas omit personId; the server selects the authorized membership (or validates X-OpenHealth-Person against the caller's memberships).
 - [openhealth/packages/wasm](../../openhealth/packages/wasm/) is a Blood package compiled to wasm32-unknown-unknown with one synchronous SQL import. The [cloud README](../../openhealth/cloud/README.md) documents the build and buffer limits.
 - **Verified locally with Miniflare** against isolated SQLite Durable Objects, D1 and signed test JWTs: access rejection, separate tenants with repeated IDs, weight lifecycle, lab exact decimals/filters/corrections/retraction, meal catalog/revisions/concurrent adjustments/retraction, dashboard views and MCP protocol. The [integration suite](../../openhealth/cloud/test/cloud.test.mjs) also checks archive and historical reads.
-- **Not yet done:** live Cloudflare deployment, D1 registry production seeding, a chosen Durable Object jurisdiction (the placeholder config does not set one), automated off-account backups/restore drills, R2 attachments, tenant onboarding UI, service-token identity mapping (the Worker currently requires a non-empty email claim), production load/cost measurement, and migration of any personal data. The placeholder Wrangler config must be completed.
+- **Not yet done:** automated off-account backups/restore drills, R2 attachments, in-app invitation management, service-token identity mapping (the Worker currently requires a non-empty email claim), production load/cost measurement, and migration of any personal data. The tracked Wrangler config is a template.
 
 ## Wasm and Durable Object bindings
 
@@ -46,7 +66,7 @@ PostgreSQL is the alternative for shared relational queries and SQL-enforced iso
 1. **Parity:** Local tests cover the implemented weight, lab and meal paths, replay, changed-payload conflicts, concurrent adjustments, retractions, rounding and local day grouping. Expand against the full local exhaustive suite and stress the 512 KiB/10 GB boundaries before migration.
 2. **Authorization:** Local tests reject absent/invalid Access tokens, users without membership, cross-person headers and repeated IDs across tenant objects. Before production, test real Access JWKS fetch, revoked memberships, service-token mapping, mixed cursor attempts, MCP through an actual OAuth/access client, and a live hostile-tenant review.
 3. **Provisioning and recovery:** Verify wrangler d1 migrations, the new_sqlite_classes Durable Object migration, jurisdiction selection, per-tenant backup/export/restore and deletion with synthetic data, and a second deployer without access to private state.
-4. **Deployment decisions:** Verify live latency, billing, privacy requirements and Access protection on the exact hostname before choosing to migrate personal data. No live cloud infrastructure was provisioned, no credentials were added, and no personal data was moved during implementation.
+4. **Deployment decisions:** Verify live latency, billing, privacy requirements and Access protection on the exact hostname before choosing to migrate personal data. The live deployment has an owner membership. No health records were imported.
 
 ## Durable Objects limits and recovery (verified 2026-12-25)
 

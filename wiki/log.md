@@ -43,3 +43,19 @@ Recorded the [entry point and SQL import experiment](sources/cloud-tenancy.md#wa
 ## [2026-12-25] refactor | Shared Blood event stores
 
 Replaced the JavaScript event implementations and per-tool mappings with shared Blood operations. Recorded the [SQL import boundary](concepts/cloud-tenancy.md#wasm-and-durable-object-bindings), [verification](sources/cloud-tenancy.md#shared-event-stores-2026-12-25) and compatibility with prior meal replay keys.
+
+## [2026-12-26] deploy | Cloud MCP OAuth
+
+Recorded [Access sign-in and EU storage](concepts/cloud-tenancy.md), [discovery evidence](sources/cloud-tenancy.md#managed-oauth-2026-12-26) and the remaining authenticated checks.
+
+## [2026-12-26] implement | Invite-only browser registration
+
+Recorded [BR-002](concepts/cloud-tenancy.md#br-002-invited-browser-accounts), the registration marker, access revocation and [browser test evidence](sources/cloud-tenancy.md#invited-accounts-2026-12-26).
+
+## [2026-12-26] implement | OpenHealth-owned sign-in and OAuth
+
+Recorded [BR-003](concepts/cloud-tenancy.md#br-003-first-party-authentication-local-only) and [test evidence](sources/cloud-tenancy.md#first-party-authentication-2026-12-26). Live Access and email DNS were left unchanged.
+
+## [2026-12-27] decision | Shared production and PR storage
+
+Recorded [BR-004](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) and the impact of preview writes.

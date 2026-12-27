@@ -33,3 +33,19 @@ The [production adapter source](../../openhealth/cloud/src/wasm.js) now instanti
 - [D1 transactions and sessions](https://developers.cloudflare.com/d1/worker-api/d1-database/), [limits](https://developers.cloudflare.com/d1/platform/limits/), [pricing](https://developers.cloudflare.com/d1/platform/pricing/), [jurisdictions](https://developers.cloudflare.com/d1/configuration/data-location/), [administrative REST](https://developers.cloudflare.com/d1/tutorials/build-an-api-to-access-d1/), [User Worker bindings](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/bindings/).
 - [Durable Object SQL transactions](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), [limits](https://developers.cloudflare.com/durable-objects/platform/limits/), [pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/), [class migrations](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/), [Thermite plugin schema](https://github.com/anomalyco/thermite/blob/v0.0.7/plugins/cloudflare/types.json).
 - [PostgreSQL row security](https://www.postgresql.org/docs/17/ddl-rowsecurity.html), [transaction-local settings](https://www.postgresql.org/docs/17/sql-set.html), [MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization).
+
+## Managed OAuth (2026-12-26)
+
+Owner-approved [remote sign-in](../concepts/cloud-tenancy.md#br-001-remote-mcp-sign-in) uses [Cloudflare Access managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) and [OpenCode V2 MCP OAuth](https://opencode.ai/docs/mcp-servers). Live checks: unauthenticated MCP POST changed from a login redirect to a Bearer challenge; discovery returned the exact MCP URL and S256 support. Public client registration returned 201, and authorization redirected to Access login. No user grant or health record was used in those checks.
+
+## Invited accounts (2026-12-26)
+
+The owner selected invited email addresses and Cloudflare's emailed one-time PIN for [browser registration](../concepts/cloud-tenancy.md#br-002-invited-browser-accounts). The Access allow policy remains the invite list. Synthetic Miniflare and Chromium tests cover first registration, returning users, isolation, revocation and expiry. Live PIN delivery requires an invited user.
+
+## First-party authentication (2026-12-26)
+
+The owner requested [OpenHealth-owned authentication](../concepts/cloud-tenancy.md#br-003-first-party-authentication-local-only) with local implementation only. The [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best practice](https://www.rfc-editor.org/rfc/rfc9700), [PKCE](https://www.rfc-editor.org/rfc/rfc7636) and [OpenCode client documentation](https://opencode.ai/docs/mcp-servers) inform the authorization-code flow and pre-registered public client. The callback was exercised locally in Chromium with a synthetic inbox and loopback listener. Miniflare covered token issuance, rotation, replay, revocation and listing tools. This evidence does not establish production readiness.
+
+## Shared deployments 2026-12-27
+
+The owner requested shared databases for main and PRs. [Cloudflare isolation rules](https://developers.cloudflare.com/workers/previews/resources/) create a separate namespace for local Durable Object classes. [BR-004](../concepts/cloud-tenancy.md#br-004-shared-deployment-storage) therefore uses an external production TenantStore binding for PR Workers.

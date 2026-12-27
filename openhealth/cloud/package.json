@@ -6,6 +6,7 @@
     "build:wasm": "sh scripts/build-wasm.sh",
     "sync:web": "node scripts/sync-web.mjs",
     "test": "node --test test/*.test.mjs",
+    "dev:auth": "node scripts/dev-auth.mjs",
     "dev": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler dev",
     "deploy": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler deploy"
   },

@@ -27,3 +27,50 @@ export async function resolveMembership(db, email, requestedPersonId) {
   }
   return null;
 }
+
+// Authentication has established an invited identity.
+// A registration receipt alone never grants access to records.
+export async function accountStatus(db, email) {
+  const { status } = await db
+    .prepare(
+      `
+    SELECT CASE
+      WHEN EXISTS (SELECT 1 FROM memberships WHERE email = ?1) THEN 'active'
+      WHEN EXISTS (SELECT 1 FROM registrations WHERE email = ?1) THEN 'revoked'
+      ELSE 'invited'
+    END AS status
+  `,
+    )
+    .bind(email)
+    .first();
+  return status;
+}
+
+export async function registerAccount(db, email, requireInvite = false) {
+  const tenant = crypto.randomUUID();
+  const person = crypto.randomUUID();
+  const now = Date.now();
+  // D1 executes a batch as one transaction. Only the first request inserts
+  // its new tenant. Later statements depend on that request's generated IDs.
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO tenants (id, name, created_at)
+      SELECT ?, 'Personal', ? WHERE NOT EXISTS (SELECT 1 FROM registrations WHERE email = ?3)
+      ${requireInvite ? "AND EXISTS (SELECT 1 FROM auth_invites WHERE email = ?3)" : ""}`,
+      )
+      .bind(tenant, now, email),
+    db
+      .prepare(
+        `INSERT INTO persons (id, tenant_id, name, created_at)
+      SELECT ?, id, 'Person', ? FROM tenants WHERE id = ?`,
+      )
+      .bind(person, now, tenant),
+    db
+      .prepare(
+        `INSERT INTO memberships (email, tenant_id, person_id, role)
+      SELECT ?, tenant_id, id, 'owner' FROM persons WHERE id = ? AND tenant_id = ?`,
+      )
+      .bind(email, person, tenant),
+  ]);
+}

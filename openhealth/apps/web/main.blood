@@ -15,6 +15,11 @@ priv struct Settings {
     priv connected: bool
 }
 
+@derive(std.Json)
+priv struct LocalAccount {
+    priv status: str
+}
+
 priv fn read_view(person: str, q: Query) -> http.Response
     needs { core.weight.Weight, core.Meal, core.Lab }
     fails { core.weight.Error, core.Meal.Error, core.Lab.Error } {
@@ -69,6 +74,9 @@ priv fn respond(req: http.Request, root: str) -> http.Response
     let host = req.header("host") ?? ""
     if host != "127.0.0.1:8787" && host != "localhost:8787" { return http.Response.status(403) }
     if http.unmatched_response(req) is .Some(answer) { return answer }
+    if req.route_id == 5 {
+        return http.Response.json(200, LocalAccount { status: "local" })
+    }
     if req.route_id == 4 {
         if req.header("x-openhealth") != .Some("read") { return http.Response.status(403) }
         if req.body_bytes().len() > 2048 { return http.Response.status(413) }
@@ -102,6 +110,7 @@ priv layer Dashboard(root: str): http.App
         b.add(.Get, "/app.js", 2)?
         b.add(.Get, "/sample.js", 3)?
         b.add(.Post, "/api/view", 4)?
+        b.add(.Get, "/api/account", 5)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

@@ -1,11 +1,5 @@
-export class HttpError extends Error {
-  constructor(status, code, message = code) {
-    super(message);
-    this.name = "HttpError";
-    this.status = status;
-    this.code = code;
-  }
-}
+import { HttpError } from "./http.js";
+export { HttpError };
 
 const JWKS_TTL_MS = 5 * 60 * 1000;
 const JWKS_FORCED_REFRESH_COOLDOWN_MS = 30 * 1000;

@@ -1,0 +1,92 @@
+name: Deploy OpenHealth
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openhealth-${{ github.event.number || 'production' }}
+  cancel-in-progress: false
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: ${{ vars.OPENHEALTH_ACCOUNT }}
+  PR_NUMBER: ${{ github.event.number }}
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  deploy:
+    # A preview can read and write real health records. Only the owner's
+    # branches in this repo are trusted. Never use pull_request_target.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.action != 'closed' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner &&
+       github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: openhealth/cloud
+    environment:
+      name: ${{ github.event.number && format('pr-{0}', github.event.number) || 'production' }}
+      url: ${{ steps.target.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Blood and LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-18 lld-18
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o blood.tar.gz
+          echo 'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz' | sha256sum -c -
+          mkdir blood
+          tar -xzf blood.tar.gz -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Build and test
+        env:
+          BLOOD_WASM_LD: wasm-ld-18
+        run: |
+          (cd .. && blood pkg fetch)
+          npm ci
+          npm run build:wasm
+          npm run sync:web
+          npm test
+      - id: target
+        name: Select shared storage and Access audience
+        env:
+          REGISTRY_ID: ${{ vars.OPENHEALTH_REGISTRY }}
+          ACCESS_AUD: ${{ github.event.number && vars.OPENHEALTH_PR_AUD || vars.OPENHEALTH_MAIN_AUD }}
+        run: |
+          node scripts/deployment.mjs "${PR_NUMBER:-main}"
+          node_modules/.bin/wrangler deploy --dry-run -c .wrangler/deploy.json
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OPENHEALTH_WORKERS_TOKEN }}
+        run: node_modules/.bin/wrangler deploy -c .wrangler/deploy.json
+
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete only the PR Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OPENHEALTH_WORKERS_TOKEN }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$PR_NUMBER-openhealth-pr"
+          status=$(curl -sS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o response.json -w '%{http_code}' "$endpoint")
+          [[ "$status" == 404 ]] || jq -e '.success == true' response.json

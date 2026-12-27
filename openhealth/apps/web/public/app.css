@@ -542,6 +542,229 @@ dialog::backdrop {
 .range > div + div {
   margin-top: 2px;
 }
+
+body.booting main {
+  visibility: hidden;
+}
+.auth-mode .bar {
+  height: 78px;
+  padding-top: 0;
+  flex-wrap: nowrap;
+}
+.auth-mode nav,
+.auth-mode .tools,
+.auth-mode .heading,
+.auth-mode #content {
+  display: none;
+}
+#auth {
+  display: block;
+  width: min(460px, 100%);
+  margin: auto;
+  padding: 56px 0 72px;
+}
+#auth[hidden] {
+  display: none;
+}
+.authcard {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow:
+    0 3px 6px #17372b03,
+    0 1px 2px #17372b03;
+  padding: 34px 32px 30px;
+}
+.authIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--mint);
+  color: var(--green);
+  margin-bottom: 20px;
+}
+.authIcon.warn {
+  background: #fff1df;
+  color: #975214;
+}
+.authKicker {
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.authcard h1 {
+  font-size: 27px;
+  letter-spacing: -0.9px;
+  line-height: 1.24;
+  margin-bottom: 10px;
+}
+.authText {
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+.authEmail {
+  display: grid;
+  gap: 2px;
+  margin: 20px 0;
+  padding: 12px 14px;
+  background: #f5f9f7;
+  border: 1px solid #e2ece7;
+  border-radius: 12px;
+}
+.authEmail span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.authEmail strong {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.authError {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff4e8;
+  color: #975214;
+  font-size: 13px;
+}
+.authNotice {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mint);
+  color: var(--green);
+  font-size: 13px;
+}
+.authForm {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+.authForm label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.authForm input {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  border: 1px solid #dce5df;
+  border-radius: 11px;
+  background: #fff;
+  color: var(--ink);
+}
+.authForm input:disabled {
+  background: #f5f9f7;
+  opacity: 0.75;
+}
+.authForm .authPrimary {
+  margin-top: 8px;
+}
+.authCode {
+  text-align: center;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  text-indent: 0.28em;
+  font-variant-numeric: tabular-nums;
+}
+.authFine {
+  margin-top: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.authActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 18px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.authActions .authLink {
+  font-weight: 600;
+}
+.authPrimary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 46px;
+  margin-top: 20px;
+  padding: 0 18px;
+  border-radius: 11px;
+  background: var(--green);
+  color: white;
+  font-size: 14.5px;
+  font-weight: 600;
+  text-align: center;
+}
+.authPrimary:hover:not(:disabled) {
+  background: #0c5f49;
+  color: white;
+}
+.authPrimary:disabled {
+  opacity: 0.65;
+  cursor: default;
+  color: white;
+}
+.authFoot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.authLink {
+  color: var(--green);
+  font-weight: 600;
+}
+.authLink:hover {
+  text-decoration: underline;
+}
+.authLoading {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+.authLoading span {
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid var(--mint);
+  border-top-color: var(--green);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#detail .authEmail {
+  margin: 14px 0 18px;
+}
+#detail .action {
+  width: 100%;
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .authLoading span {
+    animation: none;
+  }
+}
 @media (min-width: 1000px) {
   .stack .chart svg {
     height: 245px;
@@ -588,6 +811,19 @@ dialog::backdrop {
   }
 }
 @media (max-width: 780px) {
+  .auth-mode .bar {
+    height: 68px;
+  }
+  #auth {
+    padding: 32px 0 48px;
+  }
+  .authcard {
+    padding: 26px 22px 24px;
+    border-radius: 16px;
+  }
+  .authcard h1 {
+    font-size: 24px;
+  }
   .grid {
     grid-template-columns: 1fr;
   }

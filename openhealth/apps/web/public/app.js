@@ -10,6 +10,9 @@ const paths = {
   next: "m9 6 6 6-6 6",
   prev: "m15 6-6 6 6 6",
   close: "M6 6l12 12M6 18 18 6",
+  mail: "M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2 M3 7l9 6 9-6",
+  lock: "M7 10h10q2 0 2 2v7q0 2-2 2H7q-2 0-2-2v-7q0-2 2-2 M8 10V7a4 4 0 0 1 8 0v3",
+  shield: "M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z M9 12l2 2 4-4",
   arrow: "M4 12h16 M14 6l6 6-6 6",
   down: "M4 6l7 7 3-3 6 7 M14 17h6v-6",
   up: "M4 18l7-7 3 3 6-7 M14 7h6v6",
@@ -49,6 +52,19 @@ let day = today(),
   flagsOnly = false
 const dialog = $("dialog"),
   content = $("#content")
+let nativeHost = false
+const auth = $("#auth")
+const logoutUrl = "/cdn-cgi/access/logout"
+let session = "checking",
+  accountEmail = "",
+  authMode = "access",
+  authStep = "email",
+  pendingEmail = "",
+  codeDraft = "",
+  authError = "",
+  authNotice = "",
+  authBusy = "",
+  accountCheck = 0
 const empty = (text) => `<div class="empty">${text}</div>`
 const more = (key) =>
   data[key + "Cursor"] ? `<button class="action" data-more="${key}">Load more</button>` : ""
@@ -59,14 +75,488 @@ function open(title, html) {
   dialog.showModal()
   dialog.scrollTop = 0
 }
+const authExpired = (res) =>
+  res.type === "opaqueredirect" || res.status === 0 || res.status === 401 || res.redirected
+function authorizeTarget() {
+  let raw
+  try {
+    raw = new URLSearchParams(location.search).get("authorize")
+  } catch {
+    return null
+  }
+  if (typeof raw !== "string" || raw.length > 8192) return null
+  if (raw !== "/oauth/authorize" && !raw.startsWith("/oauth/authorize?")) return null
+  if (/[\\#\x00-\x1f\x7f]/.test(raw)) return null
+  let url
+  try {
+    url = new URL(raw, location.origin)
+  } catch {
+    return null
+  }
+  if (url.origin !== location.origin || url.pathname !== "/oauth/authorize") return null
+  return url.pathname + url.search
+}
+async function authFetch(path, data) {
+  const options = {
+    method: "POST",
+    headers: { "X-OpenHealth": "auth" },
+    cache: "no-store",
+    credentials: "same-origin",
+    redirect: "manual",
+  }
+  if (data !== undefined) {
+    options.headers["Content-Type"] = "application/json"
+    options.body = JSON.stringify(data)
+  }
+  try {
+    return await fetch(path, options)
+  } catch {
+    return null
+  }
+}
+async function fetchAccount() {
+  let res
+  try {
+    res = await fetch("/api/account", {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "manual",
+    })
+  } catch {
+    return { kind: "error" }
+  }
+  if (authExpired(res)) return { kind: "expired" }
+  // An older loopback process may already be serving these updated assets.
+  if (res.status === 404 && ["localhost", "127.0.0.1"].includes(location.hostname))
+    return { kind: "local" }
+  if (res.status === 403) return { kind: "ok", status: "revoked", auth: "access" }
+  if (!res.ok) return { kind: "error" }
+  try {
+    const body = await res.json()
+    if (body?.status === "local") return { kind: "local" }
+    if (body?.status === "signed_out") return { kind: "signed_out" }
+    if (
+      body &&
+      typeof body.email === "string" &&
+      (body.status === "active" || body.status === "invited" || body.status === "revoked")
+    )
+      return {
+        kind: "ok",
+        status: body.status,
+        email: body.email,
+        auth: body.auth === "openhealth" ? "openhealth" : "access",
+      }
+  } catch {}
+  return { kind: "error" }
+}
+function authLogoutControl(label = "Sign out") {
+  if (authMode === "openhealth") {
+    const busy = authBusy === "logout"
+    return `<button class="authLink" type="button" data-auth="logout"${busy ? " disabled" : ""}>${busy ? "Signing out…" : label}</button>`
+  }
+  return `<a class="authLink" href="${logoutUrl}">${label}</a>`
+}
+function authPrimaryLogout() {
+  if (authMode === "openhealth") {
+    const busy = authBusy === "logout"
+    return `<button class="authPrimary" type="button" data-auth="logout"${busy ? ' disabled aria-busy="true"' : ""}>${busy ? "Signing out…" : "Sign out"}</button>`
+  }
+  return `<a class="authPrimary" href="${logoutUrl}">Sign out</a>`
+}
+function renderAuth(focusId = "") {
+  const error = authError ? `<p class="authError" role="alert">${esc(authError)}</p>` : ""
+  const email = accountEmail
+    ? `<div class="authEmail"><span>Verified email</span><strong>${esc(accountEmail)}</strong></div>`
+    : ""
+  if (session === "checking")
+    auth.innerHTML = `<section class="authcard" role="status">
+      <span class="authIcon">${icon("shield", 25)}</span>
+      <p class="authKicker">OpenHealth</p>
+      <h1>Checking your access…</h1>
+      <p class="authText">Verifying your sign-in before opening your workspace.</p>
+      <div class="authLoading" aria-hidden="true"><span></span></div>
+    </section>`
+  else if (session === "signed_out" && authStep === "code")
+    auth.innerHTML = `<section class="authcard">
+      <span class="authIcon">${icon("mail", 25)}</span>
+      <p class="authKicker">Check your inbox</p>
+      <h1>Enter your code</h1>
+      <p class="authText">If that address can sign in, we sent a six-digit code. It expires in 10 minutes. Enter it in this browser.</p>
+      <div class="authEmail"><span>Email address</span><strong>${esc(pendingEmail)}</strong></div>
+      ${error}
+      ${authNotice ? `<p class="authNotice" role="status">${esc(authNotice)}</p>` : ""}
+      <form method="post" class="authForm" data-auth-form="verify">
+        <label for="auth-code">Six-digit code</label>
+        <input id="auth-code" name="code" class="authCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required value="${esc(codeDraft)}"${authBusy ? " disabled" : ""} />
+        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "verify" ? "Verifying…" : "Verify and continue"}</button>
+      </form>
+      <div class="authActions">
+        <button class="authLink" type="button" data-auth="resend"${authBusy ? " disabled" : ""}>${authBusy === "resend" ? "Sending…" : "Resend code"}</button>
+        <button class="authLink" type="button" data-auth="change-email"${authBusy ? " disabled" : ""}>Use a different email</button>
+      </div>
+    </section>`
+  else if (session === "signed_out")
+    auth.innerHTML = `<section class="authcard">
+      <span class="authIcon">${icon("shield", 25)}</span>
+      <p class="authKicker">OpenHealth account</p>
+      <h1>Sign in</h1>
+      <p class="authText">Enter your invited email address. We'll send a six-digit verification code.</p>
+      ${error}
+      <form method="post" class="authForm" data-auth-form="email">
+        <label for="auth-email">Email address</label>
+        <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" required value="${esc(pendingEmail)}"${authBusy ? " disabled" : ""} />
+        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "email" ? "Sending code…" : "Send sign-in code"}</button>
+      </form>
+      <p class="authFine">We only send a code if this address can access OpenHealth.</p>
+    </section>`
+  else if (session === "invited")
+    auth.innerHTML = `<section class="authcard">
+      <span class="authIcon">${icon("shield", 25)}</span>
+      <p class="authKicker">Invitation only</p>
+      <h1>Create your workspace</h1>
+      <p class="authText">${authMode === "openhealth" ? "Your email is verified. Create your private workspace to start using OpenHealth." : "Your email was verified by Cloudflare Access. Create your private workspace to start using OpenHealth."}</p>
+      ${email}
+      ${error}
+      <button class="authPrimary" type="button" data-auth="register"${authBusy === "register" ? ' disabled aria-busy="true"' : ""}>${authBusy === "register" ? "Creating workspace…" : "Create workspace"}</button>
+      <div class="authFoot"><span>Not you?</span>${authLogoutControl()}</div>
+    </section>`
+  else if (session === "revoked")
+    auth.innerHTML = `<section class="authcard">
+      <span class="authIcon warn">${icon("lock", 25)}</span>
+      <p class="authKicker">Access revoked</p>
+      <h1>Your access was revoked</h1>
+      <p class="authText">${authMode === "openhealth" ? "Access for this OpenHealth account has been revoked. Contact the workspace owner if you believe this is a mistake." : "Access for this verified email has been revoked. Contact the workspace owner if you believe this is a mistake."}</p>
+      ${email}
+      ${error}
+      ${authPrimaryLogout()}
+    </section>`
+  else if (session === "expired")
+    auth.innerHTML =
+      authMode === "openhealth"
+        ? `<section class="authcard">
+      <span class="authIcon">${icon("lock", 25)}</span>
+      <p class="authKicker">Session expired</p>
+      <h1>Your session has expired</h1>
+      <p class="authText">Sign in again to continue to OpenHealth.</p>
+      ${error}
+      <button class="authPrimary" type="button" data-auth="signin-again">Sign in again</button>
+      <div class="authFoot"><span>Different account?</span>${authLogoutControl()}</div>
+    </section>`
+        : `<section class="authcard">
+      <span class="authIcon">${icon("lock", 25)}</span>
+      <p class="authKicker">Session expired</p>
+      <h1>Your session has expired</h1>
+      <p class="authText">Sign in again to continue to OpenHealth.</p>
+      <a class="authPrimary" href="/">Sign in again</a>
+      <div class="authFoot"><span>Different account?</span><a class="authLink" href="${logoutUrl}">Sign out</a></div>
+    </section>`
+  else
+    auth.innerHTML = `<section class="authcard">
+      <span class="authIcon warn">${icon("refresh", 25)}</span>
+      <p class="authKicker">Connection problem</p>
+      <h1>Couldn't check your access</h1>
+      <p class="authText">Check your connection and try again. No records have been loaded.</p>
+      ${error}
+      <button class="authPrimary" type="button" data-auth="retry">Try again</button>
+      <div class="authFoot"><span>Need to switch accounts?</span>${authLogoutControl()}</div>
+    </section>`
+  if (focusId) {
+    const input = document.getElementById(focusId)
+    if (input && !input.disabled) input.focus()
+  }
+}
+function showScreen(kind, error = "", focusId = "") {
+  session = kind
+  authError = error
+  authBusy = ""
+  authNotice = ""
+  authStep = "email"
+  codeDraft = ""
+  if (kind === "signed_out") authMode = "openhealth"
+  loading++
+  reportRequest++
+  if (dialog.open) dialog.close()
+  $("#detail").textContent = ""
+  data = undefined
+  connected = undefined
+  content.innerHTML = ""
+  document.body.classList.add("auth-mode")
+  document.body.classList.remove("booting")
+  auth.hidden = false
+  document.title = "OpenHealth"
+  renderAuth(focusId)
+}
+function activateDashboard() {
+  session = "active"
+  accountCheck++
+  authBusy = ""
+  authError = ""
+  authNotice = ""
+  pendingEmail = ""
+  codeDraft = ""
+  auth.hidden = true
+  auth.innerHTML = ""
+  document.body.classList.remove("auth-mode", "booting")
+  data = undefined
+  connected = undefined
+  load()
+}
+async function checkAccount() {
+  const id = ++accountCheck
+  showScreen("checking")
+  const result = await fetchAccount()
+  if (id !== accountCheck) return result
+  if (result.kind === "local") {
+    authMode = "local"
+    nativeHost = true
+    activateDashboard()
+  } else if (result.kind === "signed_out") {
+    authMode = "openhealth"
+    nativeHost = false
+    accountEmail = ""
+    showScreen("signed_out", "", "auth-email")
+  } else if (result.kind === "ok") {
+    nativeHost = false
+    authMode = result.auth === "openhealth" ? "openhealth" : "access"
+    if (typeof result.email === "string") accountEmail = result.email
+    if (result.status === "active") {
+      const target = authMode === "openhealth" ? authorizeTarget() : null
+      if (target) {
+        location.replace(target)
+        return result
+      }
+      activateDashboard()
+    } else showScreen(result.status)
+  } else if (result.kind === "expired") showScreen("expired")
+  else showScreen("error")
+  return result
+}
+async function register() {
+  if (authBusy) return
+  authBusy = "register"
+  authError = ""
+  renderAuth()
+  let res
+  try {
+    res = await fetch("/api/register", {
+      method: "POST",
+      headers: { "X-OpenHealth": "register" },
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "manual",
+    })
+  } catch {
+    showScreen("invited", "Couldn't create your workspace. Check your connection and try again.")
+    return
+  }
+  if (authExpired(res)) {
+    showScreen("expired")
+    return
+  }
+  if (res.status === 403) {
+    showScreen("revoked")
+    return
+  }
+  if (!res.ok) {
+    showScreen("invited", "Couldn't create your workspace. Please try again.")
+    return
+  }
+  let body
+  try {
+    body = await res.json()
+  } catch {}
+  if (!body || body.status !== "active") {
+    showScreen("invited", "Couldn't create your workspace. Please try again.")
+    return
+  }
+  if (typeof body.email === "string") accountEmail = body.email
+  authBusy = ""
+  const target = authMode === "openhealth" ? authorizeTarget() : null
+  if (target) {
+    location.replace(target)
+    return
+  }
+  activateDashboard()
+}
+async function submitEmail() {
+  const input = $("#auth-email")
+  const email = (input ? input.value : pendingEmail).trim()
+  if (!email) {
+    authError = "Enter your email address."
+    renderAuth("auth-email")
+    return
+  }
+  pendingEmail = email
+  authBusy = "email"
+  authError = ""
+  authNotice = ""
+  renderAuth()
+  const res = await authFetch("/auth/email", { email: pendingEmail })
+  authBusy = ""
+  if (res && res.status === 202) {
+    authStep = "code"
+    codeDraft = ""
+    authError = ""
+    authNotice = ""
+    renderAuth("auth-code")
+    return
+  }
+  authError =
+    res?.status === 429
+      ? "Please wait a moment before requesting another code."
+      : "Couldn't send a code. Check your connection and try again."
+  renderAuth("auth-email")
+}
+async function resendCode() {
+  if (authBusy || !pendingEmail) return
+  authBusy = "resend"
+  authError = ""
+  authNotice = ""
+  renderAuth()
+  const res = await authFetch("/auth/email", { email: pendingEmail })
+  authBusy = ""
+  if (res && res.status === 202) {
+    codeDraft = ""
+    authNotice = "Please check your inbox. Wait one minute between requests."
+    renderAuth("auth-code")
+    return
+  }
+  authError =
+    res?.status === 429
+      ? "Please wait a moment before requesting another code."
+      : "Couldn't resend the code. Check your connection and try again."
+  renderAuth("auth-code")
+}
+async function submitCode() {
+  const input = $("#auth-code")
+  const code = (input ? input.value : codeDraft).replace(/\D/g, "").slice(0, 6)
+  if (code.length !== 6) {
+    authError = "Enter the six-digit code from your email."
+    renderAuth("auth-code")
+    return
+  }
+  codeDraft = code
+  authBusy = "verify"
+  authError = ""
+  authNotice = ""
+  renderAuth()
+  const res = await authFetch("/auth/verify", { email: pendingEmail, code })
+  if (res && res.status === 200) {
+    authBusy = ""
+    codeDraft = ""
+    await checkAccount()
+    return
+  }
+  authBusy = ""
+  codeDraft = ""
+  if (res && res.status === 400) {
+    let error = ""
+    try {
+      const body = await res.json()
+      if (typeof body?.error === "string") error = body.error
+    } catch {}
+    authError = /expir/i.test(error)
+      ? "That code has expired. Request a new code."
+      : "That code is incorrect or has expired. Check the code and try again."
+  } else if (res && res.status === 429) {
+    authError = "Too many attempts. Wait a moment and try again."
+  } else {
+    authError = "Couldn't verify the code. Check your connection and try again."
+  }
+  renderAuth("auth-code")
+}
+function changeEmail() {
+  if (authBusy) return
+  authStep = "email"
+  authError = ""
+  authNotice = ""
+  codeDraft = ""
+  renderAuth("auth-email")
+}
+function signInAgain() {
+  if (authBusy) return
+  accountEmail = ""
+  pendingEmail = ""
+  authMode = "openhealth"
+  showScreen("signed_out", "", "auth-email")
+}
+async function logout(button) {
+  if (authBusy) return
+  authBusy = "logout"
+  authError = ""
+  const inAuth = session !== "active"
+  const dialogError = $("#logoutError")
+  if (inAuth) renderAuth()
+  else if (button) {
+    button.disabled = true
+    button.textContent = "Signing out…"
+  }
+  if (dialogError) {
+    dialogError.hidden = true
+    dialogError.textContent = ""
+  }
+  const res = await authFetch("/auth/logout")
+  if (!res || res.status !== 204) {
+    authBusy = ""
+    const message =
+      res?.status === 429
+        ? "Please wait a moment and try again."
+        : "Couldn't sign out. Check your connection and try again."
+    if (inAuth) {
+      authError = message
+      renderAuth()
+    } else {
+      if (button) {
+        button.disabled = false
+        button.textContent = "Sign out"
+      }
+      if (dialogError) {
+        dialogError.hidden = false
+        dialogError.textContent = message
+      }
+    }
+    return
+  }
+  authBusy = ""
+  accountEmail = ""
+  pendingEmail = ""
+  codeDraft = ""
+  authNotice = ""
+  nativeHost = false
+  authMode = "openhealth"
+  showScreen("signed_out", "", "auth-email")
+}
 async function api(view, args = {}) {
   const res = await fetch("/api/view", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-OpenHealth": "read" },
     body: JSON.stringify({ view, ...args }),
     cache: "no-store",
+    credentials: "same-origin",
+    redirect: "manual",
   })
-  if (!res.ok) throw Error("Could not read records")
+  if (!nativeHost && authExpired(res)) {
+    showScreen("expired")
+    throw Error("Session expired")
+  }
+  if (!res.ok) {
+    if (!nativeHost && res.status === 403) {
+      const result = await fetchAccount()
+      if (result.kind === "expired") showScreen("expired")
+      else if (result.kind === "signed_out") {
+        authMode = "openhealth"
+        accountEmail = ""
+        showScreen("signed_out", "", "auth-email")
+      } else if (result.kind === "ok" && result.status !== "active") {
+        authMode = result.auth === "openhealth" ? "openhealth" : "access"
+        if (typeof result.email === "string") accountEmail = result.email
+        showScreen(result.status)
+      }
+      throw Error("Could not read records")
+    }
+    throw Error("Could not read records")
+  }
   return res.json()
 }
 const views = { diary: "meals", weights: "weight", reports: "labs" }
@@ -77,6 +567,7 @@ function page(key, cursor) {
   return api(view, args)
 }
 async function load() {
+  if (session !== "active") return
   const id = ++loading
   tab = Object.hasOwn(tabs, location.hash.slice(1)) ? location.hash.slice(1) : "overview"
   if (tab !== "labs") flagsOnly = false
@@ -404,6 +895,19 @@ $("#next").onclick = () => {
 $("#refresh").onclick = load
 $("#profile").onclick = () => {
   reportRequest++
+  if (!nativeHost) {
+    const signOut =
+      authMode === "openhealth"
+        ? '<button class="action" type="button" data-auth="logout">Sign out</button><p class="authError" id="logoutError" role="alert" hidden></p>'
+        : `<a class="action" href="${logoutUrl}">Sign out</a>`
+    open(
+      "Account",
+      `<p>Signed in as</p><div class="authEmail"><span>Verified email</span><strong>${esc(accountEmail)}</strong></div>
+      <p>Showing the workspace linked to this verified account. This dashboard is read-only.</p>
+      <p>Use Refresh after logging new data.</p>${signOut}`,
+    )
+    return
+  }
   open(
     "Data source",
     connected
@@ -417,8 +921,41 @@ dialog.onclose = () => {
   if (!dialog.open) reportRequest++
 }
 window.onhashchange = () => {
+  if (session !== "active") return
   window.scrollTo(0, 0)
   load()
 }
 window.onresize = chart
-load()
+auth.addEventListener("submit", (event) => {
+  const form = event.target
+  if (!form.matches("form[data-auth-form]")) return
+  event.preventDefault()
+  if (authBusy) return
+  if (form.dataset.authForm === "email") submitEmail()
+  else if (form.dataset.authForm === "verify") submitCode()
+})
+auth.addEventListener("input", (event) => {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement)) return
+  if (input.id === "auth-email") pendingEmail = input.value
+  else if (input.id === "auth-code") {
+    const clean = input.value.replace(/\D/g, "").slice(0, 6)
+    if (clean !== input.value) input.value = clean
+    codeDraft = clean
+  }
+})
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-auth]") : null
+  if (!button || button.disabled) return
+  const action = button.dataset.auth
+  if (action === "resend") resendCode()
+  else if (action === "change-email") changeEmail()
+  else if (action === "logout") logout(button)
+  else if (action === "register") register()
+  else if (action === "retry") checkAccount()
+  else if (action === "signin-again") signInAgain()
+})
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) checkAccount()
+})
+checkAccount()

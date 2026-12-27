@@ -1,7 +1,10 @@
 import { authenticateAccess, HttpError } from "./auth.js";
-import { resolveMembership } from "./registry.js";
+import { accountStatus, registerAccount, resolveMembership } from "./registry.js";
+import { handleSession, sessionEmail } from "./sessions.js";
+import { mcpIdentity, oauthEndpoint } from "./oauth.js";
 import { TenantStore } from "./tenant.js";
-import { handleMcp, readRequestBody } from "./mcp.js";
+import { readRequestBody } from "./http.js";
+import { handleMcp } from "./mcp.js";
 
 export { TenantStore };
 
@@ -124,15 +127,82 @@ async function handleView(request, stub, person) {
   return jsonResponse(result);
 }
 
+async function handleAccount(request, env, url, email) {
+  const owned = env.AUTH_MODE === "openhealth";
+  if (!owned && !request.headers.get("Cf-Access-Jwt-Assertion")?.trim()) return errorResponse(401, "Unauthorized");
+  const registering = url.pathname === "/api/register";
+  if (request.method !== (registering ? "POST" : "GET")) return errorResponse(405, "MethodNotAllowed");
+  if (request.headers.has("X-OpenHealth-Person") || url.search) return errorResponse(400, "InvalidRequest");
+  if (registering) {
+    if (request.headers.get("Origin") !== url.origin || request.headers.get("X-OpenHealth") !== "register") {
+      return errorResponse(403, "Forbidden");
+    }
+    if (request.body !== null && request.headers.get("Content-Length") !== "0") return errorResponse(400, "InvalidRequest");
+    await registerAccount(env.REGISTRY, email, owned);
+  }
+  const status = await accountStatus(env.REGISTRY, email);
+  if (registering && status !== "active") return errorResponse(403, "Forbidden");
+  return jsonResponse(owned ? { email, status, auth: "openhealth" } : { email, status });
+}
+
+async function firstParty(request, env, url, ctx) {
+  const path = url.pathname;
+  if (env.AUTH_ORIGIN !== url.origin || url.protocol !== "https:" ||
+      typeof env.AUTH_SECRET !== "string" || env.AUTH_SECRET.length < 32 ||
+      !env.AUTH_FROM || typeof env.EMAIL?.send !== "function") {
+    return errorResponse(503, "AuthUnavailable");
+  }
+  if (path.startsWith("/oauth/") || path.startsWith("/.well-known/")) {
+    return oauthEndpoint(request, env, url);
+  }
+  if (path.startsWith("/auth/")) {
+    if (url.search || request.headers.get("Origin") !== env.AUTH_ORIGIN ||
+        request.headers.get("X-OpenHealth") !== "auth") return errorResponse(403, "Forbidden");
+    return handleSession(request, env, ctx);
+  }
+  if (path === "/mcp") return mcpIdentity(request, env);
+  if (isShell(request, path)) return shell(request, env);
+  if (path === "/api/view" && (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
+      request.headers.get("X-OpenHealth") !== "read")) return errorResponse(403, "Forbidden");
+
+  const email = await sessionEmail(request, env);
+  if (email) return { email };
+  if (path === "/api/account" && request.method === "GET") {
+    return jsonResponse({ status: "signed_out", auth: "openhealth" });
+  }
+  return errorResponse(401, "Unauthorized");
+}
+
+function isShell(request, path) {
+  return ["GET", "HEAD"].includes(request.method) && ["/", "/app.css", "/app.js"].includes(path);
+}
+
+async function shell(request, env) {
+  return withHeaders(await env.ASSETS.fetch(request), DASHBOARD_SECURITY_HEADERS);
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
       if (request.method === "GET" && url.pathname === "/health") {
         return jsonResponse({ ok: true });
       }
 
-      const { email } = await authenticateAccess(request, env);
+      // Choose one identity authority. Never retry a rejected credential in another mode.
+      if (env.AUTH_MODE && !["access", "openhealth"].includes(env.AUTH_MODE)) {
+        return errorResponse(503, "AuthUnavailable");
+      }
+      const identity = env.AUTH_MODE === "openhealth"
+        ? await firstParty(request, env, url, ctx)
+        : await authenticateAccess(request, env);
+      if (identity instanceof Response) return identity;
+      const { email } = identity;
+      if (url.pathname === "/api/account" || url.pathname === "/api/register") {
+        return await handleAccount(request, env, url, email);
+      }
+      // The static shell contains no records. New invitees need it to register.
+      if (isShell(request, url.pathname)) return await shell(request, env);
       const membership = await resolveMembership(
         env.REGISTRY,
         email,
@@ -140,7 +210,8 @@ export default {
       );
       if (!membership) return errorResponse(403, "Forbidden");
 
-      const stub = env.TENANT.getByName(membership.tenantId);
+      const tenants = env.TENANT.jurisdiction("eu");
+      const stub = tenants.get(tenants.idFromName(membership.tenantId));
       const person = membership.personId;
 
       if (request.method === "POST" && url.pathname === "/api/view") {

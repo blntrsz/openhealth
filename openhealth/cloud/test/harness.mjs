@@ -55,14 +55,42 @@ export function tokenSigner() {
   };
 }
 
-export async function createCloud() {
+export async function createCloud({ owned = false, origin = "https://health.example.test", preview } = {}) {
+  const inbox = [];
   if (!existsSync(wasmPath)) throw new Error("Missing cloud/src/openhealth.wasm. Run npm run build:wasm.");
   const auth = tokenSigner();
   const collected = await sourceModules(resolve(cloudDir, "src"));
   collected.sort((a, b) => (a.path === "src/index.js" ? -1 : b.path === "src/index.js" ? 1 : a.path.localeCompare(b.path)));
   const modules = collected;
+  // Local workerd lacks jurisdiction support. Verify the requested region
+  // before returning the isolated Miniflare namespace.
+  modules.unshift({
+    type: "ESModule",
+    path: "local.mjs",
+    contents: `import worker from "./src/index.js";
+      export { TenantStore } from "./src/index.js";
+      export default {
+        async fetch(request, env, ctx) {
+          const TENANT = { jurisdiction(region) {
+            if (region !== "eu") throw new Error("Expected EU storage");
+            return env.TENANT;
+          }};
+          const EMAIL = { send: message => env.MAILBOX.fetch("https://mail.test/", {
+            method: "POST", body: JSON.stringify(message)
+          }) };
+          const jobs = [];
+          const response = await worker.fetch(request, { ...env, TENANT, EMAIL }, {
+            waitUntil(job) { jobs.push(job); }
+          });
+          if (${Boolean(preview)}) jobs.forEach(job => ctx.waitUntil(job));
+          else await Promise.all(jobs);
+          return response;
+        }
+      };`,
+  });
   modules.push({ type: "CompiledWasm", path: "src/openhealth.wasm", contents: await readFile(wasmPath) });
   const mf = new Miniflare({
+    ...(preview?.port ? { host: "127.0.0.1", port: preview.port, https: true, liveReload: false } : {}),
     workers: [
       {
         name: "openhealth",
@@ -72,11 +100,25 @@ export async function createCloud() {
         durableObjects: { TENANT: { className: "TenantStore", useSQLite: true } },
         d1Databases: ["REGISTRY"],
         bindings: {
+          ...(owned ? { AUTH_MODE: "openhealth", AUTH_ORIGIN: origin,
+            AUTH_FROM: preview?.from ?? "login@example.test", AUTH_SECRET: crypto.randomUUID() } : {}),
           ACCESS_TEAM_DOMAIN: auth.team,
           ACCESS_AUD: auth.aud,
           ACCESS_JWKS: auth.jwks,
         },
-        serviceBindings: { ASSETS: "assets" },
+        serviceBindings: { ASSETS: preview ? async request => {
+          const path = new URL(request.url).pathname;
+          const file = { "/": "index.html", "/app.js": "app.js", "/app.css": "app.css" }[path];
+          if (!file) return new Response(null, { status: 404 });
+          const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html";
+          return new Response(await readFile(resolve(cloudDir, "../apps/web/public", file)),
+            { headers: { "Content-Type": type + "; charset=utf-8" } });
+        } : "assets", MAILBOX: async request => {
+          const message = await request.json();
+          if (preview) await preview.deliver(message);
+          else inbox.push(message);
+          return new Response(null, { status: 204 });
+        } },
       },
       {
         name: "assets",
@@ -114,9 +156,13 @@ export async function createCloud() {
   let d1;
   try {
     d1 = await mf.getD1Database("REGISTRY");
-    const migration = await readFile(resolve(cloudDir, "migrations/0001_registry.sql"), "utf8");
-    for (const statement of migration.split(";").map((part) => part.trim()).filter(Boolean)) {
-      await d1.prepare(statement).run();
+    const migrations = resolve(cloudDir, "migrations");
+    for (const name of (await readdir(migrations)).filter(name => name.endsWith(".sql")).sort()) {
+      const sql = await readFile(join(migrations, name), "utf8");
+      // Split only at top-level statement boundaries, preserving trigger bodies.
+      for (const statement of sql.split(/;\s*(?=(?:CREATE|INSERT|-- )|$)/).filter(s => s.trim())) {
+        await d1.prepare(statement).run();
+      }
     }
   } catch (error) {
     await mf.dispose();
@@ -124,7 +170,7 @@ export async function createCloud() {
   }
   return {
     mf,
-    auth,
+    auth, inbox, origin, d1,
     async seed({ email, tenantId, personId, role = "owner" }) {
       const now = Date.now();
       await d1
