@@ -1,0 +1,835 @@
+namespace core
+
+pub fn medication_schema() -> str {
+    """
+        CREATE TABLE IF NOT EXISTS medication_events (
+            seq INTEGER PRIMARY KEY,
+            person TEXT NOT NULL,
+            request TEXT NOT NULL,
+            command TEXT NOT NULL,
+            stream TEXT NOT NULL,
+            entity TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            recorded_ns INTEGER NOT NULL,
+            effective_from TEXT,
+            local_date TEXT,
+            sort_ns INTEGER NOT NULL,
+            occurrence_id TEXT,
+            regimen_id TEXT,
+            state TEXT,
+            retracted INTEGER NOT NULL DEFAULT 0,
+            context TEXT,
+            body TEXT NOT NULL,
+            UNIQUE(person, request),
+            UNIQUE(person, stream, entity, revision)
+        );
+        CREATE INDEX IF NOT EXISTS medication_order ON medication_events(person, stream, sort_ns, seq);
+        CREATE INDEX IF NOT EXISTS medication_entity ON medication_events(person, stream, entity, revision);
+        CREATE INDEX IF NOT EXISTS medication_occurrence ON medication_events(person, occurrence_id, revision);
+        CREATE INDEX IF NOT EXISTS medication_regimen ON medication_events(person, regimen_id, sort_ns);
+        """
+}
+
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "snake_case", rename_all_fields: "snake_case")
+priv enum MedCommand {
+    SetRegimen { id: Option<str>, revision: Option<i64>, regimen: Medication.Regimen }
+    EndRegimen { id: str, revision: i64, ends_on: Option<str> }
+    RecordIntake {
+        occurrence_id: Option<str>
+        dose: Option<Medication.Dose>
+        occurred_at: str
+        standalone: Option<Medication.StandaloneIntake>
+    }
+    SkipDose { occurrence_id: str }
+    CorrectRecord {
+        record_id: str
+        revision: i64
+        reason: Option<str>
+        replacement: Option<Medication.Replacement>
+    }
+}
+
+priv struct MedRecordState {
+    record: Medication.Record
+    occurrence: Option<Medication.Occurrence>
+    context_raw: Option<str>
+    sort_ns: i64
+}
+
+priv fn med_rows(shape: str, sql: str, move params: Vec<bsqlite.OwnedVal>) -> SqlRows
+    needs { Sql } fails { Medication.Error } {
+    Sql.query(sql, params, shape) catch { _ => fail .Storage }
+}
+
+priv fn med_execute(sql: str, move params: Vec<bsqlite.OwnedVal>) -> WriteResult
+    needs { Sql } fails { Medication.Error } {
+    Sql.execute(sql, params) catch { _ => fail .Storage }
+}
+
+priv fn opt_text(value: Option<str>) -> bsqlite.OwnedVal {
+    match value {
+        .Some(s) => bsqlite.OwnedVal.text(s)
+        .None => .Null
+    }
+}
+
+priv fn decode_regimen_cell(cell: bsqlite.OwnedVal) -> Medication.RegimenRecord fails { Medication.Error } {
+    let .Some(raw) = cell.as_str() else { fail .Storage }
+    std.json.decode<Medication.RegimenRecord>(raw) catch { _ => fail .Storage }
+}
+
+priv fn decode_record_cell(cell: bsqlite.OwnedVal) -> Medication.Record fails { Medication.Error } {
+    let .Some(raw) = cell.as_str() else { fail .Storage }
+    std.json.decode<Medication.Record>(raw) catch { _ => fail .Storage }
+}
+
+priv fn decode_record_raw(raw: str) -> Medication.Record fails { Medication.Error } {
+    std.json.decode<Medication.Record>(raw) catch { _ => fail .Storage }
+}
+
+priv fn decode_occurrence_cell(cell: bsqlite.OwnedVal) -> Option<Medication.Occurrence> fails { Medication.Error } {
+    if cell.is_null() { return .None }
+    let .Some(raw) = cell.as_str() else { fail .Storage }
+    let parsed = std.json.decode<Medication.Occurrence>(raw) catch { _ => fail .Storage }
+    .Some(parsed)
+}
+
+priv fn decode_regimen_raw(raw: str) -> Medication.RegimenRecord fails { Medication.Error } {
+    std.json.decode<Medication.RegimenRecord>(raw) catch { _ => fail .Storage }
+}
+
+priv fn next_entity_id() -> str needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("i", "SELECT COALESCE(MAX(seq),0)+1 FROM medication_events", [])?
+    let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
+    "$n"
+}
+
+priv fn replay_raw(person: str, request: str, command: str) -> Option<str>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ss", "SELECT command,body FROM medication_events WHERE person=? AND request=?",
+        [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request)])?
+    if rows.is_empty() { return .None }
+    let .Some(prior) = rows.rows[0].vals[0].as_str() else { fail .Storage }
+    if prior != command { fail .Conflict }
+    let .Some(body) = rows.rows[0].vals[1].as_str() else { fail .Storage }
+    .Some(body)
+}
+
+priv fn insert_event(person: str, request: str, command: str, stream: str, entity: str,
+    revision: i64, recorded_ns: i64, effective_from: Option<str>, local_date: Option<str>,
+    sort_ns: i64, occurrence_id: Option<str>, regimen_id: Option<str>, state: Option<str>,
+    retracted: bool, context: Option<str>, body: str) needs { Sql } fails { Medication.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(request),
+        bsqlite.OwnedVal.text(command),
+        bsqlite.OwnedVal.text(stream),
+        bsqlite.OwnedVal.text(entity),
+        .Int(revision),
+        .Int(recorded_ns),
+        opt_text(effective_from),
+        opt_text(local_date),
+        .Int(sort_ns),
+        opt_text(occurrence_id),
+        opt_text(regimen_id),
+        opt_text(state),
+        .Int(if retracted { 1i64 } else { 0i64 }),
+        opt_text(context),
+        bsqlite.OwnedVal.text(body),
+    ]
+    let _ = med_execute("""
+        INSERT INTO medication_events
+        (person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,
+         occurrence_id,regimen_id,state,retracted,context,body)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, params)?
+    ()
+}
+
+priv fn load_latest_regimen_snapshot(person: str, id: str) -> Option<Medication.RegimenSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ss", """
+        SELECT effective_from,body FROM medication_events
+        WHERE person=? AND stream='regimen' AND entity=? ORDER BY revision DESC LIMIT 1
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(id)])?
+    if rows.is_empty() { return .None }
+    let .Some(effective_from) = rows.rows[0].vals[0].as_str() else { fail .Storage }
+    let record = decode_regimen_cell(rows.rows[0].vals[1])?
+    let regimen = Medication.regimen_from_record(record.clone())
+    .Some(Medication.RegimenSnapshot {
+        id: record.id.clone(),
+        revision: record.revision,
+        effective_from,
+        regimen,
+    })
+}
+
+priv fn load_latest_regimens(person: str) -> Vec<Medication.RegimenRecord>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("s", """
+        SELECT e.body FROM medication_events e
+        LEFT JOIN medication_events newer
+          ON newer.person=e.person AND newer.stream='regimen' AND newer.entity=e.entity
+          AND newer.revision>e.revision
+        WHERE e.person=? AND e.stream='regimen' AND newer.seq IS NULL
+        ORDER BY CAST(e.entity AS INTEGER) ASC
+        """, [bsqlite.OwnedVal.text(person)])?
+    let out: Vec<Medication.RegimenRecord> = []
+    for row in rows.rows {
+        out.push(decode_regimen_cell(row.vals[0])?)
+    }
+    out
+}
+
+priv fn load_timeline(person: str, id: str) -> Vec<Medication.RegimenSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ss", """
+        SELECT effective_from,body FROM medication_events
+        WHERE person=? AND stream='regimen' AND entity=? ORDER BY revision ASC
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(id)])?
+    let out: Vec<Medication.RegimenSnapshot> = []
+    for row in rows.rows {
+        let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
+        let record = decode_regimen_cell(row.vals[1])?
+        let regimen = Medication.regimen_from_record(record.clone())
+        out.push(Medication.RegimenSnapshot {
+            id: record.id.clone(),
+            revision: record.revision,
+            effective_from,
+            regimen,
+        })
+    }
+    out
+}
+
+priv fn load_all_snapshots(person: str) -> Vec<Medication.RegimenSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ss", """
+        SELECT effective_from,body FROM medication_events
+        WHERE person=? AND stream='regimen' ORDER BY CAST(entity AS INTEGER) ASC, revision ASC
+        """, [bsqlite.OwnedVal.text(person)])?
+    let out: Vec<Medication.RegimenSnapshot> = []
+    for row in rows.rows {
+        let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
+        let record = decode_regimen_cell(row.vals[1])?
+        let regimen = Medication.regimen_from_record(record.clone())
+        out.push(Medication.RegimenSnapshot {
+            id: record.id.clone(),
+            revision: record.revision,
+            effective_from,
+            regimen,
+        })
+    }
+    out
+}
+
+priv fn load_active_records(person: str) -> Vec<Medication.RecordSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("iss", """
+        SELECT e.seq,e.body,e.context FROM medication_events e
+        LEFT JOIN medication_events newer
+          ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
+          AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.stream='record' AND e.retracted=0 AND newer.seq IS NULL
+        ORDER BY e.seq ASC
+        """, [bsqlite.OwnedVal.text(person)])?
+    let out: Vec<Medication.RecordSnapshot> = []
+    for row in rows.rows {
+        let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+        let record = decode_record_cell(row.vals[1])?
+        let occurrence = decode_occurrence_cell(row.vals[2])?
+        out.push(Medication.RecordSnapshot { seq, record, occurrence })
+    }
+    out
+}
+
+priv fn has_active_outcome(person: str, occurrence_id: str) -> bool
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("i", """
+        SELECT e.seq FROM medication_events e
+        LEFT JOIN medication_events newer
+          ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
+          AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.stream='record' AND e.occurrence_id=?2
+          AND e.retracted=0 AND newer.seq IS NULL LIMIT 1
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(occurrence_id)])?
+    !rows.is_empty()
+}
+
+priv fn load_latest_record_event(person: str, record_id: str) -> Option<MedRecordState>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ssi", """
+        SELECT body,context,sort_ns FROM medication_events
+        WHERE person=? AND stream='record' AND entity=? ORDER BY revision DESC LIMIT 1
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(record_id)])?
+    if rows.is_empty() { return .None }
+    let record = decode_record_cell(rows.rows[0].vals[0])?
+    let context_cell = rows.rows[0].vals[1]
+    let raw: Option<str> = if context_cell.is_null() {
+        .None
+    } else {
+        let .Some(value) = context_cell.as_str() else { fail .Storage }
+        .Some(value)
+    }
+    let occurrence = decode_occurrence_cell(context_cell)?
+    let .Some(sort_ns) = rows.rows[0].vals[2].as_i64() else { fail .Storage }
+    .Some(MedRecordState { record, occurrence, context_raw: raw, sort_ns })
+}
+
+priv fn ensure_regimen_exists(person: str, id: str) needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("i", """
+        SELECT 1 FROM medication_events WHERE person=? AND stream='regimen' AND entity=? LIMIT 1
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(id)])?
+    if rows.is_empty() { fail .NotFound }
+}
+
+
+pub layer Medication.Events: Medication needs { Sql } {
+
+    fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>,
+        regimen: Medication.Regimen) -> Medication.RegimenRecord fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_request(request)?
+        let change = MedCommand.SetRegimen { id: id.clone(), revision, regimen: regimen.clone() }
+        let command = std.json.encode(change)
+        if command.len() > 262144u64 { fail .TooLarge }
+        let replay = replay_raw(person, request, command)?
+        if replay is .Some(raw) { return decode_regimen_raw(raw)? }
+
+        if id is .Some(id_value) {
+            if revision is .None { fail .InvalidInput }
+            let _ = Medication.validate_id(id_value)?
+            let requested = match revision { .Some(n) => n, .None => fail .InvalidInput }
+            if requested < 1i64 { fail .InvalidInput }
+            let existing = load_latest_regimen_snapshot(person, id_value)?
+            let .Some(current) = existing else { fail .NotFound }
+            if current.revision != requested { fail .Conflict }
+            Medication.validate_regimen(regimen)?
+            let now = Sql.now_ns()
+            let today = Medication.local_date_of_epoch_ns(regimen.time_zone, now)?
+            let effective = Medication.effective_from(.Some(current.effective_from.clone()),
+                regimen.time_zone, regimen.ends_on.clone(), today)?
+            let new_revision = current.revision + 1i64
+            let record = Medication.record_from_regimen(id_value.clone(), new_revision, regimen.clone())
+            insert_event(person, request, command, "regimen", id_value, new_revision, now,
+                .Some(effective), .None, now, .None, .Some(id_value.clone()), .None, false, .None,
+                std.json.encode(record.clone()))?
+            return record
+        }
+        if revision is .Some(_) { fail .InvalidInput }
+        Medication.validate_regimen(regimen)?
+        let now = Sql.now_ns()
+        let new_id = next_entity_id()?
+        let record = Medication.record_from_regimen(new_id.clone(), 1i64, regimen.clone())
+        insert_event(person, request, command, "regimen", new_id, 1i64, now,
+            .Some(regimen.starts_on.clone()), .None, now, .None, .Some(new_id.clone()), .None, false, .None,
+            std.json.encode(record.clone()))?
+        record
+    }
+
+    fn end_regimen(person: str, request: str, id: str, revision: i64,
+        ends_on: Option<str>) -> Medication.RegimenRecord fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_request(request)?
+        let change = MedCommand.EndRegimen { id: id.clone(), revision, ends_on: ends_on.clone() }
+        let command = std.json.encode(change)
+        if command.len() > 262144u64 { fail .TooLarge }
+        let replay = replay_raw(person, request, command)?
+        if replay is .Some(raw) { return decode_regimen_raw(raw)? }
+        Medication.validate_id(id)?
+        if revision < 1i64 { fail .InvalidInput }
+        let existing = load_latest_regimen_snapshot(person, id)?
+        let .Some(current) = existing else { fail .NotFound }
+        if current.revision != revision { fail .Conflict }
+        let now = Sql.now_ns()
+        let today = Medication.local_date_of_epoch_ns(current.regimen.time_zone, now)?
+        let chosen = match ends_on {
+            .Some(value) => {
+                let _ = Medication.date_days(value)?
+                value.clone()
+            }
+            .None => today.clone()
+        }
+        let candidate = current.regimen.clone()
+        candidate.ends_on = .Some(chosen.clone())
+        Medication.validate_regimen(candidate)?
+        let effective = Medication.effective_from(.Some(current.effective_from.clone()),
+            candidate.time_zone, candidate.ends_on.clone(), today)?
+        let new_revision = current.revision + 1i64
+        let record = Medication.record_from_regimen(id.clone(), new_revision, candidate.clone())
+        insert_event(person, request, command, "regimen", id, new_revision, now,
+            .Some(effective), .None, now, .None, .Some(id.clone()), .None, false, .None,
+            std.json.encode(record.clone()))?
+        record
+    }
+
+    fn regimens(person: str, status: str) -> Medication.RegimenList fails { Medication.Error } {
+        Medication.validate_person(person)?
+        if status != "active" && status != "ended" && status != "upcoming" && status != "all" { fail .InvalidInput }
+        let latest = load_latest_regimens(person)?
+        let active = load_active_records(person)?
+        let now = Sql.now_ns()
+        let items: Vec<Medication.RegimenView> = []
+        for record in latest {
+            let regimen = Medication.regimen_from_record(record.clone())
+            let current_status = Medication.regimen_status(regimen.clone(), now)?
+            if status != "all" && status != current_status { continue }
+            let timeline = load_timeline(person, record.id)?
+            let progress = Medication.course_progress(timeline, active, now)?
+            items.push(Medication.RegimenView {
+                id: record.id.clone(),
+                revision: record.revision,
+                name: record.name.clone(),
+                category: record.category,
+                strength: record.strength.clone(),
+                source: record.source,
+                dose: record.dose.clone(),
+                schedule: record.schedule.clone(),
+                starts_on: record.starts_on.clone(),
+                ends_on: record.ends_on.clone(),
+                time_zone: record.time_zone.clone(),
+                status: current_status,
+                progress,
+            })
+        }
+        Medication.RegimenList { items }
+    }
+
+    fn record_intake(person: str, request: str, occurrence_id: Option<str>,
+        dose: Option<Medication.Dose>, occurred_at: str,
+        standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_request(request)?
+        let change = MedCommand.RecordIntake {
+            occurrence_id: occurrence_id.clone(),
+            dose: dose.clone(),
+            occurred_at: occurred_at.clone(),
+            standalone: standalone.clone(),
+        }
+        let command = std.json.encode(change)
+        if command.len() > 262144u64 { fail .TooLarge }
+        let replay = replay_raw(person, request, command)?
+        if replay is .Some(raw) { return decode_record_raw(raw)? }
+
+        if occurrence_id.is_none() && standalone.is_none() { fail .InvalidInput }
+        if occurrence_id.is_some() && standalone.is_some() { fail .InvalidInput }
+        let occurred_ns = Medication.validate_time(occurred_at)?
+        if standalone is .Some(input) {
+            if dose is .Some(_) { fail .InvalidInput }
+            Medication.validate_name(input.name)?
+            if input.strength is .Some(value) { Medication.validate_strength(value)? }
+            Medication.validate_dose(input.dose)?
+            let now = Sql.now_ns()
+            let id = next_entity_id()?
+            let local_date = occurred_at[0..10].clone()
+            let record = Medication.Record {
+                id: id.clone(),
+                revision: 1i64,
+                state: "taken",
+                occurrence_id: .None,
+                regimen_id: .None,
+                name: input.name.clone(),
+                category: input.category,
+                strength: input.strength.clone(),
+                source: input.source,
+                dose: input.dose.clone(),
+                occurred_at: .Some(occurred_at.clone()),
+                local_date: local_date.clone(),
+                scheduled_at: .None,
+                retracted: false,
+                reason: .None,
+            }
+            insert_event(person, request, command, "record", id, 1i64, now,
+                .None, .Some(local_date), occurred_ns, .None, .None, .Some("taken"), false, .None,
+                std.json.encode(record.clone()))?
+            return record
+        }
+        let occ_text = match occurrence_id { .Some(value) => value.clone(), .None => fail .InvalidInput }
+        if dose is .Some(override_dose) { Medication.validate_dose(override_dose)? }
+        let key = Medication.parse_occurrence_id(occ_text)?
+        let timeline = load_timeline(person, key.regimen_id)?
+        if timeline.is_empty() { fail .NotFound }
+        let occurrence = Medication.resolve_occurrence(timeline, occ_text)?
+        if has_active_outcome(person, occ_text)? { fail .Conflict }
+        let actual_dose = match dose { .Some(value) => value.clone(), .None => occurrence.dose.clone() }
+        let now = Sql.now_ns()
+        let id = next_entity_id()?
+        let record = Medication.Record {
+            id: id.clone(),
+            revision: 1i64,
+            state: "taken",
+            occurrence_id: .Some(occ_text.clone()),
+            regimen_id: .Some(occurrence.regimen_id.clone()),
+            name: occurrence.name.clone(),
+            category: occurrence.category,
+            strength: occurrence.strength.clone(),
+            source: occurrence.source,
+            dose: actual_dose,
+            occurred_at: .Some(occurred_at.clone()),
+            local_date: occurrence.local_date.clone(),
+            scheduled_at: .Some(occurrence.scheduled_at.clone()),
+            retracted: false,
+            reason: .None,
+        }
+        let context = std.json.encode(occurrence.clone())
+        insert_event(person, request, command, "record", id, 1i64, now,
+            .None, .Some(occurrence.local_date.clone()), occurred_ns,
+            .Some(occ_text.clone()), .Some(occurrence.regimen_id.clone()), .Some("taken"), false,
+            .Some(context), std.json.encode(record.clone()))?
+        record
+    }
+
+    fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_request(request)?
+        let change = MedCommand.SkipDose { occurrence_id: occurrence_id.clone() }
+        let command = std.json.encode(change)
+        if command.len() > 262144u64 { fail .TooLarge }
+        let replay = replay_raw(person, request, command)?
+        if replay is .Some(raw) { return decode_record_raw(raw)? }
+
+        let key = Medication.parse_occurrence_id(occurrence_id)?
+        let timeline = load_timeline(person, key.regimen_id)?
+        if timeline.is_empty() { fail .NotFound }
+        let occurrence = Medication.resolve_occurrence(timeline, occurrence_id)?
+        if has_active_outcome(person, occurrence_id)? { fail .Conflict }
+        let scheduled_ns = Medication.validate_time(occurrence.scheduled_at)?
+        let now = Sql.now_ns()
+        let id = next_entity_id()?
+        let record = Medication.Record {
+            id: id.clone(),
+            revision: 1i64,
+            state: "skipped",
+            occurrence_id: .Some(occurrence_id.clone()),
+            regimen_id: .Some(occurrence.regimen_id.clone()),
+            name: occurrence.name.clone(),
+            category: occurrence.category,
+            strength: occurrence.strength.clone(),
+            source: occurrence.source,
+            dose: occurrence.dose.clone(),
+            occurred_at: .None,
+            local_date: occurrence.local_date.clone(),
+            scheduled_at: .Some(occurrence.scheduled_at.clone()),
+            retracted: false,
+            reason: .None,
+        }
+        let context = std.json.encode(occurrence.clone())
+        insert_event(person, request, command, "record", id, 1i64, now,
+            .None, .Some(occurrence.local_date.clone()), scheduled_ns,
+            .Some(occurrence_id.clone()), .Some(occurrence.regimen_id.clone()), .Some("skipped"), false,
+            .Some(context), std.json.encode(record.clone()))?
+        record
+    }
+
+    fn correct_record(person: str, request: str, record_id: str, revision: i64,
+        reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_request(request)?
+        let change = MedCommand.CorrectRecord {
+            record_id: record_id.clone(),
+            revision,
+            reason: reason.clone(),
+            replacement: replacement.clone(),
+        }
+        let command = std.json.encode(change)
+        if command.len() > 262144u64 { fail .TooLarge }
+        let replay = replay_raw(person, request, command)?
+        if replay is .Some(raw) { return decode_record_raw(raw)? }
+        Medication.validate_id(record_id)?
+        if revision < 1i64 { fail .InvalidInput }
+        if reason is .Some(text) { Medication.validate_reason(text)? }
+        let existing = load_latest_record_event(person, record_id)?
+        let .Some(current_state) = existing else { fail .NotFound }
+        let current = current_state.record.clone()
+        if current.retracted { fail .NotFound }
+        if current.revision != revision { fail .Conflict }
+        let now = Sql.now_ns()
+        let next_revision = current.revision + 1i64
+        let next_retracted = false
+        let next_state = current.state.clone()
+        let next_occurred = current.occurred_at.clone()
+        let next_dose = current.dose.clone()
+        let next_local_date = current.local_date.clone()
+        let next_sort = current_state.sort_ns
+        if replacement is .Some(rep) {
+            if rep.state == "taken" {
+                let when = match rep.occurred_at { .Some(value) => value.clone(), .None => fail .InvalidInput }
+                let stamp = Medication.validate_time(when)?
+                let chosen_dose = if rep.dose is .Some(value) {
+                    Medication.validate_dose(value)?
+                    value.clone()
+                } else if current.occurrence_id is .Some(_) {
+                    if current_state.occurrence is .Some(occ) { occ.dose.clone() } else { current.dose.clone() }
+                } else {
+                    current.dose.clone()
+                }
+                let local_date = if current.occurrence_id is .Some(_) {
+                    current.local_date.clone()
+                } else {
+                    when[0..10].clone()
+                }
+                next_state = "taken"
+                next_occurred = .Some(when)
+                next_dose = chosen_dose
+                next_local_date = local_date
+                next_sort = stamp
+            } else if rep.state == "skipped" {
+                if current.occurrence_id is .None { fail .InvalidInput }
+                if rep.occurred_at is .Some(_) { fail .InvalidInput }
+                if rep.dose is .Some(value) { Medication.validate_dose(value)? }
+                let chosen_dose = if current_state.occurrence is .Some(occ) {
+                    occ.dose.clone()
+                } else {
+                    current.dose.clone()
+                }
+                let sort_ns = if current.scheduled_at is .Some(when) {
+                    Medication.validate_time(when)?
+                } else {
+                    now
+                }
+                next_state = "skipped"
+                next_occurred = .None
+                next_dose = chosen_dose
+                next_sort = sort_ns
+            } else {
+                fail .InvalidInput
+            }
+        } else {
+            next_retracted = true
+        }
+        let next_record = Medication.Record {
+            id: current.id.clone(),
+            revision: next_revision,
+            state: next_state.clone(),
+            occurrence_id: current.occurrence_id.clone(),
+            regimen_id: current.regimen_id.clone(),
+            name: current.name.clone(),
+            category: current.category,
+            strength: current.strength.clone(),
+            source: current.source,
+            dose: next_dose.clone(),
+            occurred_at: next_occurred.clone(),
+            local_date: next_local_date.clone(),
+            scheduled_at: current.scheduled_at.clone(),
+            retracted: next_retracted,
+            reason: reason.clone(),
+        }
+        insert_event(person, request, command, "record", record_id, next_revision, now,
+            .None, .Some(next_local_date.clone()), next_sort,
+            next_record.occurrence_id.clone(), next_record.regimen_id.clone(),
+            .Some(next_state.clone()), next_retracted, current_state.context_raw.clone(),
+            std.json.encode(next_record.clone()))?
+        next_record
+    }
+
+    fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_date_range(from, to, 366u64)?
+        if regimen_id is .Some(id) { Medication.validate_id(id)? }
+        let snapshots = load_all_snapshots(person)?
+        let active = load_active_records(person)?
+        let now = Sql.now_ns()
+        let items = Medication.schedule_occurrences(snapshots, active, from, to, regimen_id.clone(), now)?
+        Medication.OccurrenceList { items }
+    }
+
+    fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>,
+        include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error } {
+        Medication.validate_person(person)?
+        if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
+        Medication.validate_optional_date_range(from.clone(), to.clone(), 366u64)?
+        if regimen_id is .Some(id) {
+            let _ = Medication.validate_id(id)?
+            ensure_regimen_exists(person, id)?
+        }
+        let before_sort: bsqlite.OwnedVal = .Null
+        let before_seq: bsqlite.OwnedVal = .Null
+        if cursor is .Some(key) {
+            let n = std.num.parse_i64(key) catch { _ => fail .InvalidCursor }
+            if n < 1i64 || "$n" != key { fail .InvalidCursor }
+            let edge = med_rows("i", """
+                SELECT sort_ns FROM medication_events
+                WHERE person=? AND stream='record' AND seq=?
+                """, [bsqlite.OwnedVal.text(person), .Int(n)])?
+            if edge.is_empty() { fail .InvalidCursor }
+            let .Some(edge_sort) = edge.rows[0].vals[0].as_i64() else { fail .Storage }
+            before_sort = .Int(edge_sort)
+            before_seq = .Int(n)
+        }
+        let include_int: i64 = if include_retracted { 1i64 } else { 0i64 }
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(person),
+            opt_text(from.clone()),
+            opt_text(to.clone()),
+            opt_text(regimen_id.clone()),
+            .Int(include_int),
+            before_sort,
+            before_seq,
+            .Int((limit + 1u64).to_i64()),
+        ]
+        let rows = med_rows("is", """
+            SELECT e.seq,e.body FROM medication_events e
+            LEFT JOIN medication_events newer
+              ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
+              AND newer.revision>e.revision
+            WHERE e.person=?1 AND e.stream='record' AND newer.seq IS NULL
+              AND (?2 IS NULL OR e.local_date >= ?2)
+              AND (?3 IS NULL OR e.local_date <= ?3)
+              AND (?4 IS NULL OR e.regimen_id = ?4)
+              AND (?5 = 1 OR e.retracted = 0)
+              AND (?6 IS NULL OR e.sort_ns < ?6 OR (e.sort_ns = ?6 AND e.seq < ?7))
+            ORDER BY e.sort_ns DESC,e.seq DESC LIMIT ?8
+            """, params)?
+        let items: Vec<Medication.Record> = []
+        let last_seq = 0i64
+        let has_more = false
+        for row in rows.rows {
+            if items.len() >= limit {
+                has_more = true
+                break
+            }
+            let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+            let record = decode_record_cell(row.vals[1])?
+            items.push(record)
+            last_seq = seq
+        }
+        let next_cursor: Option<str> = if has_more { .Some("$last_seq") } else { .None }
+        Medication.HistoryPage { items, next_cursor }
+    }
+
+    fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error } {
+        Medication.validate_person(person)?
+        Medication.validate_date_range(from, to, 3660u64)?
+        if regimen_id is .Some(id) {
+            let _ = Medication.validate_id(id)?
+            ensure_regimen_exists(person, id)?
+        }
+        let snapshots = load_all_snapshots(person)?
+        let active = load_active_records(person)?
+        let now = Sql.now_ns()
+        Medication.compute_adherence(snapshots, active, from, to, regimen_id.clone(), now)?
+    }
+}
+
+priv fn open_medications(path: str) -> std.sync.Mutex<bsqlite.Database>
+    needs { std.sys.Fs, std.sys.Clock } fails { Medication.Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(medication_schema()) catch { _ => fail .Storage }
+    std.sync.Mutex.new(move db)
+}
+
+priv fn close_medications(move connection: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+}
+
+priv fn med_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
+    needs { std.sys.Fs } fails { Medication.Error } {
+    db.with { mut connection =>
+        let _ = connection.exec(sql) catch { _ => fail Medication.Error.Storage }
+    }
+}
+
+priv fn med_finish<T>(db: std.sync.Mutex<bsqlite.Database>, move result: Result<T, Medication.Error>, write: bool)
+    -> T needs { std.sys.Fs } fails { Medication.Error } {
+    if write && result is .Ok(_) {
+        med_transaction(db, "COMMIT") catch { error => { med_transaction(db, "ROLLBACK")?; fail error } }
+    } else {
+        med_transaction(db, "ROLLBACK")?
+    }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+pub layer Medication.Sqlite(path: str): Medication needs { std.sys.Fs, std.sys.Clock } fails { Medication.Error } {
+    let db: std.sync.Mutex<bsqlite.Database> = open_medications(path)?
+    let session: std.sync.Mutex<()> = std.sync.Mutex.new(())
+    defer close_medications(move db)
+
+    fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>,
+        regimen: Medication.Regimen) -> Medication.RegimenRecord fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN IMMEDIATE")?
+                med_finish(db, try Medication.set_regimen(person, request, id, revision, regimen), true)?
+            }
+        }
+    }
+
+    fn end_regimen(person: str, request: str, id: str, revision: i64,
+        ends_on: Option<str>) -> Medication.RegimenRecord fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN IMMEDIATE")?
+                med_finish(db, try Medication.end_regimen(person, request, id, revision, ends_on), true)?
+            }
+        }
+    }
+
+    fn regimens(person: str, status: str) -> Medication.RegimenList fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN")?
+                med_finish(db, try Medication.regimens(person, status), false)?
+            }
+        }
+    }
+
+    fn record_intake(person: str, request: str, occurrence_id: Option<str>,
+        dose: Option<Medication.Dose>, occurred_at: str,
+        standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN IMMEDIATE")?
+                med_finish(db, try Medication.record_intake(person, request, occurrence_id, dose, occurred_at, standalone), true)?
+            }
+        }
+    }
+
+    fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN IMMEDIATE")?
+                med_finish(db, try Medication.skip_dose(person, request, occurrence_id), true)?
+            }
+        }
+    }
+
+    fn correct_record(person: str, request: str, record_id: str, revision: i64,
+        reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN IMMEDIATE")?
+                med_finish(db, try Medication.correct_record(person, request, record_id, revision, reason, replacement), true)?
+            }
+        }
+    }
+
+    fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN")?
+                med_finish(db, try Medication.schedule(person, from, to, regimen_id), false)?
+            }
+        }
+    }
+
+    fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>,
+        include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN")?
+                med_finish(db, try Medication.history(person, from, to, regimen_id, include_retracted, cursor, limit), false)?
+            }
+        }
+    }
+
+    fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Medication.Events } {
+                med_transaction(db, "BEGIN")?
+                med_finish(db, try Medication.adherence(person, from, to, regimen_id), false)?
+            }
+        }
+    }
+}
