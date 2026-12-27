@@ -54,8 +54,12 @@ Recorded [BR-002](concepts/cloud-tenancy.md#br-002-invited-browser-accounts), th
 
 ## [2026-12-26] implement | OpenHealth-owned sign-in and OAuth
 
-Recorded [BR-003](concepts/cloud-tenancy.md#br-003-first-party-authentication-local-only) and [test evidence](sources/cloud-tenancy.md#first-party-authentication-2026-12-26). Live Access and email DNS were left unchanged.
+Recorded [BR-003](concepts/cloud-tenancy.md#br-003-first-party-authentication) and [test evidence](sources/cloud-tenancy.md#first-party-authentication-2026-12-26). Live Access and email DNS were left unchanged.
 
 ## [2026-12-27] decision | Shared production and PR storage
 
 Recorded [BR-004](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) and the impact of preview writes.
+
+## [2026-12-27] decision | OpenHealth sign-in for main and previews
+
+[BR-003](concepts/cloud-tenancy.md#br-003-first-party-authentication) replaces Cloudflare Access and managed OAuth.
