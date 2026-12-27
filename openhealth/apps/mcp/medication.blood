@@ -1,0 +1,20 @@
+namespace openhealth.mcp
+
+priv fn handle_medication(call: mcp.Tool.Call) -> mcp.Tool.Result needs { core.Medication } {
+    try { structured(tools.medication(call.name, call.arguments_raw)?)? } catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid medication arguments. Check the input schema.")
+        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode medication result.")
+        core.Medication.Error.InvalidInput => mcp.Tool.Result.error("Invalid medication input. Check identifiers, names, status, dates, revisions and limits.")
+        core.Medication.Error.InvalidTime => mcp.Tool.Result.error("Use an RFC 3339 timestamp with an explicit offset.")
+        core.Medication.Error.InvalidDate => mcp.Tool.Result.error("Use valid YYYY-MM-DD local dates within supported bounds.")
+        core.Medication.Error.InvalidTimeZone => mcp.Tool.Result.error("Use an explicit supported IANA time zone identifier.")
+        core.Medication.Error.InvalidDose => mcp.Tool.Result.error("Provide a positive dose amount and a nonblank dose unit.")
+        core.Medication.Error.InvalidSchedule => mcp.Tool.Result.error("Provide 1 to 8 unique HH:MM times and valid weekday, start and end dates.")
+        core.Medication.Error.InvalidOccurrence => mcp.Tool.Result.error("Invalid occurrenceId. Use <regimenId>:<YYYY-MM-DD>:<HH:MM>.")
+        core.Medication.Error.InvalidCursor => mcp.Tool.Result.error("Invalid history cursor for this person.")
+        core.Medication.Error.TooLarge => mcp.Tool.Result.error("Medication request exceeds size, date span or result limits.")
+        core.Medication.Error.NotFound => mcp.Tool.Result.error("Medication regimen, occurrence or record not found for this person.")
+        core.Medication.Error.Conflict => mcp.Tool.Result.error("Conflicting medication write or stale revision. Review current data before retrying.")
+        core.Medication.Error.Storage => mcp.Tool.Result.error("Medication database operation failed.")
+    }
+}

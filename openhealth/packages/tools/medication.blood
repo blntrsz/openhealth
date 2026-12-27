@@ -1,0 +1,165 @@
+namespace tools
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct SetRegimen {
+    priv person_id: str
+    priv request_id: str
+    priv regimen: core.Medication.Regimen
+    priv id: Option<str> = .None
+    priv revision: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct EndRegimen {
+    priv person_id: str
+    priv request_id: str
+    priv id: str
+    priv revision: i64
+    priv ends_on: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Regimens {
+    priv person_id: str
+    priv status: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct StandaloneInput {
+    priv name: str
+    priv category: core.Medication.Category
+    priv strength: Option<str> = .None
+    priv source: core.Medication.Source
+    priv dose: core.Medication.Dose
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RecordIntake {
+    priv person_id: str
+    priv request_id: str
+    priv occurred_at: str
+    priv occurrence_id: Option<str> = .None
+    priv standalone: Option<StandaloneInput> = .None
+    priv dose: Option<core.Medication.Dose> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct SkipDose {
+    priv person_id: str
+    priv request_id: str
+    priv occurrence_id: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct CorrectRecord {
+    priv person_id: str
+    priv request_id: str
+    priv record_id: str
+    priv revision: i64
+    priv reason: Option<str> = .None
+    priv replacement: Option<core.Medication.Replacement> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct ScheduleQuery {
+    priv person_id: str
+    @std.Json(rename: "from")
+    priv start: str
+    @std.Json(rename: "to")
+    priv end: str
+    priv regimen_id: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct HistoryQuery {
+    priv person_id: str
+    @std.Json(rename: "from")
+    priv start: Option<str> = .None
+    @std.Json(rename: "to")
+    priv end: Option<str> = .None
+    priv regimen_id: Option<str> = .None
+    priv include_retracted: Option<bool> = .None
+    priv cursor: Option<str> = .None
+    priv limit: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct AdherenceQuery {
+    priv person_id: str
+    @std.Json(rename: "from")
+    priv start: str
+    @std.Json(rename: "to")
+    priv end: str
+    priv regimen_id: Option<str> = .None
+}
+
+pub fn medication(name: str, raw: str) -> str
+    needs { core.Medication } fails { core.Medication.Error, std.json.Bad } {
+    match name {
+        "medication_set_regimen" => {
+            let args = std.json.decode<SetRegimen>(raw)?
+            std.json.encode(core.Medication.set_regimen(args.person_id, args.request_id, args.id, args.revision, args.regimen)?)
+        }
+        "medication_end_regimen" => {
+            let args = std.json.decode<EndRegimen>(raw)?
+            std.json.encode(core.Medication.end_regimen(args.person_id, args.request_id, args.id, args.revision, args.ends_on)?)
+        }
+        "medication_regimens" => {
+            let args = std.json.decode<Regimens>(raw)?
+            std.json.encode(core.Medication.regimens(args.person_id, args.status ?? "all")?)
+        }
+        "medication_record_intake" => {
+            let args = std.json.decode<RecordIntake>(raw)?
+            let standalone: Option<core.Medication.StandaloneIntake> = .None
+            if args.standalone is .Some(s) {
+                standalone = .Some(core.Medication.StandaloneIntake {
+                    name: s.name.clone(),
+                    category: s.category,
+                    strength: s.strength.clone(),
+                    source: s.source,
+                    dose: s.dose.clone(),
+                })
+            }
+            std.json.encode(core.Medication.record_intake(args.person_id, args.request_id, args.occurrence_id, args.dose, args.occurred_at, standalone)?)
+        }
+        "medication_skip_dose" => {
+            let args = std.json.decode<SkipDose>(raw)?
+            std.json.encode(core.Medication.skip_dose(args.person_id, args.request_id, args.occurrence_id)?)
+        }
+        "medication_correct_record" => {
+            let args = std.json.decode<CorrectRecord>(raw)?
+            std.json.encode(core.Medication.correct_record(args.person_id, args.request_id, args.record_id, args.revision, args.reason, args.replacement)?)
+        }
+        "medication_schedule" => {
+            let args = std.json.decode<ScheduleQuery>(raw)?
+            std.json.encode(core.Medication.schedule(args.person_id, args.start, args.end, args.regimen_id)?)
+        }
+        "medication_history" => {
+            let args = std.json.decode<HistoryQuery>(raw)?
+            std.json.encode(core.Medication.history(
+                args.person_id,
+                args.start,
+                args.end,
+                args.regimen_id,
+                args.include_retracted ?? false,
+                args.cursor,
+                args.limit ?? 100,
+            )?)
+        }
+        "medication_adherence" => {
+            let args = std.json.decode<AdherenceQuery>(raw)?
+            std.json.encode(core.Medication.adherence(args.person_id, args.start, args.end, args.regimen_id)?)
+        }
+        _ => fail core.Medication.Error.InvalidInput
+    }
+}
