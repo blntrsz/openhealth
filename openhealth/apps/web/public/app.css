@@ -1154,3 +1154,289 @@ body.booting main {
     display: none;
   }
 }
+.medRow {
+  align-items: flex-start;
+}
+.medStatic:hover {
+  background: transparent;
+}
+.medTime {
+  min-width: 46px;
+  padding-top: 1px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--green);
+}
+.medTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.medTitle b {
+  font-weight: 620;
+}
+.medStrength {
+  font-size: 13px;
+}
+.medRow small + small {
+  margin-top: 4px;
+}
+.medProgressText {
+  color: var(--green);
+  font-weight: 550;
+}
+.medState {
+  font-weight: 550;
+}
+.medState.taken {
+  background: var(--mint);
+  color: var(--green);
+}
+.medState.skipped {
+  background: #fff1df;
+  color: #975214;
+}
+.medState.unlogged {
+  background: #f2f5f3;
+  color: #51655f;
+}
+.medState.upcoming {
+  background: #e8f1ff;
+  color: #486fa9;
+}
+.medStats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+}
+.medStat {
+  min-width: 0;
+  padding: 12px 13px;
+  background: #f6f9f7;
+  border: 1px solid #e7efeb;
+  border-radius: 12px;
+}
+.medStat span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.medStat strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+}
+.medAdherenceValue {
+  margin-top: 0;
+}
+.medAdherenceEmpty {
+  padding: 12px 0 4px;
+  text-align: left;
+}
+.medStreaks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+.medStreaks > div {
+  flex: 1 1 150px;
+  padding: 12px 13px;
+  background: #f6f9f7;
+  border: 1px solid #e7efeb;
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.medStreaks strong {
+  margin-right: 3px;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 600;
+}
+.medLast {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.medLast h3 {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.medLast p + p {
+  margin-top: 2px;
+}
+.progress {
+  height: 10px;
+  margin: 10px 0 8px;
+  background: #edf3f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.progress span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #15936f, #4ab997);
+  border-radius: inherit;
+}
+.calendar {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 5px;
+  table-layout: fixed;
+  margin-top: 2px;
+}
+.calendar th {
+  padding: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  text-align: center;
+}
+.calCell {
+  height: 54px;
+  padding: 6px 4px;
+  vertical-align: top;
+  text-align: left;
+  background: #f7faf8;
+  border: 1px solid #edf2ef;
+  border-radius: 10px;
+}
+.calCell.calBlank {
+  background: #fbfdfc;
+}
+.calCell.calSelected {
+  background: var(--mint);
+  border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green) inset;
+}
+.calCell.calEmpty {
+  background: transparent;
+  border-color: transparent;
+}
+.calDay {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.calSelected .calDay {
+  color: var(--green);
+}
+.calMarks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 4px;
+}
+.calMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.3;
+  border-radius: 999px;
+}
+.calMark.taken {
+  background: var(--mint);
+  color: var(--green);
+}
+.calMark.skipped {
+  background: #fff1df;
+  color: #975214;
+}
+.calLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+}
+.calLegend .calMark {
+  padding: 1px 5px;
+}
+.medSkeletonGap {
+  margin-top: 18px;
+}
+.sk-line {
+  width: 100%;
+  height: 14px;
+  border-radius: 5px;
+}
+.sk-line.short {
+  width: 58%;
+  height: 12px;
+}
+.sk-progress {
+  width: 100%;
+  height: 10px;
+  margin: 10px 0 8px;
+  border-radius: 999px;
+}
+.sk-stat {
+  height: 66px;
+  border-radius: 12px;
+}
+.sk-cal {
+  height: 238px;
+  margin-top: 4px;
+  border-radius: 12px;
+}
+@media (max-width: 780px) {
+  .medStats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .calendar {
+    border-spacing: 3px;
+  }
+  .calendar th {
+    font-size: 10px;
+  }
+  .calCell {
+    height: 48px;
+    padding: 4px 2px;
+    border-radius: 8px;
+  }
+  .calDay {
+    font-size: 11px;
+  }
+  .calMark {
+    padding: 1px 3px;
+    font-size: 9px;
+  }
+  .medTime {
+    min-width: 42px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 480px) {
+  .medStats {
+    gap: 8px;
+  }
+  .medStat {
+    padding: 10px;
+  }
+  .medStat strong {
+    font-size: 19px;
+  }
+  .calendar {
+    border-spacing: 2px;
+  }
+  .calCell {
+    height: 44px;
+  }
+  .calMarks {
+    gap: 1px;
+  }
+  .calMark {
+    padding: 1px 2px;
+    font-size: 8px;
+  }
+}

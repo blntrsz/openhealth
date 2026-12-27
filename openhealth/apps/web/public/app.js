@@ -4,6 +4,11 @@ const paths = {
   weight: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3 M7 8q5-4 10 0l-2 4H9z M12 11l1-2",
   meals: "M3 3v6q0 3 3 3t3-3V3 M6 3v18 M19 21V3q-5 4-5 11h5",
   labs: "M9 3h6 M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3 M8 14h8",
+  medications: "M10.5 3.5a4.95 4.95 0 0 1 7 7l-7 7a4.95 4.95 0 0 1-7-7z M7.5 7.5l9 9",
+  clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v5l3 2",
+  target:
+    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10 M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2",
+  streak: "M12 3c2 3 5 4 5 8a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3 0-5 1-7",
   calendar: "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2 M7 3v4 M17 3v4 M3 10h18",
   refresh: "M20 10a8 8 0 1 0-2 8 M20 4v6h-6",
   profile: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21q0-6 8-6t8 6",
@@ -42,7 +47,26 @@ const shift = (days, now = false) => {
   d.setDate(d.getDate() + days)
   return local(d)
 }
-const tabs = { overview: "Overview", weight: "Weight", meals: "Meals", labs: "Lab results" }
+const pad = (n) => String(n).padStart(2, "0")
+const parseDay = (s) => new Date(s + "T12:00")
+const firstDayOfMonth = (s) => s.slice(0, 8) + "01"
+const lastDayOfMonth = (s) => {
+  const d = parseDay(s)
+  return local(new Date(d.getFullYear(), d.getMonth() + 1, 0))
+}
+const dateTime = (s) => {
+  const d = new Date(s)
+  return Number.isNaN(d.getTime())
+    ? String(s)
+    : d.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+}
+const tabs = { overview: "Overview", weight: "Weight", meals: "Meals", labs: "Lab results", medications: "Medications" }
 let day = today(),
   period = 30,
   tab,
@@ -652,6 +676,7 @@ async function load() {
     weight: "Measurements over time, in kilograms.",
     meals: "Nutrition and meals for the selected day.",
     labs: "Reports by collection date and flags from your laboratory.",
+    medications: "Regimens, daily schedule, intake history and adherence.",
   }[tab]
   $(".dates").style.display = tab === "labs" ? "none" : "flex"
   $("#picker span").textContent = (day === today() ? "Today, " : "") + date(day, day !== today())
@@ -676,6 +701,30 @@ async function load() {
     if (!connected) {
       Object.assign(result, (await import("./sample.js")).sample(day, shift))
       if (flagsOnly) result.reports = result.reports.filter((r) => r.observations.some(flagged))
+    } else if (tab === "medications") {
+      const monthStart = firstDayOfMonth(day)
+      const monthEnd = lastDayOfMonth(day)
+      const [meds, schedule, history, adherence] = await Promise.all([
+        api("medications"),
+        api("medicationSchedule", { start: day, end: day }),
+        api("medicationHistory", { start: monthStart, end: monthEnd }),
+        api("medicationAdherence", { start: shift(-29), end: day }),
+      ])
+      const historyItems = [...history.items]
+      let historyCursor = history.nextCursor
+      while (historyCursor && id === loading) {
+        const next = await api("medicationHistory", {
+          start: monthStart,
+          end: monthEnd,
+          cursor: historyCursor,
+        })
+        historyItems.push(...next.items)
+        historyCursor = next.nextCursor
+      }
+      result.medications = meds
+      result.medicationSchedule = schedule
+      result.medicationHistory = { ...history, items: historyItems, nextCursor: null }
+      result.medicationAdherence = adherence
     } else {
       await Promise.all(
         keys.map(async (key) => {
@@ -864,6 +913,174 @@ function labs() {
     ${items.map((r, i) => `<button class="row" data-report="${i}">${tile("report", "purple")}<span class="grow"><b>${esc(r.laboratory)}</b><small>${date(r.collectedAt.slice(0, 10))} · ${r.count} result${r.count === 1 ? "" : "s"}</small></span>${flagsOnly ? `<span class="badge flag">${r.observations.filter(flagged).length} flagged</span>` : ""}${icon("next", 16)}</button>`).join("") || empty(flagsOnly ? "No flagged results." : "No lab reports yet.")}
     ${tab === "labs" ? more("reports") : ""}</section>`
 }
+const medStates = { taken: "Taken", skipped: "Skipped", unlogged: "Unlogged", upcoming: "Upcoming" }
+const medCategories = { medicine: "Medicine", supplement: "Supplement" }
+const medSources = { prescribed: "Prescribed", self_directed: "Self-directed", unspecified: "Unspecified" }
+const doseText = (dose) => (dose ? `${esc(dose.amount)} ${esc(dose.unit)}` : "")
+const medStateClass = (state) =>
+  ["taken", "skipped", "unlogged", "upcoming"].includes(state) ? state : "unlogged"
+function scheduleSummary(schedule) {
+  const times = (schedule?.times || []).join(", ")
+  if (schedule?.type === "daily") return `Daily · ${times}`
+  if (schedule?.type === "weekdays") {
+    const days = (schedule.weekdays || []).map((d) => d[0].toUpperCase() + d.slice(1, 3)).join(", ")
+    return `Weekdays · ${days} · ${times}`
+  }
+  return times
+}
+function medicationChecklist() {
+  const items = data.medicationSchedule?.items || []
+  const title = day === today() ? "Today checklist" : `Checklist for ${date(day)}`
+  return `<section class="card rows">${head("clock", title, "", `<span class="badge">${items.length} scheduled</span>`)}
+    ${
+      items
+        .map((o) => {
+          const state = o.state || "unlogged"
+          const actual = o.actualDose ? ` · took ${doseText(o.actualDose)}` : ""
+          return `<div class="row medRow medStatic">
+            <span class="medTime">${esc(o.localTime)}</span>
+            <span class="grow">
+              <span class="medTitle"><b>${esc(o.name)}</b>${o.strength ? `<span class="muted medStrength">${esc(o.strength)}</span>` : ""}</span>
+              <small>${doseText(o.dose)}${actual} · ${esc(medCategories[o.category] || o.category)} · ${esc(medSources[o.source] || o.source)}</small>
+            </span>
+            <span class="badge medState ${medStateClass(state)}">${esc(medStates[state] || state)}</span>
+          </div>`
+        })
+        .join("") || empty("No doses scheduled for this day.")
+    }</section>`
+}
+function activeRegimens() {
+  const items = (data.medications?.items || []).filter((r) => r.status === "active")
+  return `<section class="card rows">${head("medications", "Active regimens", "", `<span class="badge">${items.length} active</span>`)}
+    ${
+      items
+        .map((r) => {
+          const p = r.progress || {}
+          const progress =
+            p.totalExpected != null
+              ? `<small class="medProgressText">${p.taken} of ${p.totalExpected} doses taken${p.remaining != null ? ` · ${p.remaining} remaining` : ""}${p.recordedAdherencePercent != null ? ` · ${esc(p.recordedAdherencePercent)}% recorded` : ""}</small>`
+              : ""
+          const dates = r.endsOn
+            ? `${date(r.startsOn)} – ${date(r.endsOn)}`
+            : `Started ${date(r.startsOn)}`
+          return `<div class="row medRow medStatic">
+            ${tile("medications", r.category === "supplement" ? "gold" : "")}
+            <span class="grow">
+              <span class="medTitle"><b>${esc(r.name)}</b><span class="badge">${esc(medCategories[r.category] || r.category)}</span><span class="badge">${esc(medSources[r.source] || r.source)}</span></span>
+              <small>${r.strength ? `${esc(r.strength)} · ` : ""}${doseText(r.dose)}</small>
+              <small>${esc(scheduleSummary(r.schedule))} · ${esc(r.timeZone)}</small>
+              <small>${dates}</small>
+              ${progress}
+            </span>
+          </div>`
+        })
+        .join("") || empty("No active regimens.")
+    }</section>`
+}
+function medicationCourses() {
+  const courses = data.medicationAdherence?.courses || []
+  return `<section class="card rows">${head("target", "Course progress", "", `<span class="badge">${courses.length} course${courses.length === 1 ? "" : "s"}</span>`)}
+    ${
+      courses
+        .map((c) => {
+          const total = Number(c.totalExpected) || 0
+          const taken = Number(c.taken) || 0
+          const pct = total > 0 ? Math.min(100, Math.max(0, (taken / total) * 100)) : 0
+          const recorded =
+            c.recordedAdherencePercent != null ? ` · ${esc(c.recordedAdherencePercent)}% recorded` : ""
+          return `<div class="row medRow medStatic">
+            <span class="grow">
+              <span class="medTitle"><b>${esc(c.name)}</b><span class="badge">${date(c.startsOn)} – ${date(c.endsOn)}</span></span>
+              <small>${taken} of ${c.totalExpected} taken · ${c.elapsedExpected} elapsed · ${c.remaining} remaining${recorded}</small>
+              <div class="progress" role="progressbar" aria-label="${esc(c.name)} course progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${taken}"><span style="width:${pct}%"></span></div>
+              <small>${c.skipped} skipped · ${c.unlogged} unlogged · ${c.elapsedExpected} of ${c.totalExpected} elapsed doses</small>
+            </span>
+          </div>`
+        })
+        .join("") || empty("No courses with an end date.")
+    }</section>`
+}
+function medicationAdherence() {
+  const a = data.medicationAdherence || {}
+  const recorded = a.recordedAdherencePercent
+  const summary =
+    recorded != null
+      ? `<div class="value medAdherenceValue"><strong>${esc(recorded)}</strong><span>%</span></div><p class="fine">Recorded adherence for ${date(a.from)} – ${date(a.to)}.</p>`
+      : `<div class="empty medAdherenceEmpty">No elapsed scheduled doses in ${date(a.from)} – ${date(a.to)}.</div>`
+  const stats = [
+    ["Expected", a.expected],
+    ["Taken", a.taken],
+    ["Skipped", a.skipped],
+    ["Unlogged", a.unlogged],
+  ]
+  const last = a.lastIntake
+  return `<section class="card">${head("streak", "Adherence & streaks", "", '<span class="badge">30 days</span>')}
+    ${summary}
+    <div class="medStats">${stats.map(([label, value]) => `<div class="medStat"><span>${label}</span><strong>${value ?? 0}</strong></div>`).join("")}</div>
+    <div class="medStreaks">
+      <div><span>Current streak</span><strong>${a.currentStreak ?? 0}</strong> ${Number(a.currentStreak) === 1 ? "day" : "days"}</div>
+      <div><span>Longest streak</span><strong>${a.longestStreak ?? 0}</strong> ${Number(a.longestStreak) === 1 ? "day" : "days"}</div>
+    </div>
+    <div class="medLast">
+      <h3>Last intake</h3>
+      ${last ? `<p><b>${esc(last.name)}</b> · ${doseText(last.dose)}</p><p class="fine">${esc(dateTime(last.occurredAt))}</p>` : '<p class="fine">No intakes recorded yet.</p>'}
+    </div>
+  </section>`
+}
+function medicationCalendar() {
+  const groups = new Map()
+  for (const r of data.medicationHistory?.items || []) {
+    if (!r.localDate) continue
+    const g = groups.get(r.localDate) || { taken: 0, skipped: 0 }
+    if (r.state === "taken") g.taken++
+    else if (r.state === "skipped") g.skipped++
+    groups.set(r.localDate, g)
+  }
+  const base = parseDay(day)
+  const year = base.getFullYear()
+  const month = base.getMonth()
+  const monthLabel = base.toLocaleDateString("en-US", { month: "long", year: "numeric" })
+  const firstWeekday = new Date(year, month, 1).getDay()
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const cells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  let rows = ""
+  for (let start = 0; start < cells; start += 7) {
+    let row = ""
+    for (let i = start; i < start + 7; i++) {
+      const dayNum = i - firstWeekday + 1
+      if (dayNum < 1 || dayNum > daysInMonth) {
+        row += '<td class="calCell calEmpty" aria-hidden="true"></td>'
+        continue
+      }
+      const key = `${year}-${pad(month + 1)}-${pad(dayNum)}`
+      const g = groups.get(key)
+      const selected = key === day
+      const label = `${date(key)}: ${g?.taken || 0} taken, ${g?.skipped || 0} skipped`
+      const marks = g
+        ? `${g.taken ? `<span class="calMark taken" aria-hidden="true">✓${g.taken}</span>` : ""}${g.skipped ? `<span class="calMark skipped" aria-hidden="true">–${g.skipped}</span>` : ""}`
+        : ""
+      row += `<td class="calCell${selected ? " calSelected" : ""}${g ? "" : " calBlank"}"${selected ? ' aria-current="date"' : ""} aria-label="${esc(label)}"><span class="calDay">${dayNum}</span><span class="calMarks">${marks}</span></td>`
+    }
+    rows += `<tr>${row}</tr>`
+  }
+  return `<section class="card">${head("calendar", "Intake calendar", "", `<span class="badge">${esc(monthLabel)}</span>`)}
+    <table class="calendar" aria-label="Intake calendar for ${esc(monthLabel)}">
+      <thead><tr>${weekdays.map((w) => `<th scope="col">${w}</th>`).join("")}</tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="fine calLegend"><span class="calMark taken">✓</span> taken <span class="calMark skipped">–</span> skipped · selected day ${esc(date(day))}</p>
+  </section>`
+}
+function medications() {
+  return (
+    medicationChecklist() +
+    activeRegimens() +
+    medicationCourses() +
+    medicationAdherence() +
+    medicationCalendar()
+  )
+}
 function render() {
   let body
   if (tab === "overview") body = weight() + nutrition() + meals() + labs()
@@ -881,6 +1098,7 @@ function render() {
       }${more("weights")}</section>`
   if (tab === "meals") body = nutrition() + meals()
   if (tab === "labs") body = labs()
+  if (tab === "medications") body = medications()
   content.className = tab === "overview" ? "grid" : "stack"
   content.innerHTML = body
   chart()
@@ -926,6 +1144,29 @@ function dashboardSkeleton(tab) {
         `<div class="row between"><span class="grow skel-rowtext"><span class="sk" style="width:${[118, 132, 124, 108, 128][i]}px;max-width:64%"></span><span class="sk" style="width:46px"></span></span><span class="sk sk-measure"></span></div>`,
     ).join("")}
   </section>`
+  if (tab === "medications") {
+    const medRows = (count) =>
+      Array.from({ length: count }, (_, i) => {
+        const heading = [42, 36, 48][i % 3]
+        const detail = [64, 56, 70][i % 3]
+        return `<div class="row medStatic"><span class="sk skel-rowicon"></span><span class="grow skel-rowtext"><span class="sk" style="width:${heading}%"></span><span class="sk" style="width:${detail}%"></span></span><span class="sk sk-badge"></span></div>`
+      }).join("")
+    return (
+      `<section class="card rows skeleton skeleton-card" aria-hidden="true">${header(138)}${medRows(3)}</section>` +
+      `<section class="card rows skeleton skeleton-card" aria-hidden="true">${header(126)}${medRows(2)}</section>` +
+      `<section class="card skeleton skeleton-card" aria-hidden="true">${header(132)}
+        <div class="skel-rowtext"><span class="sk sk-line"></span><span class="sk sk-line short"></span></div>
+        <div class="sk sk-progress"></div>
+        <div class="skel-rowtext medSkeletonGap"><span class="sk sk-line"></span><span class="sk sk-line short"></span></div>
+        <div class="sk sk-progress"></div>
+      </section>` +
+      `<section class="card skeleton skeleton-card" aria-hidden="true">${header(162)}
+        <div class="skel-value"><span class="sk sk-main"></span><span class="sk sk-unit"></span></div>
+        <div class="medStats">${[0, 1, 2, 3].map(() => '<span class="sk sk-stat"></span>').join("")}</div>
+      </section>` +
+      `<section class="card skeleton skeleton-card" aria-hidden="true">${header(120)}<div class="sk sk-cal"></div></section>`
+    )
+  }
   if (tab === "overview") return weightCard + nutritionCard + mealsCard + labsCard
   if (tab === "weight") return weightCard + historyCard
   if (tab === "meals") return nutritionCard + mealsCard
