@@ -1,0 +1,231 @@
+namespace core
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Medication.Category { Medicine, Supplement }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Medication.Source { Prescribed, SelfDirected, Unspecified }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Medication.Weekday { Mon, Tue, Wed, Thu, Fri, Sat, Sun }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Medication.Dose {
+    pub amount: decimal.Decimal
+    pub unit: str
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Medication.Schedule {
+    Daily { times: Vec<str> }
+    Weekdays { weekdays: Vec<Medication.Weekday>, times: Vec<str> }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Medication.Regimen {
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    pub schedule: Medication.Schedule
+    pub starts_on: str
+    @std.Json(omit_empty)
+    pub ends_on: Option<str>
+    pub time_zone: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.RegimenRecord {
+    pub id: str
+    pub revision: i64
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    pub schedule: Medication.Schedule
+    pub starts_on: str
+    @std.Json(omit_empty)
+    pub ends_on: Option<str>
+    pub time_zone: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.CourseProgress {
+    pub total_expected: Option<u64>
+    pub elapsed_expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub remaining: Option<u64>
+    pub recorded_adherence_percent: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.RegimenView {
+    pub id: str
+    pub revision: i64
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    pub schedule: Medication.Schedule
+    pub starts_on: str
+    @std.Json(omit_empty)
+    pub ends_on: Option<str>
+    pub time_zone: str
+    pub status: str
+    pub progress: Medication.CourseProgress
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.RegimenList {
+    pub items: Vec<Medication.RegimenView>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.StandaloneIntake {
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Medication.Replacement {
+    pub state: str
+    @std.Json(omit_empty)
+    pub occurred_at: Option<str>
+    @std.Json(omit_empty)
+    pub dose: Option<Medication.Dose>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.Record {
+    pub id: str
+    pub revision: i64
+    pub state: str
+    @std.Json(omit_empty)
+    pub occurrence_id: Option<str>
+    @std.Json(omit_empty)
+    pub regimen_id: Option<str>
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    @std.Json(omit_empty)
+    pub occurred_at: Option<str>
+    pub local_date: str
+    @std.Json(omit_empty)
+    pub scheduled_at: Option<str>
+    pub retracted: bool
+    @std.Json(omit_empty)
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.Occurrence {
+    pub occurrence_id: str
+    pub regimen_id: str
+    pub regimen_revision: i64
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    pub local_date: str
+    pub local_time: str
+    pub time_zone: str
+    pub scheduled_at: str
+    pub state: str
+    @std.Json(omit_empty)
+    pub record_id: Option<str>
+    @std.Json(omit_empty)
+    pub record_revision: Option<i64>
+    @std.Json(omit_empty)
+    pub occurred_at: Option<str>
+    @std.Json(omit_empty)
+    pub actual_dose: Option<Medication.Dose>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.OccurrenceList {
+    pub items: Vec<Medication.Occurrence>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.HistoryPage {
+    pub items: Vec<Medication.Record>
+    pub next_cursor: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.LastIntake {
+    pub record_id: str
+    pub name: str
+    pub dose: Medication.Dose
+    pub occurred_at: str
+    @std.Json(omit_empty)
+    pub occurrence_id: Option<str>
+    @std.Json(omit_empty)
+    pub regimen_id: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.CourseView {
+    pub regimen_id: str
+    pub name: str
+    pub starts_on: str
+    pub ends_on: str
+    pub total_expected: u64
+    pub elapsed_expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub remaining: u64
+    pub recorded_adherence_percent: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.Adherence {
+    pub from: str
+    pub to: str
+    pub expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub recorded_adherence_percent: Option<str>
+    pub current_streak: u64
+    pub longest_streak: u64
+    pub last_intake: Option<Medication.LastIntake>
+    pub courses: Vec<Medication.CourseView>
+}

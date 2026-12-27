@@ -67,3 +67,11 @@ Recorded [BR-004](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) an
 ## [2026-12-27] deployment | Production domain
 
 Updated [cloud tenancy](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) for the apex HTTPS origin and MCP issuer.
+
+## [2026-12-27] design | Medication tracking
+
+Recorded the [owner request](sources/medication.md) and [rules for regimens, dose outcomes and recorded adherence](concepts/medication.md).
+
+## [2026-12-28] implementation | Medication calendar
+
+Documented [calendar limits and DST handling](concepts/medication.md#implementation-and-limits).

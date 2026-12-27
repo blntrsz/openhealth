@@ -1,0 +1,21 @@
+namespace core
+
+@derive(Copy, Show)
+pub enum Medication.Error {
+    InvalidInput, InvalidTime, InvalidDate, InvalidTimeZone, InvalidDose,
+    InvalidSchedule, InvalidOccurrence, InvalidCursor, TooLarge, NotFound, Conflict, Storage
+}
+
+/// Medication tracking only: regimens describe plans and intakes report use.
+/// It does not choose doses, give medical advice, send reminders or infer consumption.
+pub service Medication {
+    fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>, regimen: Medication.Regimen) -> Medication.RegimenRecord fails { Medication.Error }
+    fn end_regimen(person: str, request: str, id: str, revision: i64, ends_on: Option<str>) -> Medication.RegimenRecord fails { Medication.Error }
+    fn regimens(person: str, status: str) -> Medication.RegimenList fails { Medication.Error }
+    fn record_intake(person: str, request: str, occurrence_id: Option<str>, dose: Option<Medication.Dose>, occurred_at: str, standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error }
+    fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error }
+    fn correct_record(person: str, request: str, record_id: str, revision: i64, reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error }
+    fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error }
+    fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error }
+    fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error }
+}
