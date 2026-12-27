@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "references": {
+    "blood-web": {
+      "repository": "anomalyco/blood-web",
+      "description": "Consult pkg/web and examples for the OpenHealth dashboard's Blood web framework."
+    }
+  }
+}

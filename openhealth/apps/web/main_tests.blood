@@ -4,11 +4,24 @@ priv fn post(body: str) -> http.Response needs { http.App } {
     http.call(.Post, "/api/view", "Host: localhost:8787\r\nX-OpenHealth: read\r\nContent-Type: application/json", body)
 }
 
+test "cloud dashboard export matches the native Blood Web view" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("apps/web/public/index.html")? == dashboard_html()
+    }
+}
+
 test "preview needs no database and only exposes settings and assets" {
     provide { std.sys.MemFs, Preview, Dashboard("/") } {
-        std.sys.write_text("/index.html", "test")?
         let index = http.call(.Get, "/", "Host: 127.0.0.1:8787")
         assert index.status == 200
+        let .Text(html) = index.body else { assert false; return }
+        assert html == dashboard_html()
+        assert html.contains(r#"<body class="booting">"#)
+        assert html.contains(r#"<script type="module" src="/app.js"></script>"#)
+        assert !html.contains("blood-dom")
+        assert http.call(.Get, "/index.html", "Host: localhost:8787").status == 404
+        std.sys.write_text("/app.css", "body {}")?
+        assert http.call(.Get, "/app.css", "Host: localhost:8787").status == 200
         let account = http.call(.Get, "/api/account", "Host: localhost:8787")
         let .Text(body) = account.body else { assert false; return }
         assert std.json.decode<LocalAccount>(body)?.status == "local"

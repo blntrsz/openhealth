@@ -1,0 +1,100 @@
+namespace openhealth.web
+
+priv fn brand(mut v: web.View<u8>) {
+    v.a("#overview") { v =>
+        v.class("brand")
+        v.svg("0 0 36 36") { v =>
+            v.width_attr("35")
+            v.height_attr("35")
+            v.aria_hidden()
+            v.svg_g { v =>
+                v.attr("fill", "#14745c")
+                v.svg_rect { v =>
+                    v.attr("x", "12")
+                    v.attr("y", "1")
+                    v.width_attr("12")
+                    v.height_attr("34")
+                    v.attr("rx", "6")
+                }
+                v.svg_rect { v =>
+                    v.attr("x", "1")
+                    v.attr("y", "12")
+                    v.width_attr("34")
+                    v.height_attr("12")
+                    v.attr("rx", "6")
+                }
+            }
+            v.svg_path_with("M7 18h6l3-6 4 12 3-6h6") { v =>
+                v.attr("fill", "none")
+                v.attr("stroke", "white")
+                v.attr("stroke-width", "2.1")
+                v.attr("stroke-linecap", "round")
+                v.attr("stroke-linejoin", "round")
+            }
+        }
+        v.text("OpenHealth")
+    }
+}
+
+priv fn heading(mut v: web.View<u8>) {
+    v.div { v =>
+        v.class("heading")
+        v.div { v =>
+            v.h1 { v => v.text("Overview") }
+            v.p { v => v.id("subtitle") }
+        }
+        v.div { v =>
+            v.class("dates")
+            v.button { v => v.id("prev"); v.aria_label("Previous day") }
+            v.label { v =>
+                v.id("picker")
+                v.span { _ => () }
+                v.input { v => v.aria_label("Select date"); v.type_attr("date") }
+            }
+            v.button { v => v.id("next"); v.aria_label("Next day") }
+        }
+    }
+}
+
+// Both hosts use the same public shell. Profile data only travels through /api/view.
+priv fn dashboard_html() -> str {
+    let v = web.View.new<u8>()
+    v.header { v =>
+        v.div { v =>
+            v.class("wrap bar")
+            brand(mut v)
+            v.nav { v => v.aria_label("Health sections") }
+            v.div { v =>
+                v.class("tools")
+                v.button { v =>
+                    v.id("refresh")
+                    v.title_attr("Refresh data")
+                    v.aria_label("Refresh data")
+                }
+                v.button { v => v.id("profile"); v.aria_label("Data source") }
+            }
+        }
+    }
+    v.main_el { v =>
+        v.class("wrap")
+        v.div { v => v.id("auth"); v.hidden(true); v.aria("live", "polite") }
+        heading(mut v)
+        v.div { v => v.id("content"); v.aria("live", "polite") }
+    }
+    v.dialog { v =>
+        v.div { v =>
+            v.class("dialogHead")
+            v.h2 { _ => () }
+            v.button { v => v.aria_label("Close") }
+        }
+        v.div { v => v.id("detail") }
+    }
+    let head = web.Head.new("OpenHealth")
+    head.strict_csp = true
+    head.view_transitions = false
+    head.stylesheet("/app.css")
+    head.module_script("/app.js")
+    let doc = web.Document.from_view(move head, v)
+    doc.body_class = "booting"
+    doc.render()
+}

@@ -4,6 +4,7 @@ Package {
     entry: "openhealth.web.main"
     caps: [.Stdio, .Process, .Fs, .Clock, .Env, .Net, .Random, .Scheduler]
     deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "47e0104b56aa19927089697e9fbae26efca43838", path: "pkg/web" } }
         Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

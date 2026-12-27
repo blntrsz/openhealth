@@ -85,5 +85,13 @@ Lock {
       deps: ["tls"]
       caps: [.Fs, .Net]
     }
+    LockedDep {
+      name: "web"
+      url: "https://github.com/anomalyco/blood-web.git"
+      version: "0.1.0"
+      commit: "47e0104b56aa19927089697e9fbae26efca43838"
+      hash: "blake3:7d2964229d81af5c003048430a1221b51f85bdd78c8dc29c0ade98db13e57928"
+      path: "pkg/web"
+    }
   ]
 }

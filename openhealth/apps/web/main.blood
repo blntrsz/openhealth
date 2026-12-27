@@ -83,23 +83,20 @@ priv fn respond(req: http.Request, root: str) -> http.Response
         let q = req.json<Query>() catch { http.Answered { .. } => return http.Response.status(400) }
         return Records.query(q) catch { http.Answered { answer } => answer }
     }
+    if req.route_id == 0 {
+        return http.Response.text(200, dashboard_html()).with_content_type(web.mime_type("index.html"))
+    }
     let file = match req.route_id {
-        0 => "index.html"
         1 => "app.css"
         2 => "app.js"
         3 => "sample.js"
         _ => return http.Response.status(404)
     }
-    let mime = match req.route_id {
-        0 => "text/html; charset=utf-8"
-        1 => "text/css; charset=utf-8"
-        _ => "text/javascript; charset=utf-8"
-    }
     let text = std.sys.Fs.read_text(std.path.join(root, file)) catch {
         std.sys.IoError { .. } => return http.Response.status(500)
         std.Malformed {} => return http.Response.status(500)
     }
-    http.Response.text(200, move text).with_content_type(mime)
+    http.Response.text(200, move text).with_content_type(web.mime_type(file))
 }
 
 priv layer Dashboard(root: str): http.App
@@ -127,9 +124,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         std.sys.Process.ignore_sigpipe()
         let root = std.sys.Env.var("OPENHEALTH_PUBLIC") ?? "apps/web/public"
+        if std.sys.Env.arg(0) == .Some("--export-html") {
+            std.sys.write_text("apps/web/public/index.html", dashboard_html()) catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot export dashboard HTML."); return 1 }
+            }
+            return 0
+        }
         let person = std.sys.Env.var("OPENHEALTH_PERSON") ?? ""
         let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
-        if !(std.sys.Fs.exists(std.path.join(root, "index.html")) ?? false) {
+        if !(std.sys.Fs.exists(std.path.join(root, "app.js")) ?? false) {
             std.sys.Stdio.eprintln("Set OPENHEALTH_PUBLIC to the absolute apps/web/public directory.")
             return 1
         }
