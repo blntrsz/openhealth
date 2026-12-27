@@ -11,13 +11,14 @@ if (!/^[a-f0-9-]{36}$/.test(REGISTRY_ID)) {
 }
 const production = "openhealth-cloud";
 const name = preview ? `${target}-openhealth-pr` : production;
-const origin = `https://${name}.orosz-balint-97.workers.dev`;
+// The production custom domain is attached in Cloudflare outside CI.
+const origin = preview ? `https://${name}.orosz-balint-97.workers.dev` : "https://useopenhealth.com";
 const sender = "codes@login.useopenhealth.com";
 const config = {
   name,
   main: preview ? "../src/preview.js" : "../src/index.js",
   compatibility_date: "2026-07-01",
-  workers_dev: true,
+  workers_dev: preview,
   preview_urls: false,
   rules: [{ type: "CompiledWasm", globs: ["**/*.wasm"], fallthrough: false }],
   assets: { directory: "../public", binding: "ASSETS", run_worker_first: true },

@@ -53,3 +53,7 @@ The owner requested shared databases for main and PRs. [Cloudflare isolation rul
 ## Access removal 2026-12-27
 
 The owner requested removal of Cloudflare Access after encountering its login screen. [BR-003](../concepts/cloud-tenancy.md#br-003-first-party-authentication) replaces Access with invitation-only email verification and OAuth on production and PRs. The existing owner membership is retained.
+
+## Production domain 2026-12-27
+
+The owner selected useopenhealth.com for production. The [deployment config](../../openhealth/cloud/scripts/deployment.mjs) pins the HTTPS origin for sign-in and MCP discovery. [BR-004](../concepts/cloud-tenancy.md#br-004-shared-deployment-storage) continues to apply.

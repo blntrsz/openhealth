@@ -63,3 +63,7 @@ Recorded [BR-004](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) an
 ## [2026-12-27] decision | OpenHealth sign-in for main and previews
 
 [BR-003](concepts/cloud-tenancy.md#br-003-first-party-authentication) replaces Cloudflare Access and managed OAuth.
+
+## [2026-12-27] deployment | Production domain
+
+Updated [cloud tenancy](concepts/cloud-tenancy.md#br-004-shared-deployment-storage) for the apex HTTPS origin and MCP issuer.

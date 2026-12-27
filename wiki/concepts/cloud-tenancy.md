@@ -20,7 +20,7 @@ See [implementation and local demo](../../openhealth/cloud/README.md#openhealth-
 
 ## BR-004: Shared deployment storage
 
-[Owner decision](../sources/cloud-tenancy.md#shared-deployments-2026-12-27): main and trusted PR previews share memberships and live workspace data. Resolve each signed identity against the same registry and use the same EU namespace. Each PR has its own HTTPS issuer and secret. Preview writes persist after closure. See [deployment and verification](../../openhealth/cloud/README.md#live-deployment). The local demo stays isolated.
+[Owner decision](../sources/cloud-tenancy.md#shared-deployments-2026-12-27): main and trusted PR previews share memberships and live workspace data. Resolve each signed identity against the same registry and use the same EU namespace. The [production issuer](../sources/cloud-tenancy.md#production-domain-2026-12-27) is https://useopenhealth.com. Each PR has its own HTTPS issuer and secret. Preview writes persist after closure. See [deployment and verification](../../openhealth/cloud/README.md#live-deployment). The local demo stays isolated.
 
 ## Cloudflare design
 

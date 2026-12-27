@@ -1,6 +1,6 @@
 # Cloud Worker with Durable Objects
 
-`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. The live Worker uses OpenHealth email codes and OAuth on its workers.dev hostname. The checked-in Wrangler configuration is a template. The local Blood applications still use native SQLite.
+`openhealth/cloud` is the multi-tenant Cloudflare deployment of OpenHealth. The live Worker uses OpenHealth email codes and OAuth on useopenhealth.com. The checked-in Wrangler configuration is a template. The local Blood applications still use native SQLite.
 
 ## Architecture
 
@@ -126,7 +126,7 @@ The authorization request needs `state`, `response_type=code`, the callback, a P
 
 ## Live deployment
 
-[GitHub Actions](../../.github/workflows/deploy.yml) builds and tests pushes to main and owner-authored PRs from this repository. Production stays at https://openhealth-cloud.orosz-balint-97.workers.dev. PR 42 would run at https://42-openhealth-pr.orosz-balint-97.workers.dev until closed. Both use OpenHealth with distinct origins and secrets. Browser sessions and MCP tokens are origin-bound. Only the latest email challenge per address is valid across deployments; delivery limits are shared. Forks are excluded.
+[GitHub Actions](../../.github/workflows/deploy.yml) builds and tests pushes to main and owner-authored PRs from this repository. Production uses https://useopenhealth.com. Cloudflare manages the apex custom domain on the openhealth-cloud Worker and redirects HTTP to HTTPS. CI disables the production workers.dev endpoint. PR 42 would run at https://42-openhealth-pr.orosz-balint-97.workers.dev until closed. Both use OpenHealth with distinct origins and secrets. Browser sessions and MCP tokens are origin-bound. Only the latest email challenge per address is valid across deployments; delivery limits are shared. Forks are excluded.
 
 **Preview writes affect production.** The [deployment config](scripts/deployment.mjs) binds the existing D1 registry and uses the production Worker’s EU TenantStore namespace. PRs exercise their dashboard and HTTP code against main’s tenant implementation. Test changes to TenantStore and Wasm locally. Review and apply compatible database migrations separately; CI never initializes storage. Closing a PR removes only its Worker. Keep repository write access restricted to trusted administrators.
 
@@ -134,7 +134,7 @@ GitHub Actions uses OPENHEALTH_ACCOUNT and OPENHEALTH_REGISTRY variables, the OP
 
 ### Invite-only browser registration
 
-Open the [dashboard](https://openhealth-cloud.orosz-balint-97.workers.dev/) in a browser. Enter the invited email and the six-digit code in the same browser. Existing owners keep their workspace. New users choose **Create workspace**. Signing out ends the current OpenHealth session.
+Open the [dashboard](https://useopenhealth.com/) in a browser. Enter the invited email and the six-digit code in the same browser. Existing owners keep their workspace. New users choose **Create workspace**. Signing out ends the current OpenHealth session.
 
 - **Invite:** Add the normalized address to `auth_invites` after confirming Cloudflare Email Sending eligibility. The free plan requires verified recipients.
 - **Provision:** Apply the registry and registration migrations before deploying. The Worker verifies the session and derives the email on the server. Registration creates an independent tenant, person and owner membership in one D1 batch. It cannot join another user's workspace. The account must be active before MCP or dashboard record requests are authorized. For a new installation, manual seeding below is optional.
@@ -152,7 +152,7 @@ The remote server is `openhealth-cloud`. In OpenCode, open `/mcps`, select it an
     "servers": {
       "openhealth-cloud": {
         "type": "remote",
-        "url": "https://openhealth-cloud.orosz-balint-97.workers.dev/mcp",
+        "url": "https://useopenhealth.com/mcp",
         "oauth": {
           "client_id": "opencode",
           "scope": "mcp",
@@ -165,7 +165,7 @@ The remote server is `openhealth-cloud`. In OpenCode, open `/mcps`, select it an
 }
 ```
 
-Reauthorize clients after switching issuers. Check discovery with `node scripts/check-oauth.mjs https://openhealth-cloud.orosz-balint-97.workers.dev/mcp https://openhealth-cloud.orosz-balint-97.workers.dev`.
+Reauthorize clients after switching issuers. Check discovery with `node scripts/check-oauth.mjs https://useopenhealth.com/mcp https://useopenhealth.com`.
 
 ## Deploy to Cloudflare using Access (alternative installation)
 

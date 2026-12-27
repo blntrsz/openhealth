@@ -29,9 +29,12 @@ test("PR deployments share production storage without taking ownership of it", (
     { ...main.durable_objects.bindings[0], script_name: main.name },
   ]);
   assert.equal(pr.migrations, undefined);
+  assert.equal(main.vars.AUTH_ORIGIN, "https://useopenhealth.com");
+  assert.equal(main.workers_dev, false);
+  assert.equal(pr.vars.AUTH_ORIGIN, "https://42-openhealth-pr.orosz-balint-97.workers.dev");
+  assert.equal(pr.workers_dev, true);
   for (const deployment of [main, pr]) {
     assert.equal(deployment.vars.AUTH_MODE, "openhealth");
-    assert.equal(deployment.vars.AUTH_ORIGIN, "https://" + deployment.name + ".orosz-balint-97.workers.dev");
     assert.equal(deployment.vars.AUTH_SECRET, undefined);
     assert.deepEqual(deployment.send_email, [
       { name: "EMAIL", allowed_sender_addresses: ["codes@login.useopenhealth.com"] },
