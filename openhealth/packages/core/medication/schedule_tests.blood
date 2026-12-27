@@ -1,0 +1,340 @@
+namespace core
+
+priv fn test_dose(amount: i64) -> Medication.Dose {
+    Medication.Dose { amount: decimal.Decimal.from_i64(amount), unit: "tablet" }
+}
+
+priv fn test_regimen(name: str, times: Vec<str>, starts: str, ends: Option<str>, zone: str) -> Medication.Regimen {
+    Medication.Regimen {
+        name: name.clone(),
+        category: .Medicine,
+        strength: .Some("500 mg"),
+        source: .Prescribed,
+        dose: test_dose(1),
+        schedule: .Daily { times: times.clone() },
+        starts_on: starts.clone(),
+        ends_on: ends.clone(),
+        time_zone: zone.clone(),
+    }
+}
+
+priv fn test_weekday_regimen(name: str, weekdays: Vec<Medication.Weekday>, times: Vec<str>,
+    starts: str, ends: Option<str>, zone: str) -> Medication.Regimen {
+    Medication.Regimen {
+        name: name.clone(),
+        category: .Supplement,
+        strength: .None,
+        source: .SelfDirected,
+        dose: test_dose(1),
+        schedule: .Weekdays { weekdays: weekdays.clone(), times: times.clone() },
+        starts_on: starts.clone(),
+        ends_on: ends.clone(),
+        time_zone: zone.clone(),
+    }
+}
+
+priv fn test_snapshot(id: str, revision: i64, effective_from: str, regimen: Medication.Regimen) -> Medication.RegimenSnapshot {
+    Medication.RegimenSnapshot {
+        id: id.clone(),
+        revision,
+        effective_from: effective_from.clone(),
+        regimen: regimen.clone(),
+    }
+}
+
+priv fn test_record(seq: i64, occ: Medication.Occurrence, id: str, state: str,
+    occurred_at: Option<str>, dose: Medication.Dose) -> Medication.RecordSnapshot {
+    let rec = Medication.Record {
+        id: id.clone(),
+        revision: 1i64,
+        state: state.clone(),
+        occurrence_id: .Some(occ.occurrence_id.clone()),
+        regimen_id: .Some(occ.regimen_id.clone()),
+        name: occ.name.clone(),
+        category: occ.category,
+        strength: occ.strength.clone(),
+        source: occ.source,
+        dose: dose.clone(),
+        occurred_at: occurred_at.clone(),
+        local_date: occ.local_date.clone(),
+        scheduled_at: .Some(occ.scheduled_at.clone()),
+        retracted: false,
+        reason: .None,
+    }
+    Medication.RecordSnapshot { seq, record: rec, occurrence: .Some(occ.clone()) }
+}
+
+test "seven day twice daily course yields fourteen occurrences and none on day eight" {
+    let regimen = test_regimen("Synthetic", ["08:00", "20:00"], "2026-01-01", .Some("2026-01-07"), "Europe/Berlin")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let items = Medication.generate_occurrences([snapshot], "2026-01-01", "2026-01-10")?
+    assert items.len() == 14u64
+    assert items[0].occurrence_id == "1:2026-01-01:08:00"
+    assert items[0].scheduled_at == "2026-01-01T08:00:00+01:00"
+    assert items[1].occurrence_id == "1:2026-01-01:20:00"
+    assert items[13].occurrence_id == "1:2026-01-07:20:00"
+    assert items[13].local_date == "2026-01-07"
+    let day_eight = 0u64
+    for item in items {
+        if item.local_date == "2026-01-08" { day_eight += 1u64 }
+    }
+    assert day_eight == 0u64
+}
+
+test "Monday Wednesday Friday schedule excludes other weekdays" {
+    let regimen = test_weekday_regimen("Weekday", [.Mon, .Wed, .Fri], ["09:00"], "2026-01-01", .Some("2026-01-11"), "UTC")
+    let snapshot = test_snapshot("2", 1, "2026-01-01", regimen)
+    let items = Medication.generate_occurrences([snapshot], "2026-01-01", "2026-01-11")?
+    assert items.len() == 4u64
+    assert items[0].local_date == "2026-01-02"
+    assert items[1].local_date == "2026-01-05"
+    assert items[2].local_date == "2026-01-07"
+    assert items[3].local_date == "2026-01-09"
+    for item in items {
+        let wd = Medication.weekday_number(item.local_date)?
+        assert wd == 1u8 || wd == 3u8 || wd == 5u8
+    }
+}
+
+test "revisions preserve past expectations and retroactive ends stop later dates" {
+    let old = test_snapshot("1", 1, "2026-01-01", test_regimen("Old", ["08:00"], "2026-01-01", .None, "UTC"))
+    let edited = test_snapshot("1", 2, "2026-01-05", test_regimen("New", ["09:00"], "2026-01-01", .None, "UTC"))
+    let items = Medication.generate_occurrences([old.clone(), edited.clone()], "2026-01-03", "2026-01-06")?
+    assert items.len() == 4u64
+    assert items[0].local_date == "2026-01-03"
+    assert items[0].name == "Old"
+    assert items[0].regimen_revision == 1i64
+    assert items[0].local_time == "08:00"
+    assert items[1].local_date == "2026-01-04"
+    assert items[1].name == "Old"
+    assert items[2].local_date == "2026-01-05"
+    assert items[2].name == "New"
+    assert items[2].regimen_revision == 2i64
+    assert items[2].local_time == "09:00"
+    assert items[3].local_date == "2026-01-06"
+
+    let ended = test_snapshot("1", 3, "2026-01-05", test_regimen("New", ["09:00"], "2026-01-01", .Some("2026-01-04"), "UTC"))
+    let after_end = Medication.generate_occurrences([old, edited, ended], "2026-01-01", "2026-01-06")?
+    assert after_end.len() == 4u64
+    assert after_end[3].local_date == "2026-01-04"
+    assert after_end[3].name == "Old"
+    assert after_end[3].local_time == "08:00"
+}
+
+test "merging outcomes preserves orphans and sets upcoming or unlogged states" {
+    let regimen = test_regimen("Synthetic", ["08:00"], "2026-01-01", .Some("2026-01-05"), "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let items = Medication.generate_occurrences([snapshot.clone()], "2026-01-01", "2026-01-05")?
+    assert items.len() == 5u64
+    let override_dose = test_dose(2)
+    let jan1 = items[0].clone()
+    let jan2 = items[1].clone()
+    let active: Vec<Medication.RecordSnapshot> = [
+        test_record(1, jan1, "10", "taken", .Some("2026-01-01T08:15:00Z"), override_dose.clone()),
+        test_record(2, jan2, "11", "skipped", .None, test_dose(1)),
+    ]
+    let orphan_base = Medication.make_occurrence(snapshot.clone(), "2026-01-03", "07:00")?
+    active.push(test_record(3, orphan_base.clone(), "12", "taken", .Some("2026-01-03T07:10:00Z"), test_dose(1)))
+    let now = Medication.validate_time("2026-01-04T12:00:00Z")?
+    let merged = Medication.merge_schedule(items, active, "2026-01-01", "2026-01-05", now)?
+    assert merged.len() == 6u64
+    let taken = 0u64
+    let skipped = 0u64
+    let unlogged = 0u64
+    let upcoming = 0u64
+    let orphan_seen = false
+    for item in merged {
+        if item.occurrence_id == "1:2026-01-01:08:00" {
+            assert item.state == "taken"
+            if item.actual_dose is .Some(d) {
+                assert d.amount == decimal.Decimal.from_i64(2)
+            } else {
+                assert false
+            }
+            assert item.record_id == .Some("10")
+            taken += 1u64
+        } else if item.occurrence_id == "1:2026-01-02:08:00" {
+            assert item.state == "skipped"
+            assert item.actual_dose.is_none()
+            skipped += 1u64
+        } else if item.occurrence_id == "1:2026-01-03:07:00" {
+            assert item.state == "taken"
+            assert item.record_id == .Some("12")
+            orphan_seen = true
+        } else if item.occurrence_id == "1:2026-01-05:08:00" {
+            assert item.state == "upcoming"
+            upcoming += 1u64
+        } else {
+            assert item.state == "unlogged"
+            unlogged += 1u64
+        }
+    }
+    assert taken == 1u64
+    assert skipped == 1u64
+    assert orphan_seen
+    assert unlogged == 2u64
+    assert upcoming == 1u64
+}
+
+test "resolving occurrence ids rejects malformed and unscheduled occurrences" {
+    let regimen = test_regimen("Synthetic", ["08:00"], "2026-01-01", .Some("2026-01-02"), "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let resolved = Medication.resolve_occurrence([snapshot.clone()], "1:2026-01-01:08:00")?
+    assert resolved.local_time == "08:00"
+    assert resolved.occurrence_id == "1:2026-01-01:08:00"
+    assert (try Medication.resolve_occurrence([snapshot.clone()], "bad")) is .Err(.InvalidOccurrence)
+    assert (try Medication.resolve_occurrence([snapshot.clone()], "1:2026-01-01:09:00")) is .Err(.NotFound)
+    assert (try Medication.resolve_occurrence([snapshot.clone()], "9:2026-01-01:08:00")) is .Err(.NotFound)
+    assert (try Medication.resolve_occurrence([snapshot], "1:2026-01-03:08:00")) is .Err(.NotFound)
+}
+
+test "recorded adherence counts elapsed outcomes only and formats percent" {
+    let regimen = test_regimen("Synthetic", ["08:00"], "2026-01-01", .Some("2026-01-10"), "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let items = Medication.generate_occurrences([snapshot.clone()], "2026-01-01", "2026-01-04")?
+    let active: Vec<Medication.RecordSnapshot> = [
+        test_record(1, items[0].clone(), "10", "taken", .Some("2026-01-01T08:05:00Z"), test_dose(1)),
+        test_record(2, items[1].clone(), "11", "taken", .Some("2026-01-02T08:05:00Z"), test_dose(1)),
+        test_record(3, items[2].clone(), "12", "skipped", .None, test_dose(1)),
+    ]
+    active.push(Medication.RecordSnapshot {
+        seq: 4,
+        record: Medication.Record {
+            id: "20",
+            revision: 1,
+            state: "taken",
+            occurrence_id: .None,
+            regimen_id: .None,
+            name: "Standalone",
+            category: .Supplement,
+            strength: .None,
+            source: .SelfDirected,
+            dose: test_dose(1),
+            occurred_at: .Some("2026-01-04T09:00:00Z"),
+            local_date: "2026-01-04",
+            scheduled_at: .None,
+            retracted: false,
+            reason: .None,
+        },
+        occurrence: .None,
+    })
+    let now = Medication.validate_time("2026-01-04T12:00:00Z")?
+    let result = Medication.compute_adherence([snapshot], active, "2026-01-01", "2026-01-10", .None, now)?
+    assert result.expected == 4u64
+    assert result.taken == 2u64
+    assert result.skipped == 1u64
+    assert result.unlogged == 1u64
+    assert result.recorded_adherence_percent == .Some("50.00")
+    assert result.courses.len() == 1u64
+    assert result.courses[0].total_expected == 10u64
+    assert result.courses[0].elapsed_expected == 4u64
+    assert result.courses[0].remaining == 6u64
+    let future = Medication.compute_adherence([test_snapshot("1", 1, "2026-01-01", test_regimen("Synthetic", ["08:00"], "2026-01-01", .Some("2026-01-10"), "UTC"))], active_for_future(), "2026-01-10", "2026-01-10", .None, now)?
+    assert future.expected == 0u64
+    assert future.recorded_adherence_percent.is_none()
+}
+
+priv fn active_for_future() -> Vec<Medication.RecordSnapshot> {
+    []
+}
+
+test "streaks ignore off days and break on skipped or unlogged expectations" {
+    let regimen = test_weekday_regimen("Weekday", [.Mon, .Wed, .Fri], ["08:00"], "2026-01-05", .Some("2026-01-21"), "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-05", regimen)
+    let items = Medication.generate_occurrences([snapshot.clone()], "2026-01-05", "2026-01-21")?
+    assert items.len() == 8u64
+    let active: Vec<Medication.RecordSnapshot> = []
+    let seq = 1i64
+    for occ in items {
+        let date = occ.local_date.clone()
+        if date == "2026-01-05" || date == "2026-01-07" || date == "2026-01-09"
+            || date == "2026-01-14" || date == "2026-01-16" || date == "2026-01-21" {
+            active.push(test_record(seq, occ.clone(), "${seq}", "taken", .Some("${date}T08:05:00Z"), test_dose(1)))
+        } else if date == "2026-01-12" {
+            active.push(test_record(seq, occ.clone(), "${seq}", "skipped", .None, test_dose(1)))
+        }
+        seq += 1i64
+    }
+    let now = Medication.validate_time("2026-01-22T12:00:00Z")?
+    let result = Medication.compute_adherence([snapshot], active, "2026-01-05", "2026-01-21", .None, now)?
+    assert result.expected == 8u64
+    assert result.taken == 6u64
+    assert result.skipped == 1u64
+    assert result.unlogged == 1u64
+    assert result.current_streak == 1u64
+    assert result.longest_streak == 3u64
+    assert result.recorded_adherence_percent == .Some("75.00")
+}
+
+test "last intake selects latest actual instant with seq tie break and regimen filter" {
+    let regimen = test_regimen("Synthetic", ["08:00"], "2026-01-01", .None, "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let items = Medication.generate_occurrences([snapshot], "2026-01-01", "2026-01-02")?
+    let active: Vec<Medication.RecordSnapshot> = [
+        test_record(1, items[0].clone(), "10", "taken", .Some("2026-01-01T08:10:00Z"), test_dose(1)),
+        test_record(2, items[1].clone(), "11", "taken", .Some("2026-01-02T08:10:00Z"), test_dose(1)),
+    ]
+    active.push(Medication.RecordSnapshot {
+        seq: 3,
+        record: Medication.Record {
+            id: "20",
+            revision: 1,
+            state: "taken",
+            occurrence_id: .None,
+            regimen_id: .None,
+            name: "Standalone",
+            category: .Supplement,
+            strength: .None,
+            source: .SelfDirected,
+            dose: test_dose(1),
+            occurred_at: .Some("2026-01-03T09:00:00Z"),
+            local_date: "2026-01-03",
+            scheduled_at: .None,
+            retracted: false,
+            reason: .None,
+        },
+        occurrence: .None,
+    })
+    let latest = Medication.last_intake(active.clone(), .None)?
+    if latest is .Some(value) {
+        assert value.record_id == "20"
+    } else {
+        assert false
+    }
+    let scoped = Medication.last_intake(active, .Some("1"))?
+    if scoped is .Some(value) {
+        assert value.record_id == "11"
+    } else {
+        assert false
+    }
+
+    let ties: Vec<Medication.RecordSnapshot> = [
+        test_record(5, items[0].clone(), "30", "taken", .Some("2026-01-02T08:10:00Z"), test_dose(1)),
+        test_record(6, items[1].clone(), "31", "taken", .Some("2026-01-02T08:10:00Z"), test_dose(1)),
+    ]
+    let tie_result = Medication.last_intake(ties, .None)?
+    if tie_result is .Some(value) {
+        assert value.record_id == "31"
+    } else {
+        assert false
+    }
+}
+
+test "course progress handles open ended regimens and status labels" {
+    let regimen = test_regimen("Open", ["08:00"], "2026-01-01", .None, "UTC")
+    let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
+    let now = Medication.validate_time("2026-01-02T12:00:00Z")?
+    let progress = Medication.course_progress([snapshot.clone()], [], now)?
+    assert progress.total_expected.is_none()
+    assert progress.elapsed_expected == 2u64
+    assert progress.taken == 0u64
+    assert progress.unlogged == 2u64
+    assert progress.remaining.is_none()
+    assert progress.recorded_adherence_percent == .Some("0.00")
+    assert Medication.regimen_status(snapshot.regimen.clone(), now)? == "active"
+    let before = Medication.validate_time("2025-12-31T12:00:00Z")?
+    let start_progress = Medication.course_progress([snapshot.clone()], [], before)?
+    assert start_progress.elapsed_expected == 0u64
+    assert start_progress.recorded_adherence_percent.is_none()
+    assert Medication.regimen_status(snapshot.regimen, before)? == "upcoming"
+}
