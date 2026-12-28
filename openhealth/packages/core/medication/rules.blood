@@ -1,0 +1,226 @@
+namespace core
+
+pub struct Medication.OccurrenceKey {
+    pub regimen_id: str,
+    pub local_date: str,
+    pub local_time: str,
+}
+
+priv fn rule_key(value: str, max_len: u64) fails { Medication.Error } {
+    if value.is_empty() || value.trim() != value || value.len() > max_len || value.trim().is_empty() || value.contains("\0") {
+        fail .InvalidInput
+    }
+}
+
+pub fn Medication.validate_person(person: str) fails { Medication.Error } {
+    rule_key(person, 256u64)?
+}
+
+pub fn Medication.validate_request(request: str) fails { Medication.Error } {
+    rule_key(request, 256u64)?
+}
+
+pub fn Medication.validate_id(id: str) fails { Medication.Error } {
+    rule_key(id, 256u64)?
+}
+
+pub fn Medication.validate_name(name: str) fails { Medication.Error } {
+    rule_key(name, 256u64)?
+}
+
+pub fn Medication.validate_strength(strength: str) fails { Medication.Error } {
+    rule_key(strength, 128u64)?
+}
+
+pub fn Medication.validate_unit(unit: str) fails { Medication.Error } {
+    rule_key(unit, 64u64)?
+}
+
+pub fn Medication.validate_reason(reason: str) fails { Medication.Error } {
+    rule_key(reason, 256u64)?
+}
+
+pub fn Medication.validate_dose(dose: Medication.Dose) fails { Medication.Error } {
+    if dose.amount.le(decimal.Decimal.ZERO) { fail .InvalidDose }
+    Medication.validate_unit(dose.unit)?
+}
+
+pub fn Medication.weekday_number_med(day: Medication.Weekday) -> u8 {
+    match day {
+        .Mon => 1u8
+        .Tue => 2u8
+        .Wed => 3u8
+        .Thu => 4u8
+        .Fri => 5u8
+        .Sat => 6u8
+        .Sun => 7u8
+    }
+}
+
+priv fn validate_times(times: Vec<str>) fails { Medication.Error } {
+    if times.is_empty() || times.len() > 8u64 { fail .InvalidSchedule }
+    let seen: Vec<str> = []
+    for value in times {
+        let _ = Medication.parse_hhmm(value) catch { _ => fail .InvalidSchedule }
+        if seen.contains(value) { fail .InvalidSchedule }
+        seen.push(value.clone())
+    }
+}
+
+pub fn Medication.validate_schedule(schedule: Medication.Schedule) fails { Medication.Error } {
+    match schedule {
+        .Daily { times } => validate_times(times)?,
+        .Weekdays { weekdays, times } => {
+            if weekdays.is_empty() || weekdays.len() > 7u64 { fail .InvalidSchedule }
+            let seen: Vec<u8> = []
+            for day in weekdays {
+                let number = Medication.weekday_number_med(day)
+                if seen.contains(number) { fail .InvalidSchedule }
+                seen.push(number)
+            }
+            validate_times(times)?
+        }
+    }
+}
+
+pub fn Medication.validate_date(date: str) fails { Medication.Error } {
+    let _ = Medication.date_days(date)?
+}
+
+pub fn Medication.validate_time(time: str) -> i64 fails { Medication.Error } {
+    let stamp = std.time.parse_rfc3339(time) catch { _ => fail .InvalidTime }
+    if time.len() < 10u64 { fail .InvalidTime }
+    let _ = Medication.parse_local_date(time[0..10].clone()) catch { _ => fail .InvalidDate }
+    stamp.ns
+}
+
+pub fn Medication.validate_date_range(from: str, to: str, max_inclusive_days: u64) fails { Medication.Error } {
+    let start = Medication.date_days(from)?
+    let end = Medication.date_days(to)?
+    if start > end { fail .InvalidDate }
+    let span = (end - start + 1i64).to_u64()
+    if span > max_inclusive_days { fail .TooLarge }
+}
+
+pub fn Medication.validate_optional_date_range(from: Option<str>, to: Option<str>, max_inclusive_days: u64) fails { Medication.Error } {
+    let start: Option<i64> = .None
+    let end: Option<i64> = .None
+    if from is .Some(value) {
+        start = .Some(Medication.date_days(value)?)
+    }
+    if to is .Some(value) {
+        end = .Some(Medication.date_days(value)?)
+    }
+    if start is .Some(a) {
+        if end is .Some(b) {
+            if a > b { fail .InvalidDate }
+            if (b - a + 1i64).to_u64() > max_inclusive_days { fail .TooLarge }
+        }
+    }
+}
+
+pub fn Medication.validate_regimen(regimen: Medication.Regimen) fails { Medication.Error } {
+    Medication.validate_name(regimen.name)?
+    if regimen.strength is .Some(value) { Medication.validate_strength(value)? }
+    Medication.validate_dose(regimen.dose)?
+    Medication.validate_schedule(regimen.schedule)?
+    let start = Medication.date_days(regimen.starts_on)?
+    if regimen.ends_on is .Some(end_text) {
+        let end = Medication.date_days(end_text)?
+        if end < start { fail .InvalidDate }
+        if (end - start + 1i64).to_u64() > 3660u64 { fail .TooLarge }
+    }
+    let _ = Medication.zone_rule(regimen.time_zone)?
+}
+
+pub fn Medication.occurrence_id(regimen_id: str, date: str, time: str) -> str {
+    "${regimen_id}:${date}:${time}"
+}
+
+pub fn Medication.parse_occurrence_id(value: str) -> Medication.OccurrenceKey fails { Medication.Error } {
+    let first = value.find(":") catch { _ => fail .InvalidOccurrence }
+    let date_start = first + 1u64
+    if date_start >= value.len() { fail .InvalidOccurrence }
+    let second = value.find_from(":", date_start) catch { _ => fail .InvalidOccurrence }
+    if second + 1u64 >= value.len() { fail .InvalidOccurrence }
+    let regimen_id = value[0..first].clone()
+    let local_date = value[date_start..second].clone()
+    let local_time = value[second + 1u64..value.len()].clone()
+    let n = std.num.parse_i64(regimen_id) catch { _ => fail .InvalidOccurrence }
+    if n < 1i64 || "$n" != regimen_id { fail .InvalidOccurrence }
+    let _ = Medication.parse_local_date(local_date) catch { _ => fail .InvalidOccurrence }
+    let _ = Medication.parse_hhmm(local_time) catch { _ => fail .InvalidOccurrence }
+    Medication.OccurrenceKey { regimen_id, local_date, local_time }
+}
+
+pub fn Medication.schedule_matches_weekday(schedule: Medication.Schedule, weekday: u8) -> bool {
+    match schedule {
+        .Daily { .. } => true
+        .Weekdays { weekdays, .. } => {
+            for day in weekdays {
+                if Medication.weekday_number_med(day) == weekday { return true }
+            }
+            false
+        }
+    }
+}
+
+pub fn Medication.format_percent(taken: u64, expected: u64) -> Option<str> {
+    if expected == 0u64 { return .None }
+    let numerator = taken * 10_000u64
+    let quotient = numerator / expected
+    let remainder = numerator % expected
+    let hundredths = if remainder * 2u64 >= expected { quotient + 1u64 } else { quotient }
+    let whole = hundredths / 100u64
+    let fraction = hundredths % 100u64
+    let fraction_text = if fraction < 10u64 { "0$fraction" } else { "$fraction" }
+    .Some("${whole}.${fraction_text}")
+}
+
+pub fn Medication.effective_from(previous: Option<str>, time_zone: str, ends_on: Option<str>, today_local: str) -> str fails { Medication.Error } {
+    let _ = Medication.zone_rule(time_zone)?
+    let _ = Medication.date_days(today_local)?
+    let candidate_base = today_local.clone()
+    let candidate = candidate_base
+    if ends_on is .Some(end_text) {
+        let _ = Medication.date_days(end_text)?
+        if std.text.cmp(end_text, today_local) is .Less {
+            candidate = Medication.add_days(end_text, 1i64)?
+        }
+    }
+    if previous is .Some(prior) {
+        let _ = Medication.date_days(prior)?
+        if std.text.cmp(candidate, prior) is .Less { return prior.clone() }
+    }
+    candidate
+}
+
+pub fn Medication.regimen_from_record(record: Medication.RegimenRecord) -> Medication.Regimen {
+    Medication.Regimen {
+        name: record.name.clone(),
+        category: record.category,
+        strength: record.strength.clone(),
+        source: record.source,
+        dose: record.dose.clone(),
+        schedule: record.schedule.clone(),
+        starts_on: record.starts_on.clone(),
+        ends_on: record.ends_on.clone(),
+        time_zone: record.time_zone.clone(),
+    }
+}
+
+pub fn Medication.record_from_regimen(id: str, revision: i64, regimen: Medication.Regimen) -> Medication.RegimenRecord {
+    Medication.RegimenRecord {
+        id: id.clone(),
+        revision,
+        name: regimen.name.clone(),
+        category: regimen.category,
+        strength: regimen.strength.clone(),
+        source: regimen.source,
+        dose: regimen.dose.clone(),
+        schedule: regimen.schedule.clone(),
+        starts_on: regimen.starts_on.clone(),
+        ends_on: regimen.ends_on.clone(),
+        time_zone: regimen.time_zone.clone(),
+    }
+}

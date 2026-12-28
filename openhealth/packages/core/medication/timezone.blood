@@ -1,0 +1,307 @@
+namespace core
+
+@derive(Copy)
+pub enum Medication.ZoneRule {
+    Fixed(i64),
+    Eu(i64, i64),
+    Us(i64, i64),
+    Australia(i64, i64),
+    NewZealand(i64, i64),
+}
+
+pub struct Medication.ZoneResolution {
+    pub ns: i64,
+    pub offset_seconds: i64,
+    pub local_date: str,
+    pub local_time: str,
+    pub rfc3339: str,
+}
+
+// Explicit, bounded IANA zone table. Unsupported names are always rejected.
+pub fn Medication.zone_rule(zone: str) -> Medication.ZoneRule fails { Medication.Error } {
+    if zone == "UTC" || zone == "Etc/UTC" || zone == "GMT" { return .Fixed(0) }
+    if zone == "Asia/Tokyo" || zone == "Asia/Seoul" { return .Fixed(9 * 3600) }
+    if zone == "Asia/Shanghai" || zone == "Asia/Hong_Kong" || zone == "Asia/Singapore" { return .Fixed(8 * 3600) }
+    if zone == "Asia/Kolkata" { return .Fixed(5 * 3600 + 1800) }
+    if zone == "Asia/Dubai" { return .Fixed(4 * 3600) }
+    if zone == "Africa/Johannesburg" { return .Fixed(2 * 3600) }
+    if zone == "Pacific/Honolulu" { return .Fixed(-10 * 3600) }
+    if zone == "America/Phoenix" { return .Fixed(-7 * 3600) }
+
+    if zone == "Europe/London" || zone == "Europe/Dublin" || zone == "Europe/Lisbon" {
+        return .Eu(0, 3600)
+    }
+    if zone == "Europe/Berlin" || zone == "Europe/Vienna" || zone == "Europe/Zurich"
+        || zone == "Europe/Paris" || zone == "Europe/Madrid" || zone == "Europe/Rome"
+        || zone == "Europe/Amsterdam" || zone == "Europe/Brussels" || zone == "Europe/Stockholm"
+        || zone == "Europe/Oslo" || zone == "Europe/Copenhagen" || zone == "Europe/Warsaw"
+        || zone == "Europe/Prague" || zone == "Europe/Budapest" || zone == "Europe/Bratislava"
+        || zone == "Europe/Ljubljana" || zone == "Europe/Zagreb" || zone == "Europe/Belgrade"
+        || zone == "Europe/Luxembourg" {
+        return .Eu(3600, 7200)
+    }
+    if zone == "Europe/Helsinki" || zone == "Europe/Athens" || zone == "Europe/Bucharest"
+        || zone == "Europe/Sofia" || zone == "Europe/Riga" || zone == "Europe/Tallinn"
+        || zone == "Europe/Vilnius" {
+        return .Eu(7200, 10800)
+    }
+
+    if zone == "America/New_York" || zone == "America/Toronto" { return .Us(-5 * 3600, -4 * 3600) }
+    if zone == "America/Chicago" { return .Us(-6 * 3600, -5 * 3600) }
+    if zone == "America/Denver" { return .Us(-7 * 3600, -6 * 3600) }
+    if zone == "America/Los_Angeles" || zone == "America/Vancouver" { return .Us(-8 * 3600, -7 * 3600) }
+    if zone == "America/Anchorage" { return .Us(-9 * 3600, -8 * 3600) }
+
+    if zone == "Australia/Sydney" || zone == "Australia/Melbourne" { return .Australia(10 * 3600, 11 * 3600) }
+    if zone == "Pacific/Auckland" { return .NewZealand(12 * 3600, 13 * 3600) }
+    fail .InvalidTimeZone
+}
+
+pub fn Medication.supported_time_zones() -> Vec<str> {
+    [
+        "UTC", "Etc/UTC", "GMT",
+        "Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Singapore",
+        "Asia/Kolkata", "Asia/Dubai", "Africa/Johannesburg", "Pacific/Honolulu", "America/Phoenix",
+        "Europe/London", "Europe/Dublin", "Europe/Lisbon",
+        "Europe/Berlin", "Europe/Vienna", "Europe/Zurich", "Europe/Paris", "Europe/Madrid",
+        "Europe/Rome", "Europe/Amsterdam", "Europe/Brussels", "Europe/Stockholm", "Europe/Oslo",
+        "Europe/Copenhagen", "Europe/Warsaw", "Europe/Prague", "Europe/Budapest",
+        "Europe/Bratislava", "Europe/Ljubljana", "Europe/Zagreb", "Europe/Belgrade",
+        "Europe/Luxembourg",
+        "Europe/Helsinki", "Europe/Athens", "Europe/Bucharest", "Europe/Sofia", "Europe/Riga",
+        "Europe/Tallinn", "Europe/Vilnius",
+        "America/New_York", "America/Toronto", "America/Chicago", "America/Denver",
+        "America/Los_Angeles", "America/Vancouver", "America/Anchorage",
+        "Australia/Sydney", "Australia/Melbourne", "Pacific/Auckland",
+    ]
+}
+
+pub fn Medication.parse_local_date(s: str) -> std.time.Date fails { Medication.Error } {
+    let date = std.time.parse_date(s) catch { _ => fail .InvalidDate }
+    if std.text.cmp(s, "2007-01-01") is .Less || std.text.cmp(s, "2099-12-31") is .Greater {
+        fail .InvalidDate
+    }
+    date
+}
+
+pub fn Medication.date_days(s: str) -> i64 fails { Medication.Error } {
+    let date = Medication.parse_local_date(s)?
+    std.time.days_from_civil(date)
+}
+
+pub fn Medication.date_from_days(days: i64) -> str fails { Medication.Error } {
+    let date = std.time.civil_from_days(days)
+    let s = std.time.format_date(date)
+    if std.text.cmp(s, "2007-01-01") is .Less || std.text.cmp(s, "2099-12-31") is .Greater {
+        fail .InvalidDate
+    }
+    s
+}
+
+pub fn Medication.add_days(date: str, n: i64) -> str fails { Medication.Error } {
+    let parsed = Medication.parse_local_date(date)?
+    let moved = std.time.add_days_checked(parsed, n)
+    let .Some(result) = moved else { fail .InvalidDate }
+    let s = std.time.format_date(result)
+    if std.text.cmp(s, "2007-01-01") is .Less || std.text.cmp(s, "2099-12-31") is .Greater {
+        fail .InvalidDate
+    }
+    s
+}
+
+pub fn Medication.weekday_number_from_days(days: i64) -> u8 {
+    let rem = (days + 3i64) % 7i64
+    let normalized = if rem < 0i64 { rem + 7i64 } else { rem }
+    (normalized + 1i64).to_u8()
+}
+
+pub fn Medication.weekday_number(date: str) -> u8 fails { Medication.Error } {
+    Medication.weekday_number_from_days(Medication.date_days(date)?)
+}
+
+pub fn Medication.parse_hhmm(s: str) -> (u64, u64) fails { Medication.Error } {
+    if s.len() != 5u64 || s.byte(2) != ':' { fail .InvalidSchedule }
+    let b0 = s.byte(0)
+    let b1 = s.byte(1)
+    let b3 = s.byte(3)
+    let b4 = s.byte(4)
+    if b0 < '0' || b0 > '9' || b1 < '0' || b1 > '9'
+        || b3 < '0' || b3 > '9' || b4 < '0' || b4 > '9' {
+        fail .InvalidSchedule
+    }
+    let hour = (b0 - '0').to_u64() * 10u64 + (b1 - '0').to_u64()
+    let minute = (b3 - '0').to_u64() * 10u64 + (b4 - '0').to_u64()
+    if hour > 23u64 || minute > 59u64 { fail .InvalidSchedule }
+    (hour, minute)
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10u64 { "0$n" } else { "$n" }
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0i64 { q - 1i64 } else { q }
+}
+
+priv fn offsets(rule: Medication.ZoneRule) -> (i64, i64) {
+    match rule {
+        .Fixed(offset) => (offset, offset)
+        .Eu(std, dst) => (std, dst)
+        .Us(std, dst) => (std, dst)
+        .Australia(std, dst) => (std, dst)
+        .NewZealand(std, dst) => (std, dst)
+    }
+}
+
+priv fn month_first_days(year: i64, month: u8) -> i64 {
+    let d = std.time.Date {
+        year: year.to_i32(),
+        month: std.time.Month(month),
+        day: std.time.Day(1),
+    }
+    std.time.days_from_civil(d)
+}
+
+priv fn first_sunday_days(year: i64, month: u8) -> i64 {
+    let first = month_first_days(year, month)
+    let wd = Medication.weekday_number_from_days(first).to_i64()
+    let delta = if wd == 7i64 { 0i64 } else { 7i64 - wd }
+    first + delta
+}
+
+priv fn nth_sunday_days(year: i64, month: u8, nth: i64) -> i64 {
+    first_sunday_days(year, month) + (nth - 1i64) * 7i64
+}
+
+priv fn last_sunday_days(year: i64, month: u8) -> i64 {
+    let first = month_first_days(year, month)
+    let dim = std.time.days_in_month(year.to_i32(), std.time.Month(month)).to_i64()
+    let last = first + dim - 1i64
+    let wd = Medication.weekday_number_from_days(last).to_i64()
+    last - (wd % 7i64)
+}
+
+priv fn start_transition_utc(rule: Medication.ZoneRule, year: i64) -> i64 {
+    match rule {
+        .Fixed(_) => 0i64
+        .Eu(_, _) => last_sunday_days(year, 3u8) * 86400i64 + 3600i64
+        .Us(std, _) => nth_sunday_days(year, 3u8, 2i64) * 86400i64 + 7200i64 - std
+        .Australia(std, _) => nth_sunday_days(year, 10u8, 1i64) * 86400i64 + 7200i64 - std
+        .NewZealand(std, _) => last_sunday_days(year, 9u8) * 86400i64 + 7200i64 - std
+    }
+}
+
+priv fn end_transition_utc(rule: Medication.ZoneRule, year: i64) -> i64 {
+    match rule {
+        .Fixed(_) => 0i64
+        .Eu(_, _) => last_sunday_days(year, 10u8) * 86400i64 + 3600i64
+        .Us(_, dst) => nth_sunday_days(year, 11u8, 1i64) * 86400i64 + 7200i64 - dst
+        .Australia(_, dst) => nth_sunday_days(year, 4u8, 1i64) * 86400i64 + 10800i64 - dst
+        .NewZealand(_, dst) => nth_sunday_days(year, 4u8, 1i64) * 86400i64 + 10800i64 - dst
+    }
+}
+
+priv fn utc_year(utc_sec: i64) -> i64 {
+    let days = floor_div(utc_sec, 86400i64)
+    let d = std.time.civil_from_days(days)
+    let s = std.time.format_date(d)
+    std.num.parse_i64(s[0..4]) catch {
+        std.Malformed { .. } => 1970i64
+        std.Overflow => 1970i64
+    }
+}
+
+priv fn is_dst_utc(rule: Medication.ZoneRule, utc_sec: i64) -> bool {
+    match rule {
+        .Fixed(_) => false
+        .Eu(_, _) | .Us(_, _) => {
+            let year = utc_year(utc_sec)
+            utc_sec >= start_transition_utc(rule, year) && utc_sec < end_transition_utc(rule, year)
+        }
+        .Australia(_, _) | .NewZealand(_, _) => {
+            let year = utc_year(utc_sec)
+            let start_prev = start_transition_utc(rule, year - 1i64)
+            let end_current = end_transition_utc(rule, year)
+            if utc_sec >= start_prev && utc_sec < end_current { return true }
+            let start_current = start_transition_utc(rule, year)
+            let end_next = end_transition_utc(rule, year + 1i64)
+            utc_sec >= start_current && utc_sec < end_next
+        }
+    }
+}
+
+priv fn offset_at_utc(rule: Medication.ZoneRule, utc_sec: i64) -> i64 {
+    let (std, dst) = offsets(rule)
+    match rule {
+        .Fixed(_) => std
+        _ => if is_dst_utc(rule, utc_sec) { dst } else { std }
+    }
+}
+
+priv fn resolve_transition(rule: Medication.ZoneRule, local_sec: i64, std: i64, dst: i64) -> (i64, i64) {
+    let utc_std = local_sec - std
+    let utc_dst = local_sec - dst
+    let std_ok = offset_at_utc(rule, utc_std) == std
+    let dst_ok = offset_at_utc(rule, utc_dst) == dst
+    if std_ok && dst_ok {
+        // Ambiguous fall-back wall time: choose the earlier instant (DST offset).
+        if utc_dst < utc_std { return (utc_dst, dst) }
+        return (utc_std, std)
+    }
+    if dst_ok { return (utc_dst, dst) }
+    if std_ok { return (utc_std, std) }
+    // Nonexistent spring-forward wall time: shift forward by the gap.
+    let gap = dst - std
+    let shifted = local_sec + gap
+    (shifted - dst, dst)
+}
+
+pub fn Medication.resolve_local(zone: str, date: str, time: str) -> Medication.ZoneResolution fails { Medication.Error } {
+    let rule = Medication.zone_rule(zone)?
+    let days = Medication.date_days(date)?
+    let (hour, minute) = Medication.parse_hhmm(time)?
+    let local_sec = days * 86400i64 + hour.to_i64() * 3600i64 + minute.to_i64() * 60i64
+    let (std, dst) = offsets(rule)
+    let (utc_sec, offset) = match rule {
+        .Fixed(_) => (local_sec - std, std)
+        _ => resolve_transition(rule, local_sec, std, dst)
+    }
+    let resolved_local_sec = utc_sec + offset
+    let resolved_days = floor_div(resolved_local_sec, 86400i64)
+    let day_sec = resolved_local_sec - resolved_days * 86400i64
+    let hh = (day_sec / 3600i64).to_u64()
+    let mm = ((day_sec % 3600i64) / 60i64).to_u64()
+    let resolved_date = Medication.date_from_days(resolved_days)?
+    let resolved_time = "${pad2(hh)}:${pad2(mm)}"
+    let sign = if offset < 0i64 { "-" } else { "+" }
+    let magnitude = if offset < 0i64 { -offset } else { offset }
+    let off_h = (magnitude / 3600i64).to_u64()
+    let off_m = ((magnitude % 3600i64) / 60i64).to_u64()
+    let rfc = "${resolved_date}T${pad2(hh)}:${pad2(mm)}:00${sign}${pad2(off_h)}:${pad2(off_m)}"
+    Medication.ZoneResolution {
+        ns: utc_sec * 1_000_000_000i64,
+        offset_seconds: offset,
+        local_date: resolved_date,
+        local_time: resolved_time,
+        rfc3339: rfc,
+    }
+}
+
+pub fn Medication.format_scheduled_at(zone: str, date: str, time: str) -> str fails { Medication.Error } {
+    Medication.resolve_local(zone, date, time)?.rfc3339
+}
+
+pub fn Medication.offset_at_epoch_ns(zone: str, ns: i64) -> i64 fails { Medication.Error } {
+    let rule = Medication.zone_rule(zone)?
+    let utc_sec = floor_div(ns, 1_000_000_000i64)
+    offset_at_utc(rule, utc_sec)
+}
+
+pub fn Medication.local_date_of_epoch_ns(zone: str, ns: i64) -> str fails { Medication.Error } {
+    let offset = Medication.offset_at_epoch_ns(zone, ns)?
+    let utc_sec = floor_div(ns, 1_000_000_000i64)
+    let local_sec = utc_sec + offset
+    let days = floor_div(local_sec, 86400i64)
+    Medication.date_from_days(days)?
+}
