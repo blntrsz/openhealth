@@ -21,6 +21,7 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
     ]
     add_lab_tools(mut tools)?
     add_meal_tools(mut tools)?
+    add_medication_tools(mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
 }
@@ -31,7 +32,11 @@ priv fn structured(raw: str) -> mcp.Tool.Result fails { mcp.Error } {
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call)
-    needs { core.weight.Weight, core.Lab, core.Meal } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } {
+    if call.name.starts_with("medication_") {
+        let _ = session.reply_tool(call.id, handle_medication(call))
+        return
+    }
     if call.name.starts_with("meal.") || call.name.starts_with("ingredient.") || call.name.starts_with("recipe.") {
         let _ = session.reply_tool(call.id, handle_food(call))
         return

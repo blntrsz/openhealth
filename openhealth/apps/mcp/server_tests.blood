@@ -1,7 +1,7 @@
 namespace openhealth.mcp
 
 priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
@@ -12,7 +12,7 @@ priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db") } {
         let session = new_session()?
         let person = r#"{"personId":"demo"}"#
         let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
@@ -42,7 +42,7 @@ priv struct LabPayload {
 }
 
 test "lab tools share a file with weight and preserve the original report on retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db") } {
         let session = new_session()?
         let person = r#"{"personId":"demo"}"#
         let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
@@ -72,7 +72,7 @@ test "lab tools share a file with weight and preserve the original report on ret
 }
 
 test "MCP meal tools preserve pinned portions and retry without double counting" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db") } {
         let session = new_session()?
         let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
         assert invoke(mut session, "ingredient.create", food)?.contains(r#""revision":1"#)
@@ -89,5 +89,206 @@ test "MCP meal tools preserve pinned portions and retry without double counting"
         assert summary.contains(r#""kcal":"32"#)
         assert invoke(mut session, "meal.log", log.replace("1/3", "1/2"))?.contains(r#""isError":true"#)
         assert invoke(mut session, "meal.list", r#"{"personId":"other"}"#)?.contains(r#""items":[]"#)
+    }
+}
+
+@derive(std.Json)
+priv struct MedicationRegimenReply {
+    priv result: MedicationRegimenResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationRegimenResult {
+    priv structured_content: core.Medication.RegimenRecord
+}
+
+@derive(std.Json)
+priv struct MedicationRecordReply {
+    priv result: MedicationRecordResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationRecordResult {
+    priv structured_content: core.Medication.Record
+}
+
+@derive(std.Json)
+priv struct MedicationScheduleReply {
+    priv result: MedicationScheduleResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationScheduleResult {
+    priv structured_content: core.Medication.OccurrenceList
+}
+
+@derive(std.Json)
+priv struct MedicationHistoryReply {
+    priv result: MedicationHistoryResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationHistoryResult {
+    priv structured_content: core.Medication.HistoryPage
+}
+
+@derive(std.Json)
+priv struct MedicationAdherenceReply {
+    priv result: MedicationAdherenceResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationAdherenceResult {
+    priv structured_content: core.Medication.Adherence
+}
+
+test "MCP list and initialize include medication tools" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db") } {
+        let session = new_session()?
+        let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
+        assert session.feed(initialize) is .None
+        let handshake = session.take_outbound()
+        assert handshake.len() == 1
+        let hello = handshake[0].bytes.to_str()?
+        assert hello.contains(r#""protocolVersion":"2025-11-25""#)
+        assert session.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) is .Some(.Initialized)
+        assert session.feed(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#) is .None
+        let outbound = session.take_outbound()
+        assert outbound.len() == 1
+        let listing = outbound[0].bytes.to_str()?
+        let names: [str; 9] = [
+            "medication_set_regimen", "medication_end_regimen", "medication_regimens",
+            "medication_record_intake", "medication_skip_dose", "medication_correct_record",
+            "medication_schedule", "medication_history", "medication_adherence",
+        ]
+        for name in names { assert listing.contains(name) }
+        assert listing.contains("weight.log")
+        assert listing.contains("lab.log")
+        assert listing.contains("meal.log")
+    }
+}
+
+test "MCP medication tools track synthetic plans, outcomes, adherence and history" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let session = new_session()?
+        let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","strength":"10 mg","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let set_reply = invoke(mut session, "medication_set_regimen", set_args)?
+        let regimen = std.json.decode<MedicationRegimenReply>(set_reply)?
+        let regimen_id = regimen.result.structured_content.id.clone()
+        assert regimen.result.structured_content.revision == 1
+        assert invoke(mut session, "medication_set_regimen", set_args)? == set_reply
+        let conflict_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Different plan","category":"medicine","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let conflict = invoke(mut session, "medication_set_regimen", conflict_args)?
+        assert conflict.contains(r#""isError":true"#)
+
+        let schedule_args = r#"{"personId":"demo","from":"2026-01-12","to":"2026-01-18"}"#
+        let schedule_reply = invoke(mut session, "medication_schedule", schedule_args)?
+        let schedule = std.json.decode<MedicationScheduleReply>(schedule_reply)?
+        assert schedule.result.structured_content.items.len() == 14
+        let first_occurrence = "$regimen_id:2026-01-12:08:00"
+        let second_occurrence = "$regimen_id:2026-01-12:20:00"
+        assert schedule.result.structured_content.items[0].occurrence_id == first_occurrence
+        assert schedule.result.structured_content.items[0].state == "unlogged"
+        assert schedule.result.structured_content.items[7].state == "upcoming"
+        assert schedule.result.structured_content.items[13].occurrence_id == "$regimen_id:2026-01-18:20:00"
+
+        let intake_args = "{\"personId\":\"demo\",\"requestId\":\"intake-1\",\"occurrenceId\":\"$first_occurrence\",\"occurredAt\":\"2026-01-12T08:05:00Z\"}"
+        let intake_reply = invoke(mut session, "medication_record_intake", intake_args)?
+        let intake = std.json.decode<MedicationRecordReply>(intake_reply)?
+        let intake_id = intake.result.structured_content.id.clone()
+        assert intake.result.structured_content.state == "taken"
+        assert intake.result.structured_content.revision == 1
+        assert intake.result.structured_content.occurrence_id == .Some(first_occurrence.clone())
+        assert intake.result.structured_content.regimen_id == .Some(regimen_id.clone())
+        assert std.json.encode(intake.result.structured_content.dose) == r#"{"amount":"10","unit":"mg"}"#
+
+        let skip_args = "{\"personId\":\"demo\",\"requestId\":\"skip-1\",\"occurrenceId\":\"$second_occurrence\"}"
+        let skip_reply = invoke(mut session, "medication_skip_dose", skip_args)?
+        let skipped = std.json.decode<MedicationRecordReply>(skip_reply)?
+        let skipped_id = skipped.result.structured_content.id.clone()
+        assert skipped.result.structured_content.state == "skipped"
+        assert skipped.result.structured_content.revision == 1
+
+        let correct_args = "{\"personId\":\"demo\",\"requestId\":\"correct-1\",\"recordId\":\"$skipped_id\",\"revision\":1,\"reason\":\"synthetic correction\",\"replacement\":{\"state\":\"taken\",\"occurredAt\":\"2026-01-12T20:05:00Z\"}}"
+        let correct_reply = invoke(mut session, "medication_correct_record", correct_args)?
+        let corrected = std.json.decode<MedicationRecordReply>(correct_reply)?
+        assert corrected.result.structured_content.revision == 2
+        assert corrected.result.structured_content.state == "taken"
+        assert corrected.result.structured_content.retracted == false
+        assert corrected.result.structured_content.occurred_at == .Some("2026-01-12T20:05:00Z")
+
+        let retract_args = "{\"personId\":\"demo\",\"requestId\":\"retract-1\",\"recordId\":\"$intake_id\",\"revision\":1,\"reason\":\"synthetic retraction\",\"replacement\":null}"
+        let retract_reply = invoke(mut session, "medication_correct_record", retract_args)?
+        let retracted = std.json.decode<MedicationRecordReply>(retract_reply)?
+        assert retracted.result.structured_content.revision == 2
+        assert retracted.result.structured_content.retracted == true
+        assert retracted.result.structured_content.reason == .Some("synthetic retraction")
+
+        let active_reply = invoke(mut session, "medication_history", r#"{"personId":"demo"}"#)?
+        let active = std.json.decode<MedicationHistoryReply>(active_reply)?
+        assert active.result.structured_content.items.len() == 1
+        assert active.result.structured_content.items[0].id == skipped_id
+        assert active.result.structured_content.items[0].revision == 2
+
+        let all_reply = invoke(mut session, "medication_history", r#"{"personId":"demo","includeRetracted":true}"#)?
+        let all_history = std.json.decode<MedicationHistoryReply>(all_reply)?
+        assert all_history.result.structured_content.items.len() == 2
+        let saw_retracted = false
+        let saw_active = false
+        for item in all_history.result.structured_content.items {
+            if item.id == intake_id { assert item.retracted == true; saw_retracted = true }
+            if item.id == skipped_id { assert item.retracted == false; saw_active = true }
+        }
+        assert saw_retracted && saw_active
+
+        assert invoke(mut session, "medication_record_intake", intake_args)? == intake_reply
+        let replay_conflict_args = "{\"personId\":\"demo\",\"requestId\":\"intake-1\",\"occurrenceId\":\"$first_occurrence\",\"occurredAt\":\"2026-01-12T08:10:00Z\"}"
+        let replay_conflict = invoke(mut session, "medication_record_intake", replay_conflict_args)?
+        assert replay_conflict.contains(r#""isError":true"#)
+
+        let adherence_reply = invoke(mut session, "medication_adherence", r#"{"personId":"demo","from":"2026-01-12","to":"2026-01-12"}"#)?
+        let adherence = std.json.decode<MedicationAdherenceReply>(adherence_reply)?
+        assert adherence.result.structured_content.expected == 2
+        assert adherence.result.structured_content.taken == 1
+        assert adherence.result.structured_content.skipped == 0
+        assert adherence.result.structured_content.unlogged == 1
+        assert adherence.result.structured_content.recorded_adherence_percent == .Some("50.00")
+        assert adherence.result.structured_content.current_streak == 0
+        assert adherence.result.structured_content.longest_streak == 0
+        let .Some(last_intake) = adherence.result.structured_content.last_intake else { assert false; return }
+        assert last_intake.record_id == skipped_id
+        assert last_intake.occurred_at == "2026-01-12T20:05:00Z"
+
+        let wider_reply = invoke(mut session, "medication_adherence", r#"{"personId":"demo","from":"2026-01-12","to":"2026-01-15"}"#)?
+        let wider = std.json.decode<MedicationAdherenceReply>(wider_reply)?
+        assert wider.result.structured_content.expected == 7
+        assert wider.result.structured_content.taken == 1
+        assert wider.result.structured_content.skipped == 0
+        assert wider.result.structured_content.unlogged == 6
+        assert wider.result.structured_content.recorded_adherence_percent == .Some("14.29")
+
+        let other_schedule = invoke(mut session, "medication_schedule", r#"{"personId":"other","from":"2026-01-12","to":"2026-01-18"}"#)?
+        let other_list = std.json.decode<MedicationScheduleReply>(other_schedule)?
+        assert other_list.result.structured_content.items.is_empty()
+        let other_history = invoke(mut session, "medication_history", r#"{"personId":"other"}"#)?
+        let other_page = std.json.decode<MedicationHistoryReply>(other_history)?
+        assert other_page.result.structured_content.items.is_empty()
+        let other_correct = invoke(mut session, "medication_correct_record", "{\"personId\":\"other\",\"requestId\":\"other-correct\",\"recordId\":\"$skipped_id\",\"revision\":2}")?
+        assert other_correct.contains(r#""isError":true"#)
+
+        let bad_dose = r#"{"personId":"demo","requestId":"bad-dose","regimen":{"name":"Bad dose","category":"medicine","source":"self_directed","dose":{"amount":"0","unit":"mg"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let bad_dose_reply = invoke(mut session, "medication_set_regimen", bad_dose)?
+        assert bad_dose_reply.contains(r#""isError":true"#)
+        assert bad_dose_reply.contains("positive dose amount")
+        let bad_zone = r#"{"personId":"demo","requestId":"bad-zone","regimen":{"name":"Bad zone","category":"medicine","source":"self_directed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"Invalid/Zone"}}"#
+        let bad_zone_reply = invoke(mut session, "medication_set_regimen", bad_zone)?
+        assert bad_zone_reply.contains(r#""isError":true"#)
+        assert bad_zone_reply.contains("time zone identifier")
     }
 }
