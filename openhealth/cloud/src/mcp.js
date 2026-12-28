@@ -77,6 +77,16 @@ function errorMessage(code) {
       return "Invalid input. Check identifiers and fields against the tool schema.";
     case "InvalidTime":
       return "Use RFC 3339 timestamps with an offset, or YYYY-MM-DD dates with from before to.";
+    case "InvalidDate":
+      return "Use valid YYYY-MM-DD dates within supported bounds, with start not after end.";
+    case "InvalidTimeZone":
+      return "Use an explicit supported IANA time zone identifier.";
+    case "InvalidDose":
+      return "Provide a positive dose amount and a nonblank dose unit.";
+    case "InvalidSchedule":
+      return "Provide 1 to 8 unique HH:MM times and valid schedule weekdays, start and end dates.";
+    case "InvalidOccurrence":
+      return "Invalid occurrenceId. Use <regimenId>:<YYYY-MM-DD>:<HH:MM>.";
     case "InvalidDecimal":
       return "Expected an exact decimal string with a dot and no exponent.";
     case "InvalidRange":
@@ -98,13 +108,13 @@ function errorMessage(code) {
     case "Overflow":
       return "Quantity exceeds decimal calculation limits.";
     case "TooLarge":
-      return "Maximum 500 observations and 512 KiB per encoded report.";
+      return "Request exceeds size, observation, date span or result limits.";
     case "NotFound":
-      return "No matching record was found for this person.";
+      return "No matching record, regimen, occurrence or report was found for this person.";
     case "Conflict":
-      return "Conflicting record or stale revision. Review the current record before retrying.";
+      return "Conflicting write, active outcome or stale revision. Review the current data before retrying.";
     case "InvalidCursor":
-      return "Invalid cursor for this person.";
+      return "Invalid cursor for this person or record stream.";
     case "Storage":
       return "Database operation failed.";
     default:

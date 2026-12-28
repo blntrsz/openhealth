@@ -109,6 +109,19 @@ async function viewResult(query, stub, person) {
       return stub.tool(person, query.view === "labs" ? "lab.list" : "lab.flagged", { cursor, limit: 25 });
     case "report":
       return stub.tool(person, "lab.get", { reportId: query.report });
+    case "medications":
+      return stub.tool(person, "medication_regimens", { status: "all" });
+    case "medicationSchedule":
+      return stub.tool(person, "medication_schedule", { from: query.start, to: query.end });
+    case "medicationHistory":
+      return stub.tool(person, "medication_history", {
+        from: query.start,
+        to: query.end,
+        cursor: query.cursor ?? null,
+        limit: 100,
+      });
+    case "medicationAdherence":
+      return stub.tool(person, "medication_adherence", { from: query.start, to: query.end });
     default:
       throw new HttpError(400, "InvalidView");
   }

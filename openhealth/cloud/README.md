@@ -32,7 +32,8 @@ openhealth/
 ```
 
 - **Tenant isolation:** each tenant gets one SQLite-backed Durable Object via `env.TENANT.jurisdiction("eu").idFromName(tenantId)`. The Worker authenticates the request, looks up the membership in D1, and selects the tenant/person on the server. The client cannot select a tenant or database. An optional `X-OpenHealth-Person` header must match one of the authenticated user's memberships.
-- **Shared tools:** [packages/tools](../packages/tools/) decodes the same 30 operations for the stdio server and the Worker. Cloud schemas omit `personId`. The Worker checks arguments against those schemas and the Durable Object injects the authenticated `personId` last. The dashboard maps its read-only views to those operations.
+- **Shared tools:** [packages/tools](../packages/tools/) decodes the same 39 operations for the stdio server and the Worker. Cloud schemas omit `personId`. The Worker checks arguments against those schemas and the Durable Object injects the authenticated `personId` last. The dashboard maps its read-only views to those operations.
+- **Medication views:** The nine `medication_*` tools run through the same Wasm dispatch and transactional Durable Object storage as the other domains. Cloud schemas omit `personId`; the Worker injects the authenticated membership's person. The read-only dashboard maps `medications`, `medicationSchedule`, `medicationHistory` and `medicationAdherence` to those tools without trusting client tenant or person identifiers.
 - **Shared event stores:** [core.Sql](../packages/core/sql.blood) separates event queries, validation, replay and nutrition calculations from database access. Local `NativeSql` uses `bsqlite`. Cloud `HostedSql` calls [one Wasm host import](src/sql.js), `env.host_sql`. The schema and queries come from Blood. The registry remains in D1.
 - **Atomicity:** One [TenantStore](src/tenant.js) owns one Wasm instance at a time. A synchronous `transactionSync` covers the entire tool invocation. A failed or malformed result throws inside the transaction. Only pure calls can be retried for buffer growth. A trap discards the instance.
 - **Wire format:** The [Wasm adapter](../packages/wasm/host.blood) sends trusted SQL and typed parameters separately. The host executes once and returns the byte length; a second call copies the pending result into guest memory. Integer columns cross the JavaScript boundary as decimal strings. The operation output buffer is 4 MiB; SQL replies are limited to 24 MiB. An oversized result fails the operation. The original 13 pure Wasm functions remain available alongside `openhealth_schema` and `openhealth_dispatch`.
@@ -55,7 +56,7 @@ npm run test:dashboard               # synthetic browser tests, no live API
 
 To refresh the cloud schemas after changing native MCP tools, run `blood build openhealth.mcp.main` from `openhealth/`, then `cd cloud && node scripts/sync-tools.mjs ../mcp`. The script starts the native server with a temporary database and removes `personId` from the generated schemas.
 
-To compare native and cloud tool results, build the native server as above and run `node scripts/check-parity.mjs ../mcp` from `openhealth/cloud`. It creates isolated synthetic stores and compares 114 operations, including cursor boundaries, adjustments, exact decimals and retries after catalog changes. Only wall-clock measurement timestamps are excluded.
+To compare native and cloud tool results, build the native server as above and run `node scripts/check-parity.mjs ../mcp` from `openhealth/cloud`. It creates isolated synthetic stores and compares 133 operations, including cursor boundaries, adjustments, exact decimals, medication schedules, records, retractions and adherence, and retries after catalog changes. Only wall-clock measurement timestamps are excluded.
 
 The test harness uses the Miniflare 4 API. Its transitive `sharp`, `undici` and `ws` versions are pinned to patched releases. Wrangler uses its own Miniflare version.
 
@@ -69,7 +70,8 @@ The Miniflare tests cover:
 - weight logging, corrections, pagination and rollback after a host failure following an insert;
 - lab exact decimal values, qualifiers, filters/search, revisions and retractions;
 - meals: ingredient catalog, density/portions, full batch yield, macros (synthetic pancakes = `269.36` kcal), replay/conflict, updates, concurrent adjustments, summaries and retraction;
-- all 30 MCP tools and protocol edge cases;
+- medications: regimen revisions, daily/weekday schedules, DST resolution, standalone and scheduled intakes, skips, corrections/retractions, replay/conflicts, adherence/streaks and dashboard views;
+- all 39 MCP tools and protocol edge cases;
 - `/api/view` responses consumed by the existing dashboard.
 
 ## OpenHealth authentication (local implementation)
@@ -203,7 +205,7 @@ Do these only after replacing placeholders and reviewing the security settings. 
 
    The first deployment applies the `new_sqlite_classes = ["TenantStore"]` migration. `wrangler.toml` expects `src/openhealth.wasm` and `public/` to exist before deploy. It sets `workers_dev = false` and `preview_urls = false`, so the Worker has no public `workers.dev` or preview URL; add the Access-protected custom domain route from step 1 before expecting traffic.
 
-6. Verify with two Access identities: unauthenticated/other-identity requests must be denied at Access, the owner must see `POST /api/view {"view":"settings"}` return `{"connected":true}`, and `https://<hostname>/mcp` must list 30 tools without any `personId` requirement. Do not expose `/health` as proof of data access; it intentionally contains no health data.
+6. Verify with two Access identities: unauthenticated/other-identity requests must be denied at Access, the owner must see `POST /api/view {"view":"settings"}` return `{"connected":true}`, and `https://<hostname>/mcp` must list 39 tools without any `personId` requirement. Do not expose `/health` as proof of data access; it intentionally contains no health data.
 
 ## Security and limits
 

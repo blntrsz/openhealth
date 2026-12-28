@@ -22,6 +22,17 @@ const report = {
   laboratory: "Synthetic", externalId: "A", collectedAt: "2026-03-01T08:00:00.000000001Z",
   observations: [{ id: "one", source: { label: "Example", value: "1.230" }, value: { type: "quantity", amount: "1.230" } }],
 };
+const medRegimen = {
+  name: "Synthetic Med",
+  category: "medicine",
+  strength: "10 mg",
+  source: "prescribed",
+  dose: { amount: "1.5", unit: "tablet" },
+  schedule: { type: "daily", times: ["08:00", "20:00"] },
+  startsOn: "2026-01-01",
+  endsOn: "2026-01-07",
+  timeZone: "Europe/Berlin",
+};
 const calls = [
   ...Array.from({ length: 101 }, (_, i) => ["weight.log", { kg: 65 + i / 10 }]),
   ["weight.adjust", { id: 1, kg: 67.125 }],
@@ -32,7 +43,72 @@ const calls = [
   ["ingredient.archive", { requestId: "archive", id: "1", revision: 1 }],
   ["meal.log", { requestId: "meal", meal }],
   ["meal.summary", { from: "2026-03-01", to: "2026-03-02", groupBy: "day" }],
+  ["medication_set_regimen", { requestId: "med-regimen", regimen: medRegimen }],
+  ["medication_set_regimen", { requestId: "med-regimen", regimen: medRegimen }],
+  ["medication_schedule", { from: "2026-01-01", to: "2026-01-08" }],
+  ["medication_record_intake", {
+    requestId: "med-intake-1",
+    occurrenceId: "1:2026-01-01:08:00",
+    occurredAt: "2026-01-01T08:05:00+01:00",
+  }],
+  ["medication_record_intake", {
+    requestId: "med-intake-1",
+    occurrenceId: "1:2026-01-01:08:00",
+    occurredAt: "2026-01-01T08:05:00+01:00",
+  }],
+  ["medication_record_intake", {
+    requestId: "med-intake-override",
+    occurrenceId: "1:2026-01-02:08:00",
+    dose: { amount: "2", unit: "tablet" },
+    occurredAt: "2026-01-02T08:10:00+01:00",
+  }],
+  ["medication_record_intake", {
+    requestId: "med-standalone",
+    occurredAt: "2026-01-02T10:00:00+01:00",
+    standalone: {
+      name: "Synthetic Vitamin D",
+      category: "supplement",
+      strength: "1000 IU",
+      source: "self_directed",
+      dose: { amount: "1", unit: "drop" },
+    },
+  }],
+  ["medication_skip_dose", { requestId: "med-skip", occurrenceId: "1:2026-01-03:20:00" }],
+  ["medication_correct_record", {
+    requestId: "med-correct-skip",
+    recordId: "3",
+    revision: 1,
+    reason: "synthetic correction",
+    replacement: { state: "skipped" },
+  }],
+  ["medication_correct_record", {
+    requestId: "med-correct-taken",
+    recordId: "3",
+    revision: 2,
+    replacement: { state: "taken", occurredAt: "2026-01-02T09:10:00Z" },
+  }],
+  ["medication_correct_record", {
+    requestId: "med-retract",
+    recordId: "3",
+    revision: 3,
+    reason: "synthetic retraction",
+  }],
+  ["medication_record_intake", {
+    requestId: "med-intake-replacement",
+    occurrenceId: "1:2026-01-02:08:00",
+    occurredAt: "2026-01-02T09:20:00Z",
+  }],
+  ["medication_history", { includeRetracted: true, limit: 100 }],
+  ["medication_history", { regimenId: "1", includeRetracted: false }],
+  ["medication_adherence", { from: "2026-01-01", to: "2026-01-07" }],
+  ["medication_regimens", {}],
+  ["medication_schedule", { from: "2026-01-01", to: "2026-01-08" }],
+  ["medication_end_regimen", { requestId: "med-end", id: "1", revision: 1, endsOn: "2026-01-05" }],
+  ["medication_schedule", { from: "2026-01-01", to: "2026-01-08" }],
 ];
+const scheduleIndex = calls.findIndex(([name, args]) =>
+  name === "medication_schedule" && args.from === "2026-01-01" && args.to === "2026-01-08",
+);
 const messages = [
   { id: 1, method: "initialize", params: {
     protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "parity", version: "1" },
@@ -65,6 +141,18 @@ try {
     const actual = await cloud.mcpCall(token, name, args);
     assert.ok(actual.structuredContent, JSON.stringify(actual));
     assert.deepEqual(normalize(actual.structuredContent), normalize(expected.result.structuredContent), name);
+    if (i === scheduleIndex) {
+      const schedule = actual.structuredContent;
+      assert.equal(schedule.items.length, 14);
+      assert.deepEqual(schedule.items.slice(0, 4).map((item) => item.scheduledAt), [
+        "2026-01-01T08:00:00+01:00",
+        "2026-01-01T20:00:00+01:00",
+        "2026-01-02T08:00:00+01:00",
+        "2026-01-02T20:00:00+01:00",
+      ]);
+      assert.ok(schedule.items.every((item) => !item.scheduledAt.endsWith("Z") && item.localDate <= "2026-01-07"));
+      assert.equal(schedule.items.some((item) => item.localDate === "2026-01-08"), false);
+    }
   }
   console.log(`${calls.length} native and cloud tool results matched`);
 } finally {
