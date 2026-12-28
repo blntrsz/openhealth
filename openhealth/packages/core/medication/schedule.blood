@@ -1,0 +1,531 @@
+namespace core
+
+pub struct Medication.RegimenSnapshot {
+    pub id: str,
+    pub revision: i64,
+    pub effective_from: str,
+    pub regimen: Medication.Regimen,
+}
+
+pub struct Medication.RecordSnapshot {
+    pub seq: i64,
+    pub record: Medication.Record,
+    pub occurrence: Option<Medication.Occurrence>,
+}
+
+@derive(Copy)
+pub struct Medication.OutcomeTally {
+    pub expected: u64,
+    pub taken: u64,
+    pub skipped: u64,
+    pub unlogged: u64,
+}
+
+priv struct MedDateEntry {
+    date: str,
+    all_taken: bool,
+}
+
+priv fn compare_regimen_ids(a: str, b: str) -> Ordering {
+    let na = std.num.parse_i64(a) catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow => 0i64
+    }
+    let nb = std.num.parse_i64(b) catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow => 0i64
+    }
+    if na < nb { return .Less }
+    if na > nb { return .Greater }
+    std.text.cmp(a, b)
+}
+
+priv fn occurrence_ns(occ: Medication.Occurrence) -> i64 fails { Medication.Error } {
+    let stamp = std.time.parse_rfc3339(occ.scheduled_at) catch { _ => fail .InvalidTime }
+    stamp.ns
+}
+
+priv fn soft_ns(text: str) -> i64 {
+    let stamp = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return 0i64 }
+    stamp.ns
+}
+
+pub fn Medication.sorted_occurrences(items: Vec<Medication.Occurrence>) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+    let out = items.clone()
+    out.sort_by(|a: Medication.Occurrence, b: Medication.Occurrence| -> Ordering {
+        let an = soft_ns(a.scheduled_at)
+        let bn = soft_ns(b.scheduled_at)
+        if an < bn { return .Less }
+        if an > bn { return .Greater }
+        std.text.cmp(a.occurrence_id, b.occurrence_id)
+    })
+    out
+}
+
+pub fn Medication.applicable_revision(snapshots: Vec<Medication.RegimenSnapshot>, date: str) -> Option<Medication.RegimenSnapshot> {
+    let best: Option<Medication.RegimenSnapshot> = .None
+    for snapshot in snapshots {
+        if std.text.cmp(snapshot.effective_from, date) is .Greater { continue }
+        let replace = if best is .Some(current) {
+            let order = std.text.cmp(snapshot.effective_from, current.effective_from)
+            order is .Greater || (order is .Equal && snapshot.revision > current.revision)
+        } else {
+            true
+        }
+        if replace { best = .Some(snapshot.clone()) }
+    }
+    best
+}
+
+pub fn Medication.make_occurrence(snapshot: Medication.RegimenSnapshot, local_date: str, local_time: str) -> Medication.Occurrence fails { Medication.Error } {
+    let resolved = Medication.resolve_local(snapshot.regimen.time_zone, local_date, local_time)?
+    let reg = snapshot.regimen
+    Medication.Occurrence {
+        occurrence_id: Medication.occurrence_id(snapshot.id, local_date, local_time),
+        regimen_id: snapshot.id.clone(),
+        regimen_revision: snapshot.revision,
+        name: reg.name.clone(),
+        category: reg.category,
+        strength: reg.strength.clone(),
+        source: reg.source,
+        dose: reg.dose.clone(),
+        local_date: local_date.clone(),
+        local_time: local_time.clone(),
+        time_zone: reg.time_zone.clone(),
+        scheduled_at: resolved.rfc3339.clone(),
+        state: "unlogged",
+        record_id: .None,
+        record_revision: .None,
+        occurred_at: .None,
+        actual_dose: .None,
+    }
+}
+
+pub fn Medication.generate_occurrences(snapshots: Vec<Medication.RegimenSnapshot>, from: str, to: str) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+    let start = Medication.date_days(from)?
+    let end = Medication.date_days(to)?
+    let items: Vec<Medication.Occurrence> = []
+    if start > end { return items }
+    let day = start
+    while day <= end {
+        let date = Medication.date_from_days(day)?
+        let chosen = Medication.applicable_revision(snapshots, date)
+        if chosen is .Some(snapshot) {
+            let reg = snapshot.regimen.clone()
+            let after_start = !(std.text.cmp(date, reg.starts_on) is .Less)
+            let before_end = if reg.ends_on is .Some(end_date) {
+                !(std.text.cmp(date, end_date) is .Greater)
+            } else {
+                true
+            }
+            if after_start && before_end {
+                let weekday = Medication.weekday_number_from_days(day)
+                if Medication.schedule_matches_weekday(reg.schedule, weekday) {
+                    let times: Vec<str> = match reg.schedule {
+                        .Daily { times } => times.clone(),
+                        .Weekdays { times, .. } => times.clone(),
+                    }
+                    for time in times {
+                        items.push(Medication.make_occurrence(snapshot, date, time)?)
+                    }
+                }
+            }
+        }
+        day += 1i64
+    }
+    items
+}
+
+pub fn Medication.resolve_occurrence(snapshots: Vec<Medication.RegimenSnapshot>, occurrence_value: str) -> Medication.Occurrence fails { Medication.Error } {
+    let key = Medication.parse_occurrence_id(occurrence_value)?
+    let timeline: Vec<Medication.RegimenSnapshot> = []
+    for snapshot in snapshots {
+        if snapshot.id == key.regimen_id { timeline.push(snapshot.clone()) }
+    }
+    if timeline.is_empty() { fail .NotFound }
+    let chosen = Medication.applicable_revision(timeline, key.local_date)
+    let .Some(snapshot) = chosen else { fail .NotFound }
+    let reg = snapshot.regimen.clone()
+    if std.text.cmp(key.local_date, reg.starts_on) is .Less { fail .NotFound }
+    if reg.ends_on is .Some(end_text) {
+        if std.text.cmp(key.local_date, end_text) is .Greater { fail .NotFound }
+    }
+    let weekday = Medication.weekday_number(key.local_date)?
+    if !Medication.schedule_matches_weekday(reg.schedule, weekday) { fail .NotFound }
+    let time_ok = match reg.schedule {
+        .Daily { times } => times.contains(key.local_time),
+        .Weekdays { times, .. } => times.contains(key.local_time),
+    }
+    if !time_ok { fail .NotFound }
+    Medication.make_occurrence(snapshot.clone(), key.local_date.clone(), key.local_time.clone())?
+}
+
+priv fn apply_outcome(occ: Medication.Occurrence, record: Medication.Record) -> Medication.Occurrence {
+    let out = occ.clone()
+    out.state = record.state.clone()
+    out.record_id = .Some(record.id.clone())
+    out.record_revision = .Some(record.revision)
+    out.occurred_at = record.occurred_at.clone()
+    if record.state == "taken" {
+        out.actual_dose = .Some(record.dose.clone())
+    } else {
+        out.actual_dose = .None
+    }
+    out
+}
+
+pub fn Medication.merge_schedule(generated: Vec<Medication.Occurrence>, active: Vec<Medication.RecordSnapshot>, from: str, to: str, now_ns: i64) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+    let _ = Medication.date_days(from)?
+    let _ = Medication.date_days(to)?
+    let active_list: Vec<Medication.RecordSnapshot> = []
+    for item in active {
+        let rec = item.record
+        if rec.retracted || (rec.state != "taken" && rec.state != "skipped") { continue }
+        active_list.push(item.clone())
+    }
+    let occ_index: Map<str, u64> = Map.new()
+    for i in 0..active_list.len() {
+        let rec = active_list[i].record
+        if rec.occurrence_id is .Some(oid) {
+            let prior = occ_index.lookup(oid)
+            let replace = if prior is .Some(prev_index) {
+                active_list[i].seq > active_list[prev_index].seq
+            } else {
+                true
+            }
+            if replace { occ_index.insert(oid.clone(), i) }
+        }
+    }
+    let used: Vec<bool> = []
+    for i in 0..active_list.len() { used.push(false) }
+    let result: Vec<Medication.Occurrence> = []
+    for generated_occ in generated {
+        let occ = generated_occ.clone()
+        let matched = occ_index.lookup(occ.occurrence_id)
+        if matched is .Some(index) {
+            used[index] = true
+            let rec = active_list[index].record.clone()
+            result.push(apply_outcome(occ, rec))
+        } else {
+            let instant = occurrence_ns(occ)?
+            if instant <= now_ns {
+                occ.state = "unlogged"
+            } else {
+                occ.state = "upcoming"
+            }
+            result.push(occ)
+        }
+    }
+    for i in 0..active_list.len() {
+        if used[i] { continue }
+        let rec = active_list[i].record.clone()
+        if rec.occurrence_id is .None { continue }
+        let maybe_occ = active_list[i].occurrence.clone()
+        if maybe_occ is .Some(base_occ) {
+            let local_date = base_occ.local_date.clone()
+            if std.text.cmp(local_date, from) is .Less || std.text.cmp(to, local_date) is .Less { continue }
+            result.push(apply_outcome(base_occ, rec))
+        }
+    }
+    Medication.sorted_occurrences(result)?
+}
+
+pub fn Medication.merge_regimen_schedule(generated: Vec<Medication.Occurrence>, active: Vec<Medication.RecordSnapshot>, regimen_id: str, from: str, to: str, now_ns: i64) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+    let scoped: Vec<Medication.RecordSnapshot> = []
+    for item in active {
+        if item.record.regimen_id is .Some(rid) {
+            if rid == regimen_id { scoped.push(item.clone()) }
+        }
+    }
+    Medication.merge_schedule(generated, scoped, from, to, now_ns)?
+}
+
+priv fn unique_regimen_ids(snapshots: Vec<Medication.RegimenSnapshot>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for snapshot in snapshots {
+        if !ids.contains(snapshot.id) { ids.push(snapshot.id.clone()) }
+    }
+    ids.sort_by(|a: str, b: str| compare_regimen_ids(a, b))
+    ids
+}
+
+priv fn timeline_for(snapshots: Vec<Medication.RegimenSnapshot>, id: str) -> Vec<Medication.RegimenSnapshot> {
+    let out: Vec<Medication.RegimenSnapshot> = []
+    for snapshot in snapshots {
+        if snapshot.id == id { out.push(snapshot.clone()) }
+    }
+    out
+}
+
+priv fn latest_snapshot(snapshots: Vec<Medication.RegimenSnapshot>) -> Option<Medication.RegimenSnapshot> {
+    let best: Option<Medication.RegimenSnapshot> = .None
+    for snapshot in snapshots {
+        let replace = if best is .Some(current) { snapshot.revision > current.revision } else { true }
+        if replace { best = .Some(snapshot.clone()) }
+    }
+    best
+}
+
+pub fn Medication.schedule_occurrences(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, from: str, to: str, regimen_id: Option<str>, now_ns: i64) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+    let start = Medication.date_days(from)?
+    let end = Medication.date_days(to)?
+    if start > end { fail .InvalidDate }
+    let ids = unique_regimen_ids(snapshots)
+    if regimen_id is .Some(filter) {
+        let found = false
+        let timeline: Vec<Medication.RegimenSnapshot> = []
+        for id in ids {
+            if id == filter {
+                found = true
+                timeline = timeline_for(snapshots, id)
+            }
+        }
+        if !found { fail .NotFound }
+        let generated = Medication.generate_occurrences(timeline, from, to)?
+        let merged = Medication.merge_regimen_schedule(generated, active, filter, from, to, now_ns)?
+        if merged.len() > 2000u64 { fail .TooLarge }
+        return merged
+    }
+    let generated: Vec<Medication.Occurrence> = []
+    for id in ids {
+        let timeline = timeline_for(snapshots, id)
+        let occs = Medication.generate_occurrences(timeline, from, to)?
+        for occ in occs { generated.push(occ.clone()) }
+        if generated.len() > 2000u64 { fail .TooLarge }
+    }
+    let merged = Medication.merge_schedule(generated, active, from, to, now_ns)?
+    if merged.len() > 2000u64 { fail .TooLarge }
+    merged
+}
+
+pub fn Medication.tally_elapsed(occurrences: Vec<Medication.Occurrence>, now_ns: i64) -> Medication.OutcomeTally fails { Medication.Error } {
+    let expected: u64 = 0u64
+    let taken: u64 = 0u64
+    let skipped: u64 = 0u64
+    let unlogged: u64 = 0u64
+    for occ in occurrences {
+        let instant = occurrence_ns(occ)?
+        if instant <= now_ns {
+            expected += 1u64
+            if occ.state == "taken" {
+                taken += 1u64
+            } else if occ.state == "skipped" {
+                skipped += 1u64
+            } else {
+                unlogged += 1u64
+            }
+        }
+    }
+    Medication.OutcomeTally { expected, taken, skipped, unlogged }
+}
+
+pub fn Medication.streaks(occurrences: Vec<Medication.Occurrence>, now_ns: i64) -> (u64, u64) fails { Medication.Error } {
+    let dates: Vec<MedDateEntry> = []
+    let index: Map<str, u64> = Map.new()
+    for occ in occurrences {
+        let instant = occurrence_ns(occ)?
+        if instant > now_ns { continue }
+        let date = occ.local_date.clone()
+        let is_taken = occ.state == "taken"
+        let existing = index.lookup(date)
+        if existing is .Some(idx) {
+            if !is_taken { dates[idx].all_taken = false }
+        } else {
+            index.insert(date.clone(), dates.len())
+            dates.push(MedDateEntry { date, all_taken: is_taken })
+        }
+    }
+    dates.sort_by(|a: MedDateEntry, b: MedDateEntry| std.text.cmp(a.date, b.date))
+    let run: u64 = 0u64
+    let longest: u64 = 0u64
+    for entry in dates {
+        if entry.all_taken {
+            run += 1u64
+            if run > longest { longest = run }
+        } else {
+            run = 0u64
+        }
+    }
+    (run, longest)
+}
+
+pub fn Medication.last_intake(active: Vec<Medication.RecordSnapshot>, regimen_id: Option<str>) -> Option<Medication.LastIntake> fails { Medication.Error } {
+    let chosen: Option<Medication.LastIntake> = .None
+    let best_ns = 0i64
+    let best_seq = 0i64
+    let found = false
+    for item in active {
+        let rec = item.record
+        if rec.retracted || rec.state != "taken" { continue }
+        if regimen_id is .Some(filter) {
+            let matches = false
+            if rec.occurrence_id is .Some(_) {
+                if rec.regimen_id is .Some(rid) {
+                    if rid == filter { matches = true }
+                }
+            }
+            if !matches { continue }
+        }
+        if rec.occurred_at is .Some(when) {
+            let stamp = std.time.parse_rfc3339(when) catch { _ => fail .InvalidTime }
+            let ns = stamp.ns
+            if !found || ns > best_ns || (ns == best_ns && item.seq > best_seq) {
+                found = true
+                best_ns = ns
+                best_seq = item.seq
+                chosen = .Some(Medication.LastIntake {
+                    record_id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    dose: rec.dose.clone(),
+                    occurred_at: when.clone(),
+                    occurrence_id: rec.occurrence_id.clone(),
+                    regimen_id: rec.regimen_id.clone(),
+                })
+            }
+        }
+    }
+    chosen
+}
+
+pub fn Medication.regimen_status(regimen: Medication.Regimen, now_ns: i64) -> str fails { Medication.Error } {
+    let today = Medication.local_date_of_epoch_ns(regimen.time_zone, now_ns)?
+    if std.text.cmp(today, regimen.starts_on) is .Less { return "upcoming" }
+    if regimen.ends_on is .Some(end_text) {
+        if std.text.cmp(today, end_text) is .Greater { return "ended" }
+    }
+    "active"
+}
+
+priv fn earliest_starts_on(snapshots: Vec<Medication.RegimenSnapshot>) -> Option<str> {
+    let earliest: Option<str> = .None
+    for snapshot in snapshots {
+        if earliest is .Some(current) {
+            if std.text.cmp(snapshot.regimen.starts_on, current) is .Less {
+                earliest = .Some(snapshot.regimen.starts_on.clone())
+            }
+        } else {
+            earliest = .Some(snapshot.regimen.starts_on.clone())
+        }
+    }
+    earliest
+}
+
+pub fn Medication.course_progress(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, now_ns: i64) -> Medication.CourseProgress fails { Medication.Error } {
+    let latest = latest_snapshot(snapshots.clone())
+    let .Some(chosen) = latest else { fail .NotFound }
+    let reg = chosen.regimen.clone()
+    let .Some(start_text) = earliest_starts_on(snapshots.clone()) else { fail .NotFound }
+    if reg.ends_on is .Some(end_text) {
+        let generated = Medication.generate_occurrences(snapshots.clone(), start_text.clone(), end_text.clone())?
+        let merged = Medication.merge_regimen_schedule(generated, active, chosen.id, start_text.clone(), end_text.clone(), now_ns)?
+        let total = merged.len()
+        let tally = Medication.tally_elapsed(merged, now_ns)?
+        let remaining = if total >= tally.expected { total - tally.expected } else { 0u64 }
+        return Medication.CourseProgress {
+            total_expected: .Some(total),
+            elapsed_expected: tally.expected,
+            taken: tally.taken,
+            skipped: tally.skipped,
+            unlogged: tally.unlogged,
+            remaining: .Some(remaining),
+            recorded_adherence_percent: Medication.format_percent(tally.taken, tally.expected),
+        }
+    }
+    let today = Medication.local_date_of_epoch_ns(reg.time_zone, now_ns)?
+    let merged: Vec<Medication.Occurrence> = []
+    if !(std.text.cmp(today, start_text) is .Less) {
+        let generated = Medication.generate_occurrences(snapshots, start_text.clone(), today)?
+        merged = Medication.merge_regimen_schedule(generated, active, chosen.id, start_text.clone(), today, now_ns)?
+    }
+    let tally = Medication.tally_elapsed(merged, now_ns)?
+    Medication.CourseProgress {
+        total_expected: .None,
+        elapsed_expected: tally.expected,
+        taken: tally.taken,
+        skipped: tally.skipped,
+        unlogged: tally.unlogged,
+        remaining: .None,
+        recorded_adherence_percent: Medication.format_percent(tally.taken, tally.expected),
+    }
+}
+
+pub fn Medication.course_view(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, now_ns: i64) -> Option<Medication.CourseView> fails { Medication.Error } {
+    let latest = latest_snapshot(snapshots.clone())
+    let .Some(chosen) = latest else { return .None }
+    if chosen.regimen.ends_on is .None { return .None }
+    let progress = Medication.course_progress(snapshots.clone(), active, now_ns)?
+    let total = match progress.total_expected { .Some(v) => v, .None => 0u64 }
+    let remaining = match progress.remaining { .Some(v) => v, .None => 0u64 }
+    let end_text = match chosen.regimen.ends_on { .Some(v) => v, .None => "" }
+    let start_text = match earliest_starts_on(snapshots) { .Some(v) => v, .None => chosen.regimen.starts_on.clone() }
+    .Some(Medication.CourseView {
+        regimen_id: chosen.id.clone(),
+        name: chosen.regimen.name.clone(),
+        starts_on: start_text,
+        ends_on: end_text.clone(),
+        total_expected: total,
+        elapsed_expected: progress.elapsed_expected,
+        taken: progress.taken,
+        skipped: progress.skipped,
+        unlogged: progress.unlogged,
+        remaining,
+        recorded_adherence_percent: progress.recorded_adherence_percent.clone(),
+    })
+}
+
+pub fn Medication.compute_adherence(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, from: str, to: str, regimen_id: Option<str>, now_ns: i64) -> Medication.Adherence fails { Medication.Error } {
+    Medication.validate_date_range(from, to, 3660u64)?
+    let ids = unique_regimen_ids(snapshots)
+    let selected_ids: Vec<str> = []
+    let found_filter = false
+    for id in ids {
+        if regimen_id is .Some(filter) {
+            if id == filter {
+                found_filter = true
+                selected_ids.push(id.clone())
+            }
+        } else {
+            selected_ids.push(id.clone())
+        }
+    }
+    if regimen_id is .Some(_) && !found_filter { fail .NotFound }
+    let generated: Vec<Medication.Occurrence> = []
+    for id in selected_ids {
+        let timeline = timeline_for(snapshots, id)
+        let occs = Medication.generate_occurrences(timeline, from, to)?
+        for occ in occs { generated.push(occ.clone()) }
+    }
+    let scoped_active: Vec<Medication.RecordSnapshot> = []
+    for item in active {
+        if regimen_id is .Some(filter) {
+            if item.record.regimen_id is .Some(rid) {
+                if rid == filter { scoped_active.push(item.clone()) }
+            }
+        } else {
+            scoped_active.push(item.clone())
+        }
+    }
+    let merged = Medication.merge_schedule(generated, scoped_active, from, to, now_ns)?
+    let tally = Medication.tally_elapsed(merged, now_ns)?
+    let (current_streak, longest_streak) = Medication.streaks(merged, now_ns)?
+    let last_intake = Medication.last_intake(active, regimen_id.clone())?
+    let courses: Vec<Medication.CourseView> = []
+    for id in selected_ids {
+        let timeline = timeline_for(snapshots, id)
+        let maybe_view = Medication.course_view(timeline, active, now_ns)?
+        if maybe_view is .Some(view) { courses.push(view.clone()) }
+    }
+    Medication.Adherence {
+        from: from.clone(),
+        to: to.clone(),
+        expected: tally.expected,
+        taken: tally.taken,
+        skipped: tally.skipped,
+        unlogged: tally.unlogged,
+        recorded_adherence_percent: Medication.format_percent(tally.taken, tally.expected),
+        current_streak,
+        longest_streak,
+        last_intake,
+        courses,
+    }
+}
