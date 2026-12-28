@@ -33,12 +33,13 @@ test "preview needs no database and only exposes settings and assets" {
         assert http.call(.Post, "/api/view", "Host: localhost:8787", "{}").status == 403
         assert post(r#"{"view":"settings"}"#).status == 200
         assert post(r#"{"view":"weight"}"#).status == 403
+        assert post(r#"{"view":"medications"}"#).status == 403
     }
 }
 
 test "dashboard only reads the configured person's current records" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"),
-        core.Lab.Sqlite("/test.db"), Profile("a"), Dashboard("/") } {
+        core.Lab.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), Profile("a"), Dashboard("/") } {
         let w = core.weight.Weight.log("a", 68.0)?
         let _ = core.weight.Weight.adjust("a", w.id, 69.0)?
         let _ = core.weight.Weight.log("b", 77.0)?
@@ -52,5 +53,118 @@ test "dashboard only reads the configured person's current records" {
         assert post(r#"{"view":"summary","start":"2026-03-01","end":"2026-03-02"}"#).status == 200
         assert post(r#"{"view":"labs"}"#).status == 200
         assert post(r#"{"view":"report","report":"1"}"#).status == 404
+    }
+}
+
+test "medication views serve the configured person's synthetic records" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"),
+        core.Lab.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), Profile("a"), Dashboard("/") } {
+        std.sys.Clock.Test.advance(std.time.seconds(1781524800))
+        let regimen = std.json.decode<core.Medication.Regimen>(r#"{
+            "name":"Synthetic daily supplement",
+            "category":"supplement",
+            "strength":"500 mg",
+            "source":"self_directed",
+            "dose":{"amount":"500","unit":"mg"},
+            "schedule":{"type":"daily","times":["08:00","20:00"]},
+            "startsOn":"2026-06-01",
+            "endsOn":"2026-06-20",
+            "timeZone":"UTC"
+        }"#)?
+        let other_regimen = std.json.decode<core.Medication.Regimen>(r#"{
+            "name":"Synthetic other-person tablet",
+            "category":"medicine",
+            "source":"prescribed",
+            "dose":{"amount":"1","unit":"tablet"},
+            "schedule":{"type":"daily","times":["09:00"]},
+            "startsOn":"2026-06-01",
+            "timeZone":"UTC"
+        }"#)?
+        let _ = core.Medication.set_regimen("a", "reg-a", .None, .None, regimen)?
+        let _ = core.Medication.set_regimen("b", "reg-b", .None, .None, other_regimen)?
+        let scheduled = core.Medication.schedule("a", "2026-06-15", "2026-06-15", .None)?
+        assert scheduled.items.len() == 2
+        let morning_id = scheduled.items[0].occurrence_id.clone()
+        let _ = core.Medication.record_intake("a", "intake-a", .Some(morning_id), .None, "2026-06-15T08:05:00+00:00", .None)?
+        let standalone = std.json.decode<core.Medication.StandaloneIntake>(r#"{
+            "name":"Synthetic other-person intake",
+            "category":"supplement",
+            "source":"unspecified",
+            "dose":{"amount":"1","unit":"tablet"}
+        }"#)?
+        let _ = core.Medication.record_intake("b", "intake-b", .None, .None, "2026-06-15T09:05:00+00:00", .Some(standalone))?
+
+        let .Text(meds_body) = post(r#"{"view":"medications"}"#).body else { assert false; return }
+        let meds = std.json.decode<core.Medication.RegimenList>(meds_body)?
+        assert meds.items.len() == 1
+        assert meds.items[0].name == "Synthetic daily supplement"
+        assert meds.items[0].status == "active"
+
+        let .Text(schedule_body) = post(r#"{"view":"medicationSchedule","start":"2026-06-15","end":"2026-06-15"}"#).body else { assert false; return }
+        let schedule = std.json.decode<core.Medication.OccurrenceList>(schedule_body)?
+        assert schedule.items.len() == 2
+        assert schedule.items[0].state == "taken"
+        assert schedule.items[1].state == "upcoming"
+
+        let .Text(history_body) = post(r#"{"view":"medicationHistory","start":"2026-06-01","end":"2026-06-30"}"#).body else { assert false; return }
+        let history = std.json.decode<core.Medication.HistoryPage>(history_body)?
+        assert history.items.len() == 1
+        assert history.items[0].state == "taken"
+        assert history.items[0].name == "Synthetic daily supplement"
+        assert history.next_cursor.is_none()
+
+        let .Text(adherence_body) = post(r#"{"view":"medicationAdherence","start":"2026-06-01","end":"2026-06-15"}"#).body else { assert false; return }
+        let adherence = std.json.decode<core.Medication.Adherence>(adherence_body)?
+        assert adherence.expected == 29
+        assert adherence.taken == 1
+        assert adherence.skipped == 0
+        assert adherence.unlogged == 28
+        assert adherence.recorded_adherence_percent == .Some("3.45")
+        assert adherence.courses.len() == 1
+        assert adherence.courses[0].total_expected == 40
+        assert adherence.courses[0].remaining == 11
+        let .Some(last) = adherence.last_intake.clone() else { assert false; return }
+        assert last.name == "Synthetic daily supplement"
+
+        assert post(r#"{"view":"medicationSchedule"}"#).status == 400
+        assert post(r#"{"view":"medicationSchedule","start":"2026-06-15"}"#).status == 400
+        assert post(r#"{"view":"medicationSchedule","start":"2026-02-30","end":"2026-03-01"}"#).status == 400
+        assert post(r#"{"view":"medicationSchedule","start":"2026-06-16","end":"2026-06-15"}"#).status == 400
+        assert post(r#"{"view":"medicationSchedule","start":"2026-01-01","end":"2027-06-01"}"#).status == 413
+        assert post(r#"{"view":"medicationHistory","start":"2026-01-01","end":"2027-01-02"}"#).status == 413
+        assert post(r#"{"view":"medicationHistory","start":"not-a-date"}"#).status == 400
+        assert post(r#"{"view":"medicationHistory","cursor":"bogus"}"#).status == 400
+        assert post(r#"{"view":"medicationAdherence"}"#).status == 400
+        assert post(r#"{"view":"medicationAdherence","start":"2026-06-01"}"#).status == 400
+        assert post(r#"{"view":"medicationAdherence","start":"2026-06-15","end":"2026-06-01"}"#).status == 400
+        assert post(r#"{"view":"medicationAdherence","start":"bad","end":"2026-06-01"}"#).status == 400
+        assert post(r#"{"view":"medicationMissing"}"#).status == 400
+        assert post(r#"{"view":"medications","personId":"b"}"#).status == 400
+    }
+}
+
+test "medication views are empty for a person with no records" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/empty-medication.db"), core.Meal.Sqlite("/empty-medication.db"),
+        core.Lab.Sqlite("/empty-medication.db"), core.Medication.Sqlite("/empty-medication.db"), Profile("nobody"), Dashboard("/") } {
+        std.sys.Clock.Test.advance(std.time.seconds(1781524800))
+        let .Text(meds_body) = post(r#"{"view":"medications"}"#).body else { assert false; return }
+        assert std.json.decode<core.Medication.RegimenList>(meds_body)?.items.is_empty()
+        let .Text(schedule_body) = post(r#"{"view":"medicationSchedule","start":"2026-06-15","end":"2026-06-15"}"#).body else { assert false; return }
+        assert std.json.decode<core.Medication.OccurrenceList>(schedule_body)?.items.is_empty()
+        let .Text(history_body) = post(r#"{"view":"medicationHistory","start":"2026-06-01","end":"2026-06-30"}"#).body else { assert false; return }
+        let history = std.json.decode<core.Medication.HistoryPage>(history_body)?
+        assert history.items.is_empty()
+        assert history.next_cursor.is_none()
+        let .Text(adherence_body) = post(r#"{"view":"medicationAdherence","start":"2026-06-01","end":"2026-06-15"}"#).body else { assert false; return }
+        let adherence = std.json.decode<core.Medication.Adherence>(adherence_body)?
+        assert adherence.expected == 0
+        assert adherence.taken == 0
+        assert adherence.skipped == 0
+        assert adherence.unlogged == 0
+        assert adherence.recorded_adherence_percent.is_none()
+        assert adherence.current_streak == 0
+        assert adherence.longest_streak == 0
+        assert adherence.last_intake.is_none()
+        assert adherence.courses.is_empty()
     }
 }
