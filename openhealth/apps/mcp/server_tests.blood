@@ -330,6 +330,7 @@ test "Hungarian catalog localizes descriptions and keeps schemas stable" {
     assert hu.contains(r#""additionalProperties":false"#)
     assert !hu.contains("Stable row identifier")
     assert hu.contains("A szedési terv neve.")
+    assert !hu.contains("Person identifier that owns the record.")
     assert !hu.contains("__")
 
     let en_session = new_session(.En)?

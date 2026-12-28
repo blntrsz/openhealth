@@ -126,6 +126,7 @@ priv fn medication_schema_with_rules(lang: Lang, required: str, fields: str, rul
             .replace("__PERSON_ID__", medication_person_id())
             .replace("__FIELDS__", fields)
     if lang is .Hu {
+        raw = raw.replace("Person identifier that owns the record.", "A rekord tulajdonosának személyazonosítója.")
         raw = raw.replace("Chosen local weekdays.", "A hét kiválasztott napjai helyi idő szerint.")
         raw = raw.replace("Current revision for optimistic concurrency.", "Aktuális verzió az egyidejű módosítások ellenőrzéséhez.")
         raw = raw.replace("Dose unit such as mg, g, mL, tablet or capsule.", "Az adag egysége, például mg, g, mL, tabletta vagy kapszula.")
