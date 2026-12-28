@@ -118,22 +118,54 @@ priv fn medication_replacement() -> str {
     s.replace("__DOSE__", medication_dose())
 }
 
-priv fn medication_schema_with_rules(required: str, fields: str, rules: str) -> mcp.Schema fails { mcp.Error } {
+priv fn medication_schema_with_rules(lang: Lang, required: str, fields: str, rules: str) -> mcp.Schema fails { mcp.Error } {
     let schema = r#"{"type":"object","additionalProperties":false__RULES__,"required":["personId"__REQUIRED__],"properties":{"personId":__PERSON_ID____FIELDS__}}"#
-    mcp.Schema.parse(
-        schema
+    let raw = schema
             .replace("__RULES__", rules)
             .replace("__REQUIRED__", required)
             .replace("__PERSON_ID__", medication_person_id())
-            .replace("__FIELDS__", fields),
-    )?
+            .replace("__FIELDS__", fields)
+    if lang is .Hu {
+        raw = raw.replace("Chosen local weekdays.", "A hét kiválasztott napjai helyi idő szerint.")
+        raw = raw.replace("Current revision for optimistic concurrency.", "Aktuális verzió az egyidejű módosítások ellenőrzéséhez.")
+        raw = raw.replace("Dose unit such as mg, g, mL, tablet or capsule.", "Az adag egysége, például mg, g, mL, tabletta vagy kapszula.")
+        raw = raw.replace("Existing regimen revision. Supply with id to replace a plan, or omit both to create one.", "A meglévő terv verziója. Cseréhez add meg az id mezővel együtt, új tervhez mindkettőt hagyd ki.")
+        raw = raw.replace("Explicit supported IANA time zone identifier such as UTC or America/New_York.", "Támogatott IANA-időzóna azonosítója, például UTC vagy America/New_York.")
+        raw = raw.replace("First included local date in YYYY-MM-DD format.", "Az első érintett helyi dátum YYYY-MM-DD formátumban.")
+        raw = raw.replace("Include retracted records when true. Defaults to false.", "Ha true, a visszavont bejegyzéseket is tartalmazza. Alapérték: false.")
+        raw = raw.replace("Inclusive end local date in YYYY-MM-DD format.", "Helyi záródátum YYYY-MM-DD formátumban, a megadott napot is beleértve.")
+        raw = raw.replace("Inclusive start local date in YYYY-MM-DD format.", "Helyi kezdő dátum, a kezdőnapot is beleértve, YYYY-MM-DD formátumban.")
+        raw = raw.replace("Independent source: prescribed, self_directed or unspecified.", "A kategóriától független eredet: prescribed, self_directed vagy unspecified.")
+        raw = raw.replace("Maximum records per page (1-100). Defaults to 100.", "Az oldalankénti bejegyzések felső határa (1–100). Alapérték: 100.")
+        raw = raw.replace("One to eight distinct local times in 24-hour HH:MM format.", "Egy–nyolc különböző helyi időpont 24 órás HH:MM formátumban.")
+        raw = raw.replace("Opaque nextCursor returned by the previous page.", "Az előző oldal által visszaadott átlátszatlan nextCursor.")
+        raw = raw.replace("Optional inclusive end date. Omit to end on the current local date in the regimen time zone.", "Nem kötelező zárónap, amely még a terv része. Ha kihagyod, a terv a saját időzónája szerinti mai nappal ér véget.")
+        raw = raw.replace("Optional inclusive end local date in YYYY-MM-DD format.", "Nem kötelező helyi záródátum YYYY-MM-DD formátumban, a megadott napot is beleértve.")
+        raw = raw.replace("Optional inclusive start local date in YYYY-MM-DD format.", "Nem kötelező helyi kezdődátum YYYY-MM-DD formátumban, a megadott napot is beleértve.")
+        raw = raw.replace("Optional last included local date in YYYY-MM-DD format.", "Az utolsó érintett helyi dátum YYYY-MM-DD formátumban. Nem kötelező.")
+        raw = raw.replace("Optional reason for the correction or retraction.", "A javítás vagy visszavonás indoka. Nem kötelező.")
+        raw = raw.replace("Optional regimen status filter. Defaults to all.", "Nem kötelező szűrő a terv állapotára. Alapérték: all.")
+        raw = raw.replace("Optional strength text such as 500 mg.", "A hatáserősség szöveges megadása, például 500 mg. Nem kötelező.")
+        raw = raw.replace("Plan or intake category: medicine or supplement.", "A terv vagy a bevétel kategóriája: medicine vagy supplement.")
+        raw = raw.replace("Positive dose amount as a number or exact decimal string.", "Pozitív adagmennyiség számként vagy pontos tizedes törtként, szöveges formában.")
+        raw = raw.replace("RFC 3339 timestamp with offset. Required for taken; omit for skipped.", "RFC 3339 szerinti időbélyeg időzóna-eltolással. A taken állapothoz kötelező, skipped esetén hagyd ki.")
+        raw = raw.replace("Record identifier returned by a previous intake or correction write.", "Egy korábbi bevétel vagy javítás rögzítésekor kapott bejegyzésazonosító.")
+        raw = raw.replace("Regimen identifier returned by medication_set_regimen.", "A medication_set_regimen által visszaadott tervazonosító.")
+        raw = raw.replace("Regimen plan name.", "A szedési terv neve.")
+        raw = raw.replace("Replacement state: taken or skipped.", "Új állapot: taken vagy skipped.")
+        raw = raw.replace("Required replay key. Identical retries return the original receipt.", "Kötelező kulcs az ismételt kérések azonosításához. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.")
+        raw = raw.replace("Stable scheduled occurrence identifier in <regimenId>:<YYYY-MM-DD>:<HH:MM> format.", "Az ütemezett adag állandó azonosítója <regimenId>:<YYYY-MM-DD>:<HH:MM> formátumban.")
+        raw = raw.replace("Standalone intake name.", "Az önállóan rögzített bevétel neve.")
+        raw = raw.replace("When the intake occurred, as an RFC 3339 timestamp with an explicit offset.", "A bevétel időpontja RFC 3339 szerinti időbélyegként, kifejezett időzóna-eltolással.")
+    }
+    mcp.Schema.parse(raw)?
 }
 
-priv fn medication_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
-    medication_schema_with_rules(required, fields, "")?
+priv fn medication_schema(lang: Lang, required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+    medication_schema_with_rules(lang, required, fields, "")?
 }
 
-priv fn add_medication_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+priv fn add_medication_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
     let regimen = medication_regimen()
     let standalone = medication_standalone()
     let replacement = medication_replacement()
@@ -178,47 +210,47 @@ priv fn add_medication_tools(mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
 
     tools.push(mcp.Tool.new(
         "medication_set_regimen",
-        "Create a medication regimen plan or replace an existing plan by id and revision. Identical requestId retries return the original receipt.",
-        medication_schema_with_rules(r#","requestId","regimen""#, set_regimen_fields, set_regimen_rules)?,
+        lang.pick("Create a medication regimen plan or replace an existing plan by id and revision. Identical requestId retries return the original receipt.", "Szedési terv létrehozása vagy cseréje az id és revision alapján. Azonos requestId esetén az eredeti visszaigazolást kapod."),
+        medication_schema_with_rules(lang, r#","requestId","regimen""#, set_regimen_fields, set_regimen_rules)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_end_regimen",
-        "Set an inclusive end date for a regimen using its current revision. Omit endsOn to end on the current local date in the regimen time zone. Identical requestId retries return the original receipt.",
-        medication_schema(r#","requestId","id","revision""#, end_regimen_fields)?,
+        lang.pick("Set an inclusive end date for a regimen using its current revision. Omit endsOn to end on the current local date in the regimen time zone. Identical requestId retries return the original receipt.", "A terv utolsó napjának beállítása az aktuális verzió alapján. Ha kihagyod az endsOn mezőt, a terv a saját időzónája szerinti mai nappal ér véget. Azonos requestId esetén az eredeti visszaigazolást kapod."),
+        medication_schema(lang, r#","requestId","id","revision""#, end_regimen_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_regimens",
-        "List medication regimen plans with status and course progress. Optional status filter defaults to all.",
-        medication_schema("", regimens_fields)?,
+        lang.pick("List medication regimen plans with status and course progress. Optional status filter defaults to all.", "Szedési tervek listája állapottal és a kúra előrehaladásával. Az állapotszűrő alapértéke all."),
+        medication_schema(lang, "", regimens_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_record_intake",
-        "Record a taken intake for an existing scheduled occurrence or as a standalone intake. Supply exactly one of occurrenceId or standalone; dose may override the planned dose only with occurrenceId. Identical requestId retries return the original receipt.",
-        medication_schema_with_rules(r#","requestId","occurredAt""#, record_intake_fields, record_intake_rules)?,
+        lang.pick("Record a taken intake for an existing scheduled occurrence or as a standalone intake. Supply exactly one of occurrenceId or standalone; dose may override the planned dose only with occurrenceId. Identical requestId retries return the original receipt.", "Bevétel rögzítése ütemezett adaghoz vagy önállóan. Az occurrenceId és a standalone közül pontosan egyet adj meg. A dose csak occurrenceId mellett írhatja felül a tervezett adagot. Azonos requestId esetén az eredeti visszaigazolást kapod."),
+        medication_schema_with_rules(lang, r#","requestId","occurredAt""#, record_intake_fields, record_intake_rules)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_skip_dose",
-        "Mark a scheduled medication occurrence as explicitly skipped. Identical requestId retries return the original receipt.",
-        medication_schema(r#","requestId","occurrenceId""#, skip_dose_fields)?,
+        lang.pick("Mark a scheduled medication occurrence as explicitly skipped. Identical requestId retries return the original receipt.", "Ütemezett adag megjelölése szándékosan kihagyottként. Azonos requestId esetén az eredeti visszaigazolást kapod."),
+        medication_schema(lang, r#","requestId","occurrenceId""#, skip_dose_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_correct_record",
-        "Correct or retract a medication record using its current revision. Omit replacement to retract and preserve history. Identical requestId retries return the original receipt.",
-        medication_schema(r#","requestId","recordId","revision""#, correct_record_fields)?,
+        lang.pick("Correct or retract a medication record using its current revision. Omit replacement to retract and preserve history. Identical requestId retries return the original receipt.", "Gyógyszerszedési bejegyzés javítása vagy visszavonása az aktuális verzió alapján. Visszavonáshoz hagyd ki a replacement mezőt. Az előzmények megmaradnak. Azonos requestId esetén az eredeti visszaigazolást kapod."),
+        medication_schema(lang, r#","requestId","recordId","revision""#, correct_record_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_schedule",
-        "List inclusive local-date scheduled occurrences with taken, skipped, unlogged or upcoming state.",
-        medication_schema(r#","from","to""#, schedule_fields)?,
+        lang.pick("List inclusive local-date scheduled occurrences with taken, skipped, unlogged or upcoming state.", "Az ütemezett adagok listája a helyi kezdő- és zárónapot is beleértve, taken, skipped, unlogged vagy upcoming állapottal."),
+        medication_schema(lang, r#","from","to""#, schedule_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_history",
-        "List medication records newest first with optional local-date, regimen and retraction filters. Pass nextCursor as cursor for the next page.",
-        medication_schema("", history_fields)?,
+        lang.pick("List medication records newest first with optional local-date, regimen and retraction filters. Pass nextCursor as cursor for the next page.", "Bejegyzések a legfrissebbel kezdve, helyi dátum, terv és visszavonás szerint szűrhetők. A következő oldalhoz add át a nextCursor értékét cursor paraméterként."),
+        medication_schema(lang, "", history_fields)?,
     ))
     tools.push(mcp.Tool.new(
         "medication_adherence",
-        "Summarize recorded adherence, streaks and course progress over an inclusive local-date range. Unlogged elapsed occurrences remain unknown.",
-        medication_schema(r#","from","to""#, adherence_fields)?,
+        lang.pick("Summarize recorded adherence, streaks and course progress over an inclusive local-date range. Unlogged elapsed occurrences remain unknown.", "A rögzített tervkövetés, a sorozatok és a kúrák előrehaladásának összesítése a helyi kezdő- és zárónapot is beleértve. A már esedékes, de nem naplózott adagok kimenetele ismeretlen marad."),
+        medication_schema(lang, r#","from","to""#, adherence_fields)?,
     ))
 }

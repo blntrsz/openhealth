@@ -32,12 +32,12 @@ const icon = (name, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
 const tile = (name, color = "") => `<span class="icon ${color}">${icon(name, 20)}</span>`
 const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-const number = (x) => Number(x).toLocaleString("en-US", { maximumFractionDigits: 2 })
+const number = (x) => Number(x).toLocaleString(locale, { maximumFractionDigits: 2 })
 const local = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 const today = () => local(new Date())
 const date = (s, year = true) =>
-  new Date(s + "T12:00").toLocaleDateString("en-US", {
+  new Date(s + "T12:00").toLocaleDateString(locale, {
     month: "short",
     day: "numeric",
     year: year ? "numeric" : undefined,
@@ -58,7 +58,7 @@ const dateTime = (s) => {
   const d = new Date(s)
   return Number.isNaN(d.getTime())
     ? String(s)
-    : d.toLocaleString("en-US", {
+    : d.toLocaleString(locale, {
         month: "short",
         day: "numeric",
         year: "numeric",
@@ -91,13 +91,326 @@ let session = "checking",
   accountCheck = 0
 const empty = (text) => `<div class="empty">${text}</div>`
 const more = (key) =>
-  data[key + "Cursor"] ? `<button class="action" data-more="${key}">Load more</button>` : ""
-const link = (key) => `<a class="link" href="#${key}">View all ${icon("arrow", 16)}</a>`
+  data[key + "Cursor"] ? `<button class="action" data-more="${key}">${esc(t("Load more"))}</button>` : ""
+const link = (key) => `<a class="link" href="#${key}">${esc(t("View all"))} ${icon("arrow", 16)}</a>`
 function open(title, html) {
   $(".dialogHead h2").textContent = title
   $("#detail").innerHTML = html
   dialog.showModal()
   dialog.scrollTop = 0
+}
+const authHu = {
+  "Sign out": "Kijelentkezés",
+  "Signing out…": "Kijelentkezés folyamatban…",
+  "Verified email": "Megerősített e-mail-cím",
+  "Checking your access": "Hozzáférésed ellenőrzése",
+  "Check your inbox": "Ellenőrizd a beérkező leveleidet",
+  "Enter your code": "Add meg a kódodat",
+  "If that address can sign in, we sent a six-digit code. It expires in 10 minutes. Enter it in this browser.": "Ha ezzel a címmel be lehet jelentkezni, elküldtünk egy hatjegyű kódot. 10 percig érvényes. Add meg ebben a böngészőben.",
+  "Email address": "E-mail-cím",
+  "Six-digit code": "Hatjegyű kód",
+  "Verifying…": "Ellenőrzés…",
+  "Verify and continue": "Ellenőrzés és folytatás",
+  "Sending…": "Küldés…",
+  "Resend code": "Kód újraküldése",
+  "Use a different email": "Másik e-mail-cím használata",
+  "OpenHealth account": "OpenHealth-fiók",
+  "Sign in": "Bejelentkezés",
+  "Enter your invited email address. We'll send a six-digit verification code.": "Add meg azt az e-mail-címedet, amelyre a meghívót kaptad. Küldünk egy hatjegyű ellenőrző kódot.",
+  "Sending code…": "Kód küldése…",
+  "Send sign-in code": "Bejelentkezési kód küldése",
+  "We only send a code if this address can access OpenHealth.": "Csak akkor küldünk kódot, ha ezzel a címmel hozzá lehet férni az OpenHealthhez.",
+  "Invitation only": "Csak meghívóval",
+  "Create your workspace": "Hozd létre a munkaterületedet",
+  "Your email is verified. Create your private workspace to start using OpenHealth.": "Az e-mail-címed ellenőrizve. Hozd létre a privát munkaterületedet, hogy elkezdd használni az OpenHealthet.",
+  "Your email was verified by Cloudflare Access. Create your private workspace to start using OpenHealth.": "Az e-mail-címedet a Cloudflare Access ellenőrizte. Hozd létre a privát munkaterületedet, hogy elkezdd használni az OpenHealthet.",
+  "Creating workspace…": "Munkaterület létrehozása…",
+  "Create workspace": "Munkaterület létrehozása",
+  "Not you?": "Nem te vagy?",
+  "Access revoked": "Hozzáférés visszavonva",
+  "Your access was revoked": "A hozzáférésed vissza lett vonva",
+  "Access for this OpenHealth account has been revoked. Contact the workspace owner if you believe this is a mistake.": "Ennek az OpenHealth-fióknak a hozzáférése vissza lett vonva. Ha úgy gondolod, hogy ez tévedés, fordulj a munkaterület tulajdonosához.",
+  "Access for this verified email has been revoked. Contact the workspace owner if you believe this is a mistake.": "Ennek az ellenőrzött e-mail-címnek a hozzáférése vissza lett vonva. Ha úgy gondolod, hogy ez tévedés, fordulj a munkaterület tulajdonosához.",
+  "Session expired": "A munkamenet lejárt",
+  "Your session has expired": "Lejárt a munkameneted",
+  "Sign in again to continue to OpenHealth.": "Jelentkezz be újra, hogy folytathasd az OpenHealth használatát.",
+  "Sign in again": "Jelentkezz be újra",
+  "Different account?": "Másik fiók?",
+  "Connection problem": "Kapcsolati probléma",
+  "Couldn't check your access": "Nem sikerült ellenőrizni a hozzáférésedet",
+  "Check your connection and try again. No records have been loaded.": "Ellenőrizd a kapcsolatodat, és próbáld újra. Nem töltődött be adat.",
+  "Try again": "Próbáld újra",
+  "Need to switch accounts?": "Másik fiókra szeretnél váltani?",
+  "Couldn't create your workspace. Check your connection and try again.": "Nem sikerült létrehozni a munkaterületedet. Ellenőrizd a kapcsolatodat, és próbáld újra.",
+  "Couldn't create your workspace. Please try again.": "Nem sikerült létrehozni a munkaterületedet. Próbáld újra.",
+  "Enter your email address.": "Add meg az e-mail-címedet.",
+  "Please wait a moment before requesting another code.": "Új kód kérése előtt várj egy kicsit.",
+  "Couldn't send a code. Check your connection and try again.": "Nem sikerült elküldeni a kódot. Ellenőrizd a kapcsolatodat, és próbáld újra.",
+  "Please check your inbox. Wait one minute between requests.": "Ellenőrizd a postafiókodat. Két kérés között várj egy percet.",
+  "Couldn't resend the code. Check your connection and try again.": "Nem sikerült újraküldeni a kódot. Ellenőrizd a kapcsolatodat, és próbáld újra.",
+  "Enter the six-digit code from your email.": "Add meg az e-mailben kapott hatjegyű kódot.",
+  "That code has expired. Request a new code.": "Ez a kód lejárt. Kérj új kódot.",
+  "That code is incorrect or has expired. Check the code and try again.": "A kód hibás vagy lejárt. Ellenőrizd a kódot, és próbáld újra.",
+  "Too many attempts. Wait a moment and try again.": "Túl sok próbálkozás. Várj egy kicsit, és próbáld újra.",
+  "Couldn't verify the code. Check your connection and try again.": "Nem sikerült ellenőrizni a kódot. Ellenőrizd a kapcsolatodat, és próbáld újra.",
+  "Please wait a moment and try again.": "Kérlek, várj egy kicsit, és próbáld újra.",
+  "Couldn't sign out. Check your connection and try again.": "Nem sikerült kijelentkezni. Ellenőrizd a kapcsolatodat, és próbáld újra.",
+}
+const dashboardHu = {
+  "Medications": "Gyógyszerek",
+  "Regimens, daily schedule, intake history and adherence.": "Szedési tervek, napi időpontok, korábbi bevételek és a terv követése.",
+  "Taken": "Bevéve",
+  "Skipped": "Kihagyva",
+  "Unlogged": "Nincs adat",
+  "Upcoming": "Közelgő",
+  "Medicine": "Gyógyszer",
+  "Supplement": "Étrend-kiegészítő",
+  "Prescribed": "Orvosi előírásra",
+  "Self-directed": "Saját döntés alapján",
+  "Unspecified": "Nincs megadva",
+  "Daily": "Naponta",
+  "Weekdays": "Kijelölt napokon",
+  "Today checklist": "Mai adagok",
+  "Checklist for {date}": "Adagok: {date}",
+  "scheduled": "tervezett adag",
+  "took": "bevett adag:",
+  "No doses scheduled for this day.": "Erre a napra nincs tervezett adag.",
+  "Active regimens": "Aktív szedési tervek",
+  "active": "aktív",
+  "{taken} of {total} doses taken": "{total} adagból {taken} bevéve",
+  "remaining": "hátralévő adag",
+  "recorded": "rögzítve",
+  "Started": "Kezdés:",
+  "No active regimens.": "Nincs aktív szedési terv.",
+  "Course progress": "A kúra előrehaladása",
+  "course": "kúra",
+  "courses": "kúra",
+  "{taken} of {total} taken": "{total} adagból {taken} bevéve",
+  "elapsed": "esedékes volt",
+  "course progress": "kúra előrehaladása",
+  "skipped": "kihagyva",
+  "unlogged": "nincs naplózva",
+  "{elapsed} of {total} elapsed doses": "{total} adagból {elapsed} már esedékes volt",
+  "No courses with an end date.": "Nincs megadott zárónapú kúra.",
+  "Recorded adherence for": "A terv követése a napló alapján:",
+  "No elapsed scheduled doses in": "Még nem volt esedékes adag ebben az időszakban:",
+  "Expected": "Tervezett",
+  "Adherence & streaks": "Tervkövetés és sorozatok",
+  "30 days": "30 nap",
+  "Current streak": "Jelenlegi sorozat",
+  "Longest streak": "Leghosszabb sorozat",
+  "day": "nap",
+  "days": "nap",
+  "Last intake": "Legutóbbi bevétel",
+  "No intakes recorded yet.": "Még nincs rögzített bevétel.",
+  "taken": "bevéve",
+  "Intake calendar": "Bevételi naptár",
+  "Intake calendar for": "Bevételi naptár:",
+  "selected day": "kiválasztott nap:",
+  "Sample daily supplement": "Napi étrend-kiegészítő (minta)",
+  "Sample weekday tablet": "Hétköznapi tabletta (minta)",
+  "Sample short course": "Rövid kúra (minta)",
+  "Sample standalone supplement": "Alkalmi étrend-kiegészítő (minta)",
+  "tablet": "tabletta",
+  "capsule": "kapszula",
+  "capsules": "kapszula",
+
+  "Greek yogurt, berries & granola": "Görög joghurt, bogyós gyümölcsök és granola",
+  "Grilled chicken & rice bowl": "Rizses tál grillezett csirkével",
+  "Apple & almond butter": "Alma és mandulavaj",
+  "Salmon with roasted vegetables": "Lazac sült zöldségekkel",
+  "Complete blood count": "Teljes vérkép",
+  "Hemoglobin": "Hemoglobin",
+  "Platelets": "Vérlemezkék",
+  "White blood cells": "Fehérvérsejtek",
+  "Lipid panel": "Lipidpanel",
+  "LDL cholesterol": "LDL-koleszterin",
+  "HDL cholesterol": "HDL-koleszterin",
+  "Triglycerides": "Trigliceridek",
+  "Metabolic panel": "Anyagcsere-panel",
+  "Glucose": "Glükóz",
+  "Sodium": "Nátrium",
+  "Potassium": "Kálium",
+  "normal": "normál",
+  "high": "magas",
+  "low": "alacsony",
+  "abnormal": "kóros",
+  "critical": "kritikus",
+  "{count} flagged result": "{count} megjelölt eredmény",
+  "Load more": "Továbbiak betöltése",
+  "View all": "Összes megtekintése",
+  "Stale request": "Elavult kérés",
+  "Session expired": "A munkamenet lejárt",
+  "Could not read records": "Nem sikerült beolvasni az adatokat",
+  "Overview": "Áttekintés",
+  "Weight": "Testsúly",
+  "Meals": "Étkezések",
+  "Lab results": "Laborleletek",
+  "Daily nutrition, weight trends and recent lab reports.": "Napi táplálkozás, testsúlytrendek és legutóbbi laborleletek.",
+  "Measurements over time, in kilograms.": "Mérések időbeli alakulása, kilogrammban.",
+  "Nutrition and meals for the selected day.": "Táplálkozás és étkezések a kiválasztott napon.",
+  "Reports by collection date and flags from your laboratory.": "Laborleletek a mintavétel dátuma és a laboratóriumi jelölések szerint.",
+  "Today": "Ma",
+  "My records": "Saját adataim",
+  "Sample data": "Mintaadatok",
+  "Unable to load records. Check the connection and database.": "Nem sikerült betölteni az adatokat. Ellenőrizd a kapcsolatot és az adatbázist.",
+  "Try again": "Próbáld újra",
+  "Reference": "Referencia",
+  "Therapeutic": "Terápiás",
+  "Interpretation": "Értelmezés",
+  "Range": "Tartomány",
+  "Low": "Alacsony",
+  "High": "Magas",
+  "Change within the selected period": "Változás a kiválasztott időszakon belül",
+  "Body weight": "Testsúly",
+  "7D": "7 nap",
+  "30D": "30 nap",
+  "90D": "90 nap",
+  "No measurements in this range. Last entry: {date}": "Ebben a tartományban nincsenek mérések. Utolsó bejegyzés: {date}",
+  "No weight measurements yet.": "Még nincsenek testsúlymérések.",
+  "Weight in kilograms over {period} days": "Testsúly kilogrammban {period} nap alatt",
+  "Protein": "Fehérje",
+  "Carbs": "Szénhidrát",
+  "Fat": "Zsír",
+  "Fiber": "Rost",
+  "Sugar": "Cukor",
+  "Saturated fat": "Telített zsír",
+  "Salt": "Só",
+  "Daily nutrition": "Napi táplálkozás",
+  "Estimated": "Becsült",
+  "Approximate energy split by macronutrient using 4, 4 and 9 kcal per gram": "Hozzávetőleges energiafelosztás makrotápanyagok szerint, grammonként 4, 4 és 9 kcal felhasználásával",
+  "No nutrition logged for this day.": "Erre a napra még nem rögzítettél tápanyagbevitelt.",
+  "Breakfast": "Reggeli",
+  "Lunch": "Ebéd",
+  "Dinner": "Vacsora",
+  "Snack": "Kisétkezés",
+  "Meal diary": "Étkezési napló",
+  "No meals on this day.": "Ezen a napon nincsenek étkezések.",
+  "Meal breakdown": "Étkezésenkénti bontás",
+  "Nutrients": "Tápanyagok",
+  "Recent labs": "Legutóbbi laborleletek",
+  "Reports": "Laborleletek",
+  "All": "Összes",
+  "Flagged": "Megjelölt",
+  "{count} result": "{count} eredmény",
+  "{count} results": "{count} eredmény",
+  "{count} flagged": "{count} megjelölt",
+  "No flagged results.": "Nincs megjelölt eredmény.",
+  "No lab reports yet.": "Még nincsenek laborleletek.",
+  "Measurement history": "Mérési előzmények",
+  "No measurements by this date.": "Eddig a dátumig nem történt mérés.",
+  "Loading report": "Laborlelet betöltése",
+  "Filter results": "Eredmények szűrése",
+  "No matching results.": "Nincs a feltételeknek megfelelő eredmény.",
+  "Report unavailable. Refresh to check for changes.": "A laborlelet nem érhető el. Frissíts az esetleges változások ellenőrzéséhez.",
+  "Retry loading more": "Továbbiak betöltésének újrapróbálása",
+  "Sign out": "Kijelentkezés",
+  "Account": "Fiók",
+  "Signed in as": "Bejelentkezve mint",
+  "Verified email": "Megerősített e-mail-cím",
+  "Showing the workspace linked to this verified account. This dashboard is read-only.": "A hitelesített fiókhoz kapcsolt munkaterület látható. Ez az irányítópult csak olvasható.",
+  "Use Refresh after logging new data.": "Új adatok rögzítése után használd a Frissítést.",
+  "Data source": "Adatforrás",
+  "Showing the profile selected on the OpenHealth server. This dashboard is read-only.": "Az OpenHealth szerveren kiválasztott profil látható. Ez az irányítópult csak olvasható.",
+  "Sample data is active. These examples are fictional.": "Jelenleg mintaadatokat látsz. A példák kitaláltak.",
+  "To view your records, restart the Blood app with <code>OPENHEALTH_DB</code> set to your database path and <code>OPENHEALTH_PERSON</code> set to your MCP person ID.": "Az adataid megtekintéséhez indítsd újra a Blood alkalmazást úgy, hogy az <code>OPENHEALTH_DB</code> az adatbázisod elérési útjára, az <code>OPENHEALTH_PERSON</code> pedig az MCP személyazonosítódra legyen beállítva.",
+}
+
+const hungarian = {
+  ...authHu,
+  ...dashboardHu,
+  "Health sections": "Egészségügyi szakaszok",
+  "Refresh data": "Adatok frissítése",
+  "Previous day": "Előző nap",
+  "Next day": "Következő nap",
+  "Select date": "Válassz dátumot",
+  "Close": "Bezárás",
+  "Language": "Nyelv",
+  "Could not save your language. Try again.": "Nem sikerült menteni a nyelvet. Próbáld újra.",
+}
+let language, locale
+function t(key, vars = {}) {
+  const text = language === "hu" && Object.hasOwn(hungarian, key) ? hungarian[key] : key
+  return text.replace(/\{(\w+)\}/g, (_, name) => vars[name] ?? "")
+}
+function setLanguage(code) {
+  language = code
+  locale = code === "hu" ? "hu-HU" : "en-US"
+  document.documentElement.lang = code
+  for (const [selector, label] of Object.entries({
+    nav: "Health sections", "#refresh": "Refresh data", "#profile": nativeHost ? "Data source" : "Account",
+    "#prev": "Previous day", "#next": "Next day", "#picker input": "Select date", ".dialogHead button": "Close",
+  })) $(selector).setAttribute("aria-label", t(label))
+  $("#refresh").title = t("Refresh data")
+}
+async function requestLanguage(code) {
+  const options = { cache: "no-store", credentials: "same-origin", redirect: "manual" }
+  if (code) {
+    options.method = "POST"
+    options.headers = { "Content-Type": "application/json", "X-OpenHealth": "write" }
+    options.body = JSON.stringify({ language: code })
+  }
+  const res = await fetch("/api/language", options)
+  if (!res.ok) throw Error()
+  const value = (await res.json()).language
+  if (!["", "en", "hu"].includes(value) || (code && value !== code)) throw Error()
+  return value
+}
+function languagePicker(container, onboarding) {
+  const group = document.createElement("section")
+  group.className = onboarding ? "authcard" : "languageSettings"
+  group.innerHTML = `${onboarding
+    ? `<h1><span lang="en">Choose your language</span><br><span lang="hu">Válassz nyelvet</span></h1>
+       <p class="authText"><span lang="en">For the dashboard and MCP.</span><br><span lang="hu">Az irányítópulthoz és az MCP-hez.</span></p>`
+    : `<h3>${t("Language")}</h3>`}
+    <div class="languageChoices">
+      <button class="action" lang="en">English</button>
+      <button class="action" lang="hu">Magyar</button>
+    </div><p class="authError" role="alert" hidden></p>`
+  container.append(group)
+  const buttons = group.querySelectorAll("button")
+  const error = group.querySelector("[role=alert]")
+  for (const button of buttons) {
+    if (!onboarding) button.setAttribute("aria-pressed", String(button.lang === language))
+    button.onclick = async () => {
+      const id = accountCheck
+      for (const el of buttons) el.disabled = true
+      error.hidden = true
+      try {
+        await requestLanguage(button.lang)
+      } catch {
+        error.textContent = t("Could not save your language. Try again.")
+        error.hidden = false
+        for (const el of buttons) el.disabled = false
+        return
+      }
+      if (id !== accountCheck) return
+      sessionChanges?.postMessage("language")
+      enterApp(button.lang)
+    }
+  }
+}
+function enterApp(code) {
+  setLanguage(code)
+  const target = authMode === "openhealth" ? authorizeTarget() : null
+  if (target) location.replace(target)
+  else activateDashboard()
+}
+async function startWorkspace() {
+  const id = ++accountCheck
+  showScreen("checking")
+  let code
+  try {
+    code = await requestLanguage()
+  } catch {
+    if (id === accountCheck) showScreen("error")
+    return
+  }
+  if (id !== accountCheck) return
+  if (code) return enterApp(code)
+  session = "language"
+  auth.replaceChildren()
+  languagePicker(auth, true)
 }
 const authExpired = (res) =>
   res.type === "opaqueredirect" || res.status === 0 || res.status === 401 || res.redirected
@@ -174,27 +487,27 @@ async function fetchAccount() {
   } catch {}
   return { kind: "error" }
 }
-function authLogoutControl(label = "Sign out") {
+function authLogoutControl(label = t("Sign out")) {
   if (authMode === "openhealth") {
     const busy = authBusy === "logout"
-    return `<button class="authLink" type="button" data-auth="logout"${busy ? " disabled" : ""}>${busy ? "Signing out…" : label}</button>`
+    return `<button class="authLink" type="button" data-auth="logout"${busy ? " disabled" : ""}>${busy ? t("Signing out…") : label}</button>`
   }
   return `<a class="authLink" href="${logoutUrl}">${label}</a>`
 }
 function authPrimaryLogout() {
   if (authMode === "openhealth") {
     const busy = authBusy === "logout"
-    return `<button class="authPrimary" type="button" data-auth="logout"${busy ? ' disabled aria-busy="true"' : ""}>${busy ? "Signing out…" : "Sign out"}</button>`
+    return `<button class="authPrimary" type="button" data-auth="logout"${busy ? ' disabled aria-busy="true"' : ""}>${busy ? t("Signing out…") : t("Sign out")}</button>`
   }
-  return `<a class="authPrimary" href="${logoutUrl}">Sign out</a>`
+  return `<a class="authPrimary" href="${logoutUrl}">${t("Sign out")}</a>`
 }
 function renderAuth(focusId = "") {
   const error = authError ? `<p class="authError" role="alert">${esc(authError)}</p>` : ""
   const email = accountEmail
-    ? `<div class="authEmail"><span>Verified email</span><strong>${esc(accountEmail)}</strong></div>`
+    ? `<div class="authEmail"><span>${t("Verified email")}</span><strong>${esc(accountEmail)}</strong></div>`
     : ""
   if (session === "checking")
-    auth.innerHTML = `<section class="authcard authSkeleton skeleton" role="status" aria-label="Checking your access" aria-live="polite">
+    auth.innerHTML = `<section class="authcard authSkeleton skeleton" role="status" aria-label="${t("Checking your access")}" aria-live="polite">
       <div aria-hidden="true">
         <span class="sk sk-authIcon"></span>
         <span class="sk sk-kicker"></span>
@@ -209,53 +522,53 @@ function renderAuth(focusId = "") {
   else if (session === "signed_out" && authStep === "code")
     auth.innerHTML = `<section class="authcard">
       <span class="authIcon">${icon("mail", 25)}</span>
-      <p class="authKicker">Check your inbox</p>
-      <h1>Enter your code</h1>
-      <p class="authText">If that address can sign in, we sent a six-digit code. It expires in 10 minutes. Enter it in this browser.</p>
-      <div class="authEmail"><span>Email address</span><strong>${esc(pendingEmail)}</strong></div>
+      <p class="authKicker">${t("Check your inbox")}</p>
+      <h1>${t("Enter your code")}</h1>
+      <p class="authText">${t("If that address can sign in, we sent a six-digit code. It expires in 10 minutes. Enter it in this browser.")}</p>
+      <div class="authEmail"><span>${t("Email address")}</span><strong>${esc(pendingEmail)}</strong></div>
       ${error}
       ${authNotice ? `<p class="authNotice" role="status">${esc(authNotice)}</p>` : ""}
       <form method="post" class="authForm" data-auth-form="verify">
-        <label for="auth-code">Six-digit code</label>
+        <label for="auth-code">${t("Six-digit code")}</label>
         <input id="auth-code" name="code" class="authCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required value="${esc(codeDraft)}"${authBusy ? " disabled" : ""} />
-        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "verify" ? "Verifying…" : "Verify and continue"}</button>
+        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "verify" ? t("Verifying…") : t("Verify and continue")}</button>
       </form>
       <div class="authActions">
-        <button class="authLink" type="button" data-auth="resend"${authBusy ? " disabled" : ""}>${authBusy === "resend" ? "Sending…" : "Resend code"}</button>
-        <button class="authLink" type="button" data-auth="change-email"${authBusy ? " disabled" : ""}>Use a different email</button>
+        <button class="authLink" type="button" data-auth="resend"${authBusy ? " disabled" : ""}>${authBusy === "resend" ? t("Sending…") : t("Resend code")}</button>
+        <button class="authLink" type="button" data-auth="change-email"${authBusy ? " disabled" : ""}>${t("Use a different email")}</button>
       </div>
     </section>`
   else if (session === "signed_out")
     auth.innerHTML = `<section class="authcard">
       <span class="authIcon">${icon("shield", 25)}</span>
-      <p class="authKicker">OpenHealth account</p>
-      <h1>Sign in</h1>
-      <p class="authText">Enter your invited email address. We'll send a six-digit verification code.</p>
+      <p class="authKicker">${t("OpenHealth account")}</p>
+      <h1>${t("Sign in")}</h1>
+      <p class="authText">${t("Enter your invited email address. We'll send a six-digit verification code.")}</p>
       ${error}
       <form method="post" class="authForm" data-auth-form="email">
-        <label for="auth-email">Email address</label>
+        <label for="auth-email">${t("Email address")}</label>
         <input id="auth-email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" required value="${esc(pendingEmail)}"${authBusy ? " disabled" : ""} />
-        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "email" ? "Sending code…" : "Send sign-in code"}</button>
+        <button class="authPrimary" type="submit"${authBusy ? ' disabled aria-busy="true"' : ""}>${authBusy === "email" ? t("Sending code…") : t("Send sign-in code")}</button>
       </form>
-      <p class="authFine">We only send a code if this address can access OpenHealth.</p>
+      <p class="authFine">${t("We only send a code if this address can access OpenHealth.")}</p>
     </section>`
   else if (session === "invited")
     auth.innerHTML = `<section class="authcard">
       <span class="authIcon">${icon("shield", 25)}</span>
-      <p class="authKicker">Invitation only</p>
-      <h1>Create your workspace</h1>
-      <p class="authText">${authMode === "openhealth" ? "Your email is verified. Create your private workspace to start using OpenHealth." : "Your email was verified by Cloudflare Access. Create your private workspace to start using OpenHealth."}</p>
+      <p class="authKicker">${t("Invitation only")}</p>
+      <h1>${t("Create your workspace")}</h1>
+      <p class="authText">${authMode === "openhealth" ? t("Your email is verified. Create your private workspace to start using OpenHealth.") : t("Your email was verified by Cloudflare Access. Create your private workspace to start using OpenHealth.")}</p>
       ${email}
       ${error}
-      <button class="authPrimary" type="button" data-auth="register"${authBusy === "register" ? ' disabled aria-busy="true"' : ""}>${authBusy === "register" ? "Creating workspace…" : "Create workspace"}</button>
-      <div class="authFoot"><span>Not you?</span>${authLogoutControl()}</div>
+      <button class="authPrimary" type="button" data-auth="register"${authBusy === "register" ? ' disabled aria-busy="true"' : ""}>${authBusy === "register" ? t("Creating workspace…") : t("Create workspace")}</button>
+      <div class="authFoot"><span>${t("Not you?")}</span>${authLogoutControl()}</div>
     </section>`
   else if (session === "revoked")
     auth.innerHTML = `<section class="authcard">
       <span class="authIcon warn">${icon("lock", 25)}</span>
-      <p class="authKicker">Access revoked</p>
-      <h1>Your access was revoked</h1>
-      <p class="authText">${authMode === "openhealth" ? "Access for this OpenHealth account has been revoked. Contact the workspace owner if you believe this is a mistake." : "Access for this verified email has been revoked. Contact the workspace owner if you believe this is a mistake."}</p>
+      <p class="authKicker">${t("Access revoked")}</p>
+      <h1>${t("Your access was revoked")}</h1>
+      <p class="authText">${authMode === "openhealth" ? t("Access for this OpenHealth account has been revoked. Contact the workspace owner if you believe this is a mistake.") : t("Access for this verified email has been revoked. Contact the workspace owner if you believe this is a mistake.")}</p>
       ${email}
       ${error}
       ${authPrimaryLogout()}
@@ -265,31 +578,44 @@ function renderAuth(focusId = "") {
       authMode === "openhealth"
         ? `<section class="authcard">
       <span class="authIcon">${icon("lock", 25)}</span>
-      <p class="authKicker">Session expired</p>
-      <h1>Your session has expired</h1>
-      <p class="authText">Sign in again to continue to OpenHealth.</p>
+      <p class="authKicker">${t("Session expired")}</p>
+      <h1>${t("Your session has expired")}</h1>
+      <p class="authText">${t("Sign in again to continue to OpenHealth.")}</p>
       ${error}
-      <button class="authPrimary" type="button" data-auth="signin-again">Sign in again</button>
-      <div class="authFoot"><span>Different account?</span>${authLogoutControl()}</div>
+      <button class="authPrimary" type="button" data-auth="signin-again">${t("Sign in again")}</button>
+      <div class="authFoot"><span>${t("Different account?")}</span>${authLogoutControl()}</div>
     </section>`
         : `<section class="authcard">
       <span class="authIcon">${icon("lock", 25)}</span>
-      <p class="authKicker">Session expired</p>
-      <h1>Your session has expired</h1>
-      <p class="authText">Sign in again to continue to OpenHealth.</p>
-      <a class="authPrimary" href="/">Sign in again</a>
-      <div class="authFoot"><span>Different account?</span><a class="authLink" href="${logoutUrl}">Sign out</a></div>
+      <p class="authKicker">${t("Session expired")}</p>
+      <h1>${t("Your session has expired")}</h1>
+      <p class="authText">${t("Sign in again to continue to OpenHealth.")}</p>
+      <a class="authPrimary" href="/">${t("Sign in again")}</a>
+      <div class="authFoot"><span>${t("Different account?")}</span><a class="authLink" href="${logoutUrl}">${t("Sign out")}</a></div>
     </section>`
   else
     auth.innerHTML = `<section class="authcard">
       <span class="authIcon warn">${icon("refresh", 25)}</span>
-      <p class="authKicker">Connection problem</p>
-      <h1>Couldn't check your access</h1>
-      <p class="authText">Check your connection and try again. No records have been loaded.</p>
+      <p class="authKicker">${t("Connection problem")}</p>
+      <h1>${t("Couldn't check your access")}</h1>
+      <p class="authText">${t("Check your connection and try again. No records have been loaded.")}</p>
       ${error}
-      <button class="authPrimary" type="button" data-auth="retry">Try again</button>
-      <div class="authFoot"><span>Need to switch accounts?</span>${authLogoutControl()}</div>
+      <button class="authPrimary" type="button" data-auth="retry">${t("Try again")}</button>
+      <div class="authFoot"><span>${t("Need to switch accounts?")}</span>${authLogoutControl()}</div>
     </section>`
+  if (session === "signed_out" || session === "invited") {
+    const toggle = document.createElement("button")
+    toggle.className = "authLink"
+    toggle.lang = language === "hu" ? "en" : "hu"
+    toggle.textContent = language === "hu" ? "English" : "Magyar"
+    toggle.disabled = Boolean(authBusy)
+    toggle.onclick = () => {
+      setLanguage(toggle.lang)
+      authError = authNotice = ""
+      renderAuth()
+    }
+    auth.append(toggle)
+  }
   if (focusId) {
     const input = document.getElementById(focusId)
     if (input && !input.disabled) input.focus()
@@ -344,7 +670,7 @@ async function checkAccount() {
   if (result.kind === "local") {
     authMode = "local"
     nativeHost = true
-    activateDashboard()
+    await startWorkspace()
   } else if (result.kind === "signed_out") {
     authMode = "openhealth"
     nativeHost = false
@@ -355,12 +681,7 @@ async function checkAccount() {
     authMode = result.auth === "openhealth" ? "openhealth" : "access"
     if (typeof result.email === "string") accountEmail = result.email
     if (result.status === "active") {
-      const target = authMode === "openhealth" ? authorizeTarget() : null
-      if (target) {
-        location.replace(target)
-        return result
-      }
-      activateDashboard()
+      await startWorkspace()
     } else showScreen(result.status)
   } else if (result.kind === "expired") showScreen("expired")
   else showScreen("error")
@@ -381,7 +702,7 @@ async function register() {
       redirect: "manual",
     })
   } catch {
-    showScreen("invited", "Couldn't create your workspace. Check your connection and try again.")
+    showScreen("invited", t("Couldn't create your workspace. Check your connection and try again."))
     return
   }
   if (authExpired(res)) {
@@ -393,7 +714,7 @@ async function register() {
     return
   }
   if (!res.ok) {
-    showScreen("invited", "Couldn't create your workspace. Please try again.")
+    showScreen("invited", t("Couldn't create your workspace. Please try again."))
     return
   }
   let body
@@ -401,23 +722,18 @@ async function register() {
     body = await res.json()
   } catch {}
   if (!body || body.status !== "active") {
-    showScreen("invited", "Couldn't create your workspace. Please try again.")
+    showScreen("invited", t("Couldn't create your workspace. Please try again."))
     return
   }
   if (typeof body.email === "string") accountEmail = body.email
   authBusy = ""
-  const target = authMode === "openhealth" ? authorizeTarget() : null
-  if (target) {
-    location.replace(target)
-    return
-  }
-  activateDashboard()
+  await startWorkspace()
 }
 async function submitEmail() {
   const input = $("#auth-email")
   const email = (input ? input.value : pendingEmail).trim()
   if (!email) {
-    authError = "Enter your email address."
+    authError = t("Enter your email address.")
     renderAuth("auth-email")
     return
   }
@@ -438,8 +754,8 @@ async function submitEmail() {
   }
   authError =
     res?.status === 429
-      ? "Please wait a moment before requesting another code."
-      : "Couldn't send a code. Check your connection and try again."
+      ? t("Please wait a moment before requesting another code.")
+      : t("Couldn't send a code. Check your connection and try again.")
   renderAuth("auth-email")
 }
 async function resendCode() {
@@ -452,21 +768,21 @@ async function resendCode() {
   authBusy = ""
   if (res && res.status === 202) {
     codeDraft = ""
-    authNotice = "Please check your inbox. Wait one minute between requests."
+    authNotice = t("Please check your inbox. Wait one minute between requests.")
     renderAuth("auth-code")
     return
   }
   authError =
     res?.status === 429
-      ? "Please wait a moment before requesting another code."
-      : "Couldn't resend the code. Check your connection and try again."
+      ? t("Please wait a moment before requesting another code.")
+      : t("Couldn't resend the code. Check your connection and try again.")
   renderAuth("auth-code")
 }
 async function submitCode() {
   const input = $("#auth-code")
   const code = (input ? input.value : codeDraft).replace(/\D/g, "").slice(0, 6)
   if (code.length !== 6) {
-    authError = "Enter the six-digit code from your email."
+    authError = t("Enter the six-digit code from your email.")
     renderAuth("auth-code")
     return
   }
@@ -492,12 +808,12 @@ async function submitCode() {
       if (typeof body?.error === "string") error = body.error
     } catch {}
     authError = /expir/i.test(error)
-      ? "That code has expired. Request a new code."
-      : "That code is incorrect or has expired. Check the code and try again."
+      ? t("That code has expired. Request a new code.")
+      : t("That code is incorrect or has expired. Check the code and try again.")
   } else if (res && res.status === 429) {
-    authError = "Too many attempts. Wait a moment and try again."
+    authError = t("Too many attempts. Wait a moment and try again.")
   } else {
-    authError = "Couldn't verify the code. Check your connection and try again."
+    authError = t("Couldn't verify the code. Check your connection and try again.")
   }
   renderAuth("auth-code")
 }
@@ -525,7 +841,7 @@ async function logout(button) {
   if (inAuth) renderAuth()
   else if (button) {
     button.disabled = true
-    button.textContent = "Signing out…"
+    button.textContent = t("Signing out…")
   }
   if (dialogError) {
     dialogError.hidden = true
@@ -536,15 +852,15 @@ async function logout(button) {
     authBusy = ""
     const message =
       res?.status === 429
-        ? "Please wait a moment and try again."
-        : "Couldn't sign out. Check your connection and try again."
+        ? t("Please wait a moment and try again.")
+        : t("Couldn't sign out. Check your connection and try again.")
     if (inAuth) {
       authError = message
       renderAuth()
     } else {
       if (button) {
         button.disabled = false
-        button.textContent = "Sign out"
+        button.textContent = t("Sign out")
       }
       if (dialogError) {
         dialogError.hidden = false
@@ -565,8 +881,8 @@ async function logout(button) {
 }
 // The session cookie is shared across tabs. Never broadcast records or credentials.
 const sessionChanges = typeof BroadcastChannel === "function" ? new BroadcastChannel("openhealth-session") : null
-if (sessionChanges) sessionChanges.onmessage = () => {
-  if (authMode === "openhealth") checkAccount()
+if (sessionChanges) sessionChanges.onmessage = (event) => {
+  if (authMode === "openhealth" || event.data === "language") checkAccount()
 }
 
 // Treat cached responses as immutable; only the weight history builder needs a mutable copy.
@@ -609,15 +925,15 @@ async function fetchApi(view, args, epoch) {
     credentials: "same-origin",
     redirect: "manual",
   })
-  if (epoch !== queryEpoch) throw Error("Stale request")
+  if (epoch !== queryEpoch) throw Error(t("Stale request"))
   if (!nativeHost && authExpired(res)) {
     showScreen("expired")
-    throw Error("Session expired")
+    throw Error(t("Session expired"))
   }
   if (!res.ok) {
     if (!nativeHost && res.status === 403) {
       const result = await fetchAccount()
-      if (epoch !== queryEpoch) throw Error("Stale request")
+      if (epoch !== queryEpoch) throw Error(t("Stale request"))
       if (result.kind === "expired") showScreen("expired")
       else if (result.kind === "signed_out") {
         authMode = "openhealth"
@@ -628,12 +944,12 @@ async function fetchApi(view, args, epoch) {
         if (typeof result.email === "string") accountEmail = result.email
         showScreen(result.status)
       }
-      throw Error("Could not read records")
+      throw Error(t("Could not read records"))
     }
-    throw Error("Could not read records")
+    throw Error(t("Could not read records"))
   }
   const value = await res.json()
-  if (epoch !== queryEpoch) throw Error("Stale request")
+  if (epoch !== queryEpoch) throw Error(t("Stale request"))
   cacheQuery(view, args, value)
   return value
 }
@@ -650,7 +966,7 @@ async function api(view, args = {}) {
     pendingQueries.set(key, pending)
   }
   const value = await pending
-  if (epoch !== queryEpoch) throw Error("Stale request")
+  if (epoch !== queryEpoch) throw Error(t("Stale request"))
   return value
 }
 const views = { diary: "meals", weights: "weight", reports: "labs" }
@@ -667,19 +983,19 @@ async function load() {
   if (tab !== "labs") flagsOnly = false
   dialog.close()
   $("nav").innerHTML = Object.entries(tabs)
-    .map(([k, v]) => `<a href="#${k}" ${tab === k ? 'aria-current="page"' : ""}>${icon(k)}${v}</a>`)
+    .map(([k, v]) => `<a href="#${k}" ${tab === k ? 'aria-current="page"' : ""}>${icon(k)}${esc(t(v))}</a>`)
     .join("")
-  $("h1").textContent = tabs[tab]
-  document.title = tabs[tab] + " · OpenHealth"
+  $("h1").textContent = t(tabs[tab])
+  document.title = t(tabs[tab]) + " · OpenHealth"
   $("#subtitle").textContent = {
-    overview: "Daily nutrition, weight trends and recent lab reports.",
-    weight: "Measurements over time, in kilograms.",
-    meals: "Nutrition and meals for the selected day.",
-    labs: "Reports by collection date and flags from your laboratory.",
-    medications: "Regimens, daily schedule, intake history and adherence.",
+    overview: t("Daily nutrition, weight trends and recent lab reports."),
+    weight: t("Measurements over time, in kilograms."),
+    meals: t("Nutrition and meals for the selected day."),
+    labs: t("Reports by collection date and flags from your laboratory."),
+    medications: t("Regimens, daily schedule, intake history and adherence."),
   }[tab]
   $(".dates").style.display = tab === "labs" ? "none" : "flex"
-  $("#picker span").textContent = (day === today() ? "Today, " : "") + date(day, day !== today())
+  $("#picker span").textContent = (day === today() ? t("Today") + ", " : "") + date(day, day !== today())
   $("#picker input").value = day
   $("#picker input").max = today()
   $("#next").disabled = day >= today()
@@ -696,10 +1012,10 @@ async function load() {
   try {
     connected = (await api("settings")).connected
     if (id !== loading) return
-    $("#profile").innerHTML = `<i>${icon("profile", 20)}</i>${connected ? "My records" : "Sample data"}`
+    $("#profile").innerHTML = `<i>${icon("profile", 20)}</i>${connected ? esc(t("My records")) : esc(t("Sample data"))}`
     const result = {}
     if (!connected) {
-      Object.assign(result, (await import("./sample.js")).sample(day, shift))
+      Object.assign(result, (await import("./sample.js")).sample(day, shift, t))
       if (flagsOnly) result.reports = result.reports.filter((r) => r.observations.some(flagged))
     } else if (tab === "medications") {
       const monthStart = firstDayOfMonth(day)
@@ -762,7 +1078,7 @@ async function load() {
   } catch {
     if (id === loading)
       content.innerHTML = empty(
-        'Unable to load records. Check the connection and database.<button class="action" data-retry>Try again</button>',
+        `${esc(t("Unable to load records. Check the connection and database."))}<button class="action" data-retry>${esc(t("Try again"))}</button>`,
       )
   } finally {
     cancelAnimationFrame(frame)
@@ -770,17 +1086,21 @@ async function load() {
   }
 }
 const flagged = (o) => o.interpretation && o.interpretation !== "normal"
+function flagCount(items) {
+  const count = items.filter(flagged).length
+  return t(count === 1 ? "{count} flagged result" : "{count} flagged", { count })
+}
 const rangeKinds = { reference: "Reference", therapeutic: "Therapeutic", interpretation: "Interpretation" }
 const rangeHtml = (r) => {
-  const kind = rangeKinds[r.kind] || r.kind || "Range"
+  const kind = t(rangeKinds[r.kind] || r.kind || "Range")
   const value =
     r.sourceText ||
     [
       r.low != null
-        ? (r.lowInclusive === false ? ">" : r.lowInclusive === true ? "≥" : "Low: ") + r.low
+        ? (r.lowInclusive === false ? ">" : r.lowInclusive === true ? "≥" : t("Low") + ": ") + r.low
         : "",
       r.high != null
-        ? (r.highInclusive === false ? "<" : r.highInclusive === true ? "≤" : "High: ") + r.high
+        ? (r.highInclusive === false ? "<" : r.highInclusive === true ? "≤" : t("High") + ": ") + r.high
         : "",
     ]
       .filter(Boolean)
@@ -803,10 +1123,10 @@ function weight() {
   const trend =
     change === null
       ? ""
-      : `<b class="trend" title="Change within the selected period">${change ? icon(change > 0 ? "up" : "down", 15) : ""}${change > 0 ? "+" : ""}${change} kg</b>`
-  return `<section class="card">${head("weight", "Body weight", "", segments({ 7: "7D", 30: "30D", 90: "90D" }, period, "period"))}
+      : `<b class="trend" title="${esc(t("Change within the selected period"))}">${change ? icon(change > 0 ? "up" : "down", 15) : ""}${change > 0 ? "+" : ""}${number(change)} kg</b>`
+  return `<section class="card">${head("weight", t("Body weight"), "", segments({ 7: t("7D"), 30: t("30D"), 90: t("90D") }, period, "period"))}
     ${last ? `<div class="value"><strong>${number(last.kg)}</strong><span>kg</span>${trend}</div>` : ""}
-    ${points.length ? '<div class="chart"></div>' : empty(last ? "No measurements in this range. Last entry: " + date(local(new Date(last.loggedAtMs))) : "No weight measurements yet.")}</section>`
+    ${points.length ? '<div class="chart"></div>' : empty(last ? esc(t("No measurements in this range. Last entry: {date}", { date: date(local(new Date(last.loggedAtMs))) })) : esc(t("No weight measurements yet.")))}</section>`
 }
 function chart() {
   const el = $(".chart")
@@ -817,7 +1137,7 @@ function chart() {
       return d >= shift(1 - period) && d <= day
     })
     .reverse()
-  el.innerHTML = `<svg aria-label="Weight in kilograms over ${period} days" role="img"></svg>`
+  el.innerHTML = `<svg aria-label="${esc(t("Weight in kilograms over {period} days", { period }))}" role="img"></svg>`
   const rect = el.querySelector("svg").getBoundingClientRect()
   const w = rect.width || el.clientWidth,
     h = rect.height || 174,
@@ -851,7 +1171,7 @@ function chart() {
     axes += `<text text-anchor="${i === ticks ? "end" : i ? "middle" : "start"}" x="${left + ((right - left) * off) / (period - 1)}" y="${h - 2}">${date(shift(1 - period + off), false)}</text>`
   }
   const last = rows.at(-1)
-  el.innerHTML = `<svg aria-label="Weight in kilograms over ${period} days" role="img"><defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#4ab997" stop-opacity=".28"/><stop offset="1" stop-color="#4ab997" stop-opacity=".02"/></linearGradient></defs>
+  el.innerHTML = `<svg aria-label="${esc(t("Weight in kilograms over {period} days", { period }))}" role="img"><defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#4ab997" stop-opacity=".28"/><stop offset="1" stop-color="#4ab997" stop-opacity=".02"/></linearGradient></defs>
     ${axes}<path d="${line} L${x(last)} ${base} L${x(rows[0])} ${base}Z" fill="url(#area)"/>
     <path d="${line}" fill="none" stroke="#15936f" stroke-width="2.7" stroke-linejoin="round"/>
     <circle cx="${x(last)}" cy="${y(last)}" r="9" fill="#d3f0e5"/>
@@ -868,12 +1188,12 @@ function chart() {
   }
 }
 function nutrition() {
-  const t = data.total,
-    n = t?.nutrition
+  const total = data.total,
+    n = total?.nutrition
   const parts = [
-    ["Protein", +n?.protein, 4, "#239875"],
-    ["Carbs", +n?.carbs, 4, "#f2a35e"],
-    ["Fat", +n?.fat, 9, "#9b85d6"],
+    [t("Protein"), +n?.protein, 4, "#239875"],
+    [t("Carbs"), +n?.carbs, 4, "#f2a35e"],
+    [t("Fat"), +n?.fat, 9, "#9b85d6"],
   ]
   const sum = parts.reduce((s, [, v, k]) => s + v * k, 0)
   let offset = 0
@@ -887,86 +1207,94 @@ function nutrition() {
         })
         .join("")
     : '<circle cx="60" cy="60" r="52" stroke="#edf2ef"/>'
-  return `<section class="card">${head("meals", "Daily nutrition", "gold", t?.estimated ? '<span class="badge">Estimated</span>' : "")}
+  return `<section class="card">${head("meals", t("Daily nutrition"), "gold", total?.estimated ? `<span class="badge">${esc(t("Estimated"))}</span>` : "")}
     ${
       n
-        ? `<div class="ringbox"><div class="ring"><svg viewBox="0 0 120 120" stroke-width="13" fill="none" role="img" aria-label="Approximate energy split by macronutrient using 4, 4 and 9 kcal per gram">${ring}</svg><div><strong>${number(n.kcal)}</strong>kcal</div></div>
-    <div class="legend">${parts.map(([k, v, , c]) => `<div class="between"><span><i class="dot" style="background:${c}"></i>${k}</span><b>${number(v)} g</b></div>`).join("")}</div></div>`
-        : empty("No nutrition logged for this day.")
+        ? `<div class="ringbox"><div class="ring"><svg viewBox="0 0 120 120" stroke-width="13" fill="none" role="img" aria-label="${esc(t("Approximate energy split by macronutrient using 4, 4 and 9 kcal per gram"))}">${ring}</svg><div><strong>${number(n.kcal)}</strong>kcal</div></div>
+    <div class="legend">${parts.map(([k, v, , c]) => `<div class="between"><span><i class="dot" style="background:${c}"></i>${esc(k)}</span><b>${number(v)} g</b></div>`).join("")}</div></div>`
+        : empty(esc(t("No nutrition logged for this day.")))
     }</section>`
 }
 function meals() {
   const colors = { breakfast: "gold", lunch: "", snack: "purple", dinner: "blue" }
   const items = tab === "overview" ? data.diary.slice(0, 4) : data.diary
-  return `<section class="card rows">${head("meals", "Meal diary", "gold", tab === "overview" ? link("meals") : "")}${
+  return `<section class="card rows">${head("meals", t("Meal diary"), "gold", tab === "overview" ? link("meals") : "")}${
     items
       .map((r, i) => {
         const k = r.meal.type
-        return `<button class="row" data-meal="${i}">${tile(k, colors[k])}<span class="grow"><b>${esc(k[0].toUpperCase() + k.slice(1))}</b><small>${esc(r.meal.eatenAt.slice(11, 16))} · ${esc(r.lines.map((l) => l.name).join(", "))}</small></span><b class="amount">${number(r.total.nutrition.kcal)} <span>kcal</span></b>${icon("next", 16)}</button>`
+        return `<button class="row" data-meal="${i}">${tile(k, colors[k])}<span class="grow"><b>${esc(t(k[0].toUpperCase() + k.slice(1)))}</b><small>${esc(r.meal.eatenAt.slice(11, 16))} · ${esc(r.lines.map((l) => l.name).join(", "))}</small></span><b class="amount">${number(r.total.nutrition.kcal)} <span>kcal</span></b>${icon("next", 16)}</button>`
       })
-      .join("") || empty("No meals on this day.")
+      .join("") || empty(esc(t("No meals on this day.")))
   }${tab === "meals" ? more("diary") : ""}</section>`
 }
 function labs() {
   const items = tab === "overview" ? data.reports.slice(0, 4) : data.reports
-  return `<section class="card rows">${head("labs", tab === "overview" ? "Recent labs" : "Reports", "purple", tab === "overview" ? link("labs") : segments({ all: "All", flags: "Flagged" }, flagsOnly ? "flags" : "all", "filter"))}
-    ${items.map((r, i) => `<button class="row" data-report="${i}">${tile("report", "purple")}<span class="grow"><b>${esc(r.laboratory)}</b><small>${date(r.collectedAt.slice(0, 10))} · ${r.count} result${r.count === 1 ? "" : "s"}</small></span>${flagsOnly ? `<span class="badge flag">${r.observations.filter(flagged).length} flagged</span>` : ""}${icon("next", 16)}</button>`).join("") || empty(flagsOnly ? "No flagged results." : "No lab reports yet.")}
+  return `<section class="card rows">${head("labs", tab === "overview" ? t("Recent labs") : t("Reports"), "purple", tab === "overview" ? link("labs") : segments({ all: esc(t("All")), flags: esc(t("Flagged")) }, flagsOnly ? "flags" : "all", "filter"))}
+    ${items.map((r, i) => `<button class="row" data-report="${i}">${tile("report", "purple")}<span class="grow"><b>${esc(r.laboratory)}</b><small>${date(r.collectedAt.slice(0, 10))} · ${r.count === 1 ? esc(t("{count} result", { count: r.count })) : esc(t("{count} results", { count: r.count }))}</small></span>${flagsOnly ? `<span class="badge flag">${esc(flagCount(r.observations))}</span>` : ""}${icon("next", 16)}</button>`).join("") || empty(flagsOnly ? esc(t("No flagged results.")) : esc(t("No lab reports yet.")))}
     ${tab === "labs" ? more("reports") : ""}</section>`
+}
+// Localize the decimal separator without rounding precise dose strings.
+const medNumber = (value) => language === "hu" ? String(value).replace(".", ",") : value
+const weekdayKeys = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+function weekdayName(key) {
+  const index = weekdayKeys.indexOf(key)
+  if (index < 0) return key
+  return new Date(2026, 0, 4 + index).toLocaleDateString(locale, { weekday: "short" })
 }
 const medStates = { taken: "Taken", skipped: "Skipped", unlogged: "Unlogged", upcoming: "Upcoming" }
 const medCategories = { medicine: "Medicine", supplement: "Supplement" }
 const medSources = { prescribed: "Prescribed", self_directed: "Self-directed", unspecified: "Unspecified" }
-const doseText = (dose) => (dose ? `${esc(dose.amount)} ${esc(dose.unit)}` : "")
+const doseText = (dose) => (dose ? `${esc(medNumber(dose.amount))} ${esc(dose.unit)}` : "")
 const medStateClass = (state) =>
   ["taken", "skipped", "unlogged", "upcoming"].includes(state) ? state : "unlogged"
 function scheduleSummary(schedule) {
   const times = (schedule?.times || []).join(", ")
-  if (schedule?.type === "daily") return `Daily · ${times}`
+  if (schedule?.type === "daily") return `${t("Daily")} · ${times}`
   if (schedule?.type === "weekdays") {
-    const days = (schedule.weekdays || []).map((d) => d[0].toUpperCase() + d.slice(1, 3)).join(", ")
-    return `Weekdays · ${days} · ${times}`
+    const days = (schedule.weekdays || []).map((d) => weekdayName(d)).join(", ")
+    return `${t("Weekdays")} · ${days} · ${times}`
   }
   return times
 }
 function medicationChecklist() {
   const items = data.medicationSchedule?.items || []
-  const title = day === today() ? "Today checklist" : `Checklist for ${date(day)}`
-  return `<section class="card rows">${head("clock", title, "", `<span class="badge">${items.length} scheduled</span>`)}
+  const title = day === today() ? t("Today checklist") : t("Checklist for {date}", { date: date(day) })
+  return `<section class="card rows">${head("clock", title, "", `<span class="badge">${items.length} ${t("scheduled")}</span>`)}
     ${
       items
         .map((o) => {
           const state = o.state || "unlogged"
-          const actual = o.actualDose ? ` · took ${doseText(o.actualDose)}` : ""
+          const actual = o.actualDose ? ` · ${t("took")} ${doseText(o.actualDose)}` : ""
           return `<div class="row medRow medStatic">
             <span class="medTime">${esc(o.localTime)}</span>
             <span class="grow">
               <span class="medTitle"><b>${esc(o.name)}</b>${o.strength ? `<span class="muted medStrength">${esc(o.strength)}</span>` : ""}</span>
-              <small>${doseText(o.dose)}${actual} · ${esc(medCategories[o.category] || o.category)} · ${esc(medSources[o.source] || o.source)}</small>
+              <small>${doseText(o.dose)}${actual} · ${esc(t(medCategories[o.category] || "") || o.category)} · ${esc(t(medSources[o.source] || "") || o.source)}</small>
             </span>
-            <span class="badge medState ${medStateClass(state)}">${esc(medStates[state] || state)}</span>
+            <span class="badge medState ${medStateClass(state)}">${esc(t(medStates[state] || "") || state)}</span>
           </div>`
         })
-        .join("") || empty("No doses scheduled for this day.")
+        .join("") || empty(t("No doses scheduled for this day."))
     }</section>`
 }
 function activeRegimens() {
   const items = (data.medications?.items || []).filter((r) => r.status === "active")
-  return `<section class="card rows">${head("medications", "Active regimens", "", `<span class="badge">${items.length} active</span>`)}
+  return `<section class="card rows">${head("medications", t("Active regimens"), "", `<span class="badge">${items.length} ${t("active")}</span>`)}
     ${
       items
         .map((r) => {
           const p = r.progress || {}
           const progress =
             p.totalExpected != null
-              ? `<small class="medProgressText">${p.taken} of ${p.totalExpected} doses taken${p.remaining != null ? ` · ${p.remaining} remaining` : ""}${p.recordedAdherencePercent != null ? ` · ${esc(p.recordedAdherencePercent)}% recorded` : ""}</small>`
+              ? `<small class="medProgressText">${t("{taken} of {total} doses taken", { taken: p.taken, total: p.totalExpected })}${p.remaining != null ? ` · ${p.remaining} ${t("remaining")}` : ""}${p.recordedAdherencePercent != null ? ` · ${esc(medNumber(p.recordedAdherencePercent))}% ${t("recorded")}` : ""}</small>`
               : ""
           const dates = r.endsOn
             ? `${date(r.startsOn)} – ${date(r.endsOn)}`
-            : `Started ${date(r.startsOn)}`
+            : `${t("Started")} ${date(r.startsOn)}`
           return `<div class="row medRow medStatic">
             ${tile("medications", r.category === "supplement" ? "gold" : "")}
             <span class="grow">
-              <span class="medTitle"><b>${esc(r.name)}</b><span class="badge">${esc(medCategories[r.category] || r.category)}</span><span class="badge">${esc(medSources[r.source] || r.source)}</span></span>
+              <span class="medTitle"><b>${esc(r.name)}</b><span class="badge">${esc(t(medCategories[r.category] || "") || r.category)}</span><span class="badge">${esc(t(medSources[r.source] || "") || r.source)}</span></span>
               <small>${r.strength ? `${esc(r.strength)} · ` : ""}${doseText(r.dose)}</small>
               <small>${esc(scheduleSummary(r.schedule))} · ${esc(r.timeZone)}</small>
               <small>${dates}</small>
@@ -974,12 +1302,12 @@ function activeRegimens() {
             </span>
           </div>`
         })
-        .join("") || empty("No active regimens.")
+        .join("") || empty(t("No active regimens."))
     }</section>`
 }
 function medicationCourses() {
   const courses = data.medicationAdherence?.courses || []
-  return `<section class="card rows">${head("target", "Course progress", "", `<span class="badge">${courses.length} course${courses.length === 1 ? "" : "s"}</span>`)}
+  return `<section class="card rows">${head("target", t("Course progress"), "", `<span class="badge">${courses.length} ${t(courses.length === 1 ? "course" : "courses")}</span>`)}
     ${
       courses
         .map((c) => {
@@ -987,17 +1315,17 @@ function medicationCourses() {
           const taken = Number(c.taken) || 0
           const pct = total > 0 ? Math.min(100, Math.max(0, (taken / total) * 100)) : 0
           const recorded =
-            c.recordedAdherencePercent != null ? ` · ${esc(c.recordedAdherencePercent)}% recorded` : ""
+            c.recordedAdherencePercent != null ? ` · ${esc(medNumber(c.recordedAdherencePercent))}% ${t("recorded")}` : ""
           return `<div class="row medRow medStatic">
             <span class="grow">
               <span class="medTitle"><b>${esc(c.name)}</b><span class="badge">${date(c.startsOn)} – ${date(c.endsOn)}</span></span>
-              <small>${taken} of ${c.totalExpected} taken · ${c.elapsedExpected} elapsed · ${c.remaining} remaining${recorded}</small>
-              <div class="progress" role="progressbar" aria-label="${esc(c.name)} course progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${taken}"><span style="width:${pct}%"></span></div>
-              <small>${c.skipped} skipped · ${c.unlogged} unlogged · ${c.elapsedExpected} of ${c.totalExpected} elapsed doses</small>
+              <small>${t("{taken} of {total} taken", { taken, total: c.totalExpected })} · ${c.elapsedExpected} ${t("elapsed")} · ${c.remaining} ${t("remaining")}${recorded}</small>
+              <div class="progress" role="progressbar" aria-label="${esc(c.name)} ${t("course progress")}" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${taken}"><span style="width:${pct}%"></span></div>
+              <small>${c.skipped} ${t("skipped")} · ${c.unlogged} ${t("unlogged")} · ${t("{elapsed} of {total} elapsed doses", { elapsed: c.elapsedExpected, total: c.totalExpected })}</small>
             </span>
           </div>`
         })
-        .join("") || empty("No courses with an end date.")
+        .join("") || empty(t("No courses with an end date."))
     }</section>`
 }
 function medicationAdherence() {
@@ -1005,25 +1333,25 @@ function medicationAdherence() {
   const recorded = a.recordedAdherencePercent
   const summary =
     recorded != null
-      ? `<div class="value medAdherenceValue"><strong>${esc(recorded)}</strong><span>%</span></div><p class="fine">Recorded adherence for ${date(a.from)} – ${date(a.to)}.</p>`
-      : `<div class="empty medAdherenceEmpty">No elapsed scheduled doses in ${date(a.from)} – ${date(a.to)}.</div>`
+      ? `<div class="value medAdherenceValue"><strong>${esc(medNumber(recorded))}</strong><span>%</span></div><p class="fine">${t("Recorded adherence for")} ${date(a.from)} – ${date(a.to)}.</p>`
+      : `<div class="empty medAdherenceEmpty">${t("No elapsed scheduled doses in")} ${date(a.from)} – ${date(a.to)}.</div>`
   const stats = [
-    ["Expected", a.expected],
-    ["Taken", a.taken],
-    ["Skipped", a.skipped],
-    ["Unlogged", a.unlogged],
+    [t("Expected"), a.expected],
+    [t("Taken"), a.taken],
+    [t("Skipped"), a.skipped],
+    [t("Unlogged"), a.unlogged],
   ]
   const last = a.lastIntake
-  return `<section class="card">${head("streak", "Adherence & streaks", "", '<span class="badge">30 days</span>')}
+  return `<section class="card">${head("streak", t("Adherence & streaks"), "", `<span class="badge">${t("30 days")}</span>`)}
     ${summary}
     <div class="medStats">${stats.map(([label, value]) => `<div class="medStat"><span>${label}</span><strong>${value ?? 0}</strong></div>`).join("")}</div>
     <div class="medStreaks">
-      <div><span>Current streak</span><strong>${a.currentStreak ?? 0}</strong> ${Number(a.currentStreak) === 1 ? "day" : "days"}</div>
-      <div><span>Longest streak</span><strong>${a.longestStreak ?? 0}</strong> ${Number(a.longestStreak) === 1 ? "day" : "days"}</div>
+      <div><span>${t("Current streak")}</span><strong>${a.currentStreak ?? 0}</strong> ${t(Number(a.currentStreak) === 1 ? "day" : "days")}</div>
+      <div><span>${t("Longest streak")}</span><strong>${a.longestStreak ?? 0}</strong> ${t(Number(a.longestStreak) === 1 ? "day" : "days")}</div>
     </div>
     <div class="medLast">
-      <h3>Last intake</h3>
-      ${last ? `<p><b>${esc(last.name)}</b> · ${doseText(last.dose)}</p><p class="fine">${esc(dateTime(last.occurredAt))}</p>` : '<p class="fine">No intakes recorded yet.</p>'}
+      <h3>${t("Last intake")}</h3>
+      ${last ? `<p><b>${esc(last.name)}</b> · ${doseText(last.dose)}</p><p class="fine">${esc(dateTime(last.occurredAt))}</p>` : `<p class="fine">${t("No intakes recorded yet.")}</p>`}
     </div>
   </section>`
 }
@@ -1039,11 +1367,12 @@ function medicationCalendar() {
   const base = parseDay(day)
   const year = base.getFullYear()
   const month = base.getMonth()
-  const monthLabel = base.toLocaleDateString("en-US", { month: "long", year: "numeric" })
-  const firstWeekday = new Date(year, month, 1).getDay()
+  const monthLabel = base.toLocaleDateString(locale, { month: "long", year: "numeric" })
+  const weekStart = language === "hu" ? 1 : 0
+  const firstWeekday = (new Date(year, month, 1).getDay() + 7 - weekStart) % 7
   const daysInMonth = new Date(year, month + 1, 0).getDate()
   const cells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7
-  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  const weekdays = Array.from({ length: 7 }, (_, i) => weekdayName(weekdayKeys[(i + weekStart) % 7]))
   let rows = ""
   for (let start = 0; start < cells; start += 7) {
     let row = ""
@@ -1056,7 +1385,7 @@ function medicationCalendar() {
       const key = `${year}-${pad(month + 1)}-${pad(dayNum)}`
       const g = groups.get(key)
       const selected = key === day
-      const label = `${date(key)}: ${g?.taken || 0} taken, ${g?.skipped || 0} skipped`
+      const label = `${date(key)}: ${g?.taken || 0} ${t("taken")}, ${g?.skipped || 0} ${t("skipped")}`
       const marks = g
         ? `${g.taken ? `<span class="calMark taken" aria-hidden="true">✓${g.taken}</span>` : ""}${g.skipped ? `<span class="calMark skipped" aria-hidden="true">–${g.skipped}</span>` : ""}`
         : ""
@@ -1064,12 +1393,12 @@ function medicationCalendar() {
     }
     rows += `<tr>${row}</tr>`
   }
-  return `<section class="card">${head("calendar", "Intake calendar", "", `<span class="badge">${esc(monthLabel)}</span>`)}
-    <table class="calendar" aria-label="Intake calendar for ${esc(monthLabel)}">
+  return `<section class="card">${head("calendar", t("Intake calendar"), "", `<span class="badge">${esc(monthLabel)}</span>`)}
+    <table class="calendar" aria-label="${t("Intake calendar for")} ${esc(monthLabel)}">
       <thead><tr>${weekdays.map((w) => `<th scope="col">${w}</th>`).join("")}</tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <p class="fine calLegend"><span class="calMark taken">✓</span> taken <span class="calMark skipped">–</span> skipped · selected day ${esc(date(day))}</p>
+    <p class="fine calLegend"><span class="calMark taken">✓</span> ${t("taken")} <span class="calMark skipped">–</span> ${t("skipped")} · ${t("selected day")} ${esc(date(day))}</p>
   </section>`
 }
 function medications() {
@@ -1087,14 +1416,14 @@ function render() {
   if (tab === "weight")
     body =
       weight() +
-      `<section class="card rows">${head("calendar", "Measurement history", "", "")}${
+      `<section class="card rows">${head("calendar", t("Measurement history"), "", "")}${
         data.weights
           .filter((r) => local(new Date(r.loggedAtMs)) <= day)
           .map(
             (r) =>
-              `<div class="row between"><span>${date(local(new Date(r.loggedAtMs)))} <small>${new Date(r.loggedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></span><b>${number(r.kg)} kg</b></div>`,
+              `<div class="row between"><span>${date(local(new Date(r.loggedAtMs)))} <small>${new Date(r.loggedAtMs).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}</small></span><b>${number(r.kg)} kg</b></div>`,
           )
-          .join("") || empty("No measurements by this date.")
+          .join("") || empty(esc(t("No measurements by this date.")))
       }${more("weights")}</section>`
   if (tab === "meals") body = nutrition() + meals()
   if (tab === "labs") body = labs()
@@ -1190,7 +1519,7 @@ function reportSkeleton() {
         : ""
     return `<div class="row"><span class="grow skel-rowtext"><span class="sk" style="width:${label}%"></span><span class="sk" style="width:${section}%"></span></span><span class="sk sk-reportValue"></span>${badge}${range}</div>`
   }).join("")
-  return `<div class="reportSkeleton skeleton" role="status" aria-label="Loading report" aria-live="polite">
+  return `<div class="reportSkeleton skeleton" role="status" aria-label="${esc(t("Loading report"))}" aria-live="polite">
     <div aria-hidden="true">
       <span class="sk sk-reportSummary"></span>
       <span class="sk sk-reportInput"></span>
@@ -1201,14 +1530,14 @@ function reportSkeleton() {
 function mealDetail(r) {
   const n = r.total.nutrition
   open(
-    "Meal breakdown",
-    `<p>${esc(r.meal.eatenAt.slice(11, 16))} · ${number(n.kcal)} kcal${r.total.estimated ? " · Estimated" : ""}</p>
+    t("Meal breakdown"),
+    `<p>${esc(r.meal.eatenAt.slice(11, 16))} · ${number(n.kcal)} kcal${r.total.estimated ? ` · ${esc(t("Estimated"))}` : ""}</p>
   ${r.lines.map((l) => `<div class="row"><span class="grow">${esc(l.name)}${l.grams != null ? `<small>${number(l.grams)} g</small>` : ""}</span><b>${number(l.total.nutrition.kcal)} kcal</b></div>`).join("")}
-  <h3>Nutrients</h3>${Object.entries(n)
+  <h3>${esc(t("Nutrients"))}</h3>${Object.entries(n)
     .filter(([k]) => k !== "kcal")
     .map(
       ([k, v]) =>
-        `<div class="between"><span>${esc(k === "saturatedFat" ? "Saturated fat" : k[0].toUpperCase() + k.slice(1))}</span><b>${number(v)} g</b></div>`,
+        `<div class="between"><span>${esc(t(k === "saturatedFat" || k === "saturated_fat" ? "Saturated fat" : k[0].toUpperCase() + k.slice(1)))}</span><b>${number(v)} g</b></div>`,
     )
     .join("")}`,
   )
@@ -1222,24 +1551,24 @@ async function reportDetail(r) {
     if (id !== reportRequest || !dialog.open) return
     const observations = report.observations
     $("#detail").innerHTML =
-      `<p>${date(report.collectedAt.slice(0, 10))} · ${observations.length} results · ${observations.filter(flagged).length} flagged</p><input type="search" aria-label="Filter results" placeholder="Filter results"><div id="results"></div>`
+      `<p>${date(report.collectedAt.slice(0, 10))} · ${observations.length === 1 ? esc(t("{count} result", { count: observations.length })) : esc(t("{count} results", { count: observations.length }))} · ${esc(flagCount(observations))}</p><input type="search" aria-label="${esc(t("Filter results"))}" placeholder="${esc(t("Filter results"))}"><div id="results"></div>`
     const draw = () => {
       const q = $("#detail input").value.trim().toLowerCase()
       $("#results").innerHTML =
         observations
           .filter((o) =>
-            [o.source.label, o.biomarker, o.loinc, o.interpretation].join(" ").toLowerCase().includes(q),
+            [o.source.label, o.biomarker, o.loinc, o.interpretation, t(o.interpretation || "")].join(" ").toLowerCase().includes(q),
           )
           .map((o) => {
             const ranges = (o.referenceRanges || []).map(rangeHtml).join("")
-            return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(o.interpretation)}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}</div>`
+            return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(t(o.interpretation))}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}</div>`
           })
-          .join("") || empty("No matching results.")
+          .join("") || empty(esc(t("No matching results.")))
     }
     $("#detail input").oninput = draw
     draw()
   } catch {
-    if (id === reportRequest) $("#detail").textContent = "Report unavailable. Refresh to check for changes."
+    if (id === reportRequest) $("#detail").textContent = t("Report unavailable. Refresh to check for changes.")
   }
 }
 let reportRequest = 0
@@ -1269,7 +1598,7 @@ content.onclick = async (e) => {
       render()
     } catch {
       button.disabled = false
-      button.textContent = "Retry loading more"
+      button.textContent = t("Retry loading more")
     }
   }
 }
@@ -1305,22 +1634,24 @@ $("#profile").onclick = () => {
   if (!nativeHost) {
     const signOut =
       authMode === "openhealth"
-        ? '<button class="action" type="button" data-auth="logout">Sign out</button><p class="authError" id="logoutError" role="alert" hidden></p>'
-        : `<a class="action" href="${logoutUrl}">Sign out</a>`
+        ? `<button class="action" type="button" data-auth="logout">${esc(t("Sign out"))}</button><p class="authError" id="logoutError" role="alert" hidden></p>`
+        : `<a class="action" href="${logoutUrl}">${esc(t("Sign out"))}</a>`
     open(
-      "Account",
-      `<p>Signed in as</p><div class="authEmail"><span>Verified email</span><strong>${esc(accountEmail)}</strong></div>
-      <p>Showing the workspace linked to this verified account. This dashboard is read-only.</p>
-      <p>Use Refresh after logging new data.</p>${signOut}`,
+      t("Account"),
+      `<p>${esc(t("Signed in as"))}</p><div class="authEmail"><span>${esc(t("Verified email"))}</span><strong>${esc(accountEmail)}</strong></div>
+      <p>${esc(t("Showing the workspace linked to this verified account. This dashboard is read-only."))}</p>
+      <p>${esc(t("Use Refresh after logging new data."))}</p>${signOut}`,
     )
+    languagePicker($("#detail"), false)
     return
   }
   open(
-    "Data source",
+    t("Data source"),
     connected
-      ? "<p>Showing the profile selected on the OpenHealth server. This dashboard is read-only.</p><p>Use Refresh after logging new data.</p>"
-      : "<p>Sample data is active. These examples are fictional.</p><p>To view your records, restart the Blood app with <code>OPENHEALTH_DB</code> set to your database path and <code>OPENHEALTH_PERSON</code> set to your MCP person ID.</p>",
+      ? `<p>${esc(t("Showing the profile selected on the OpenHealth server. This dashboard is read-only."))}</p><p>${esc(t("Use Refresh after logging new data."))}</p>`
+      : `<p>${esc(t("Sample data is active. These examples are fictional."))}</p><p>${t("To view your records, restart the Blood app with <code>OPENHEALTH_DB</code> set to your database path and <code>OPENHEALTH_PERSON</code> set to your MCP person ID.")}</p>`,
   )
+  languagePicker($("#detail"), false)
 }
 $(".dialogHead button").innerHTML = icon("close")
 $(".dialogHead button").onclick = () => dialog.close()
@@ -1365,4 +1696,5 @@ document.addEventListener("click", (event) => {
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) checkAccount()
 })
+setLanguage(/^hu\b/i.test(navigator.language) ? "hu" : "en")
 checkAccount()

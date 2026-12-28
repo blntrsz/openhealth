@@ -1,3 +1,4 @@
+import { getLanguage } from "./registry.js";
 import { verificationMail } from "./verification-mail.js";
 import { json, readJson } from "./http.js";
 import { digest, invited, secret } from "./identity.js";
@@ -130,7 +131,7 @@ async function requestCode(request, env, ctx) {
     (async () => {
       if (!(await invited(db, email))) return;
       const code = await otpFor(env.AUTH_SECRET, email, challenge, expiresAt);
-      await env.EMAIL.send(verificationMail(env.AUTH_FROM, email, code));
+      await env.EMAIL.send(verificationMail(env.AUTH_FROM, email, code, await getLanguage(db, email)));
     })().catch(() => console.error("OpenHealth verification delivery failed")),
   );
 

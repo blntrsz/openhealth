@@ -1049,12 +1049,15 @@ body.booting main {
   nav {
     order: 3;
     flex: 0 0 100%;
+    min-width: 0;
+    overflow-x: auto;
     height: 52px;
     justify-content: space-between;
     gap: 4px;
   }
   nav a {
     font-size: 14px;
+    flex-shrink: 0;
   }
   nav a svg {
     display: block;
@@ -1439,4 +1442,24 @@ body.booting main {
     padding: 1px 2px;
     font-size: 8px;
   }
+}
+
+.languageSettings {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding-top: 16px;
+}
+.languageChoices {
+  display: flex;
+  gap: 12px;
+  margin-top: 18px;
+}
+.languageChoices .action {
+  flex: 1;
+  min-height: 46px;
+  margin: 0;
+}
+.languageChoices [aria-pressed="true"] {
+  background: var(--green);
+  color: white;
 }

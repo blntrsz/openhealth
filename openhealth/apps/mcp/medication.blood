@@ -1,20 +1,20 @@
 namespace openhealth.mcp
 
-priv fn handle_medication(call: mcp.Tool.Call) -> mcp.Tool.Result needs { core.Medication } {
+priv fn handle_medication(call: mcp.Tool.Call, lang: Lang) -> mcp.Tool.Result needs { core.Medication } {
     try { structured(tools.medication(call.name, call.arguments_raw)?)? } catch {
-        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid medication arguments. Check the input schema.")
-        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode medication result.")
-        core.Medication.Error.InvalidInput => mcp.Tool.Result.error("Invalid medication input. Check identifiers, names, status, dates, revisions and limits.")
-        core.Medication.Error.InvalidTime => mcp.Tool.Result.error("Use an RFC 3339 timestamp with an explicit offset.")
-        core.Medication.Error.InvalidDate => mcp.Tool.Result.error("Use valid YYYY-MM-DD local dates within supported bounds.")
-        core.Medication.Error.InvalidTimeZone => mcp.Tool.Result.error("Use an explicit supported IANA time zone identifier.")
-        core.Medication.Error.InvalidDose => mcp.Tool.Result.error("Provide a positive dose amount and a nonblank dose unit.")
-        core.Medication.Error.InvalidSchedule => mcp.Tool.Result.error("Provide 1 to 8 unique HH:MM times and valid weekday, start and end dates.")
-        core.Medication.Error.InvalidOccurrence => mcp.Tool.Result.error("Invalid occurrenceId. Use <regimenId>:<YYYY-MM-DD>:<HH:MM>.")
-        core.Medication.Error.InvalidCursor => mcp.Tool.Result.error("Invalid history cursor for this person.")
-        core.Medication.Error.TooLarge => mcp.Tool.Result.error("Medication request exceeds size, date span or result limits.")
-        core.Medication.Error.NotFound => mcp.Tool.Result.error("Medication regimen, occurrence or record not found for this person.")
-        core.Medication.Error.Conflict => mcp.Tool.Result.error("Conflicting medication write or stale revision. Review current data before retrying.")
-        core.Medication.Error.Storage => mcp.Tool.Result.error("Medication database operation failed.")
+        std.json.Bad { .. } => mcp.Tool.Result.error(lang.pick("Invalid medication arguments. Check the input schema.", "Érvénytelen gyógyszerszedési paraméterek. Ellenőrizd a bemeneti sémát."))
+        mcp.Error { .. } => mcp.Tool.Result.error(lang.pick("Cannot encode medication result.", "Nem sikerült kódolni a gyógyszerszedési eredményt."))
+        core.Medication.Error.InvalidInput => mcp.Tool.Result.error(lang.pick("Invalid medication input. Check identifiers, names, status, dates, revisions and limits.", "Érvénytelen gyógyszerszedési adatok. Ellenőrizd az azonosítókat, neveket, állapotokat, dátumokat, verziókat és korlátokat."))
+        core.Medication.Error.InvalidTime => mcp.Tool.Result.error(lang.pick("Use an RFC 3339 timestamp with an explicit offset.", "Adj meg RFC 3339 szerinti időbélyeget kifejezett időzóna-eltolással."))
+        core.Medication.Error.InvalidDate => mcp.Tool.Result.error(lang.pick("Use valid YYYY-MM-DD local dates within supported bounds.", "A támogatott tartományon belüli helyi dátumokat adj meg YYYY-MM-DD formátumban."))
+        core.Medication.Error.InvalidTimeZone => mcp.Tool.Result.error(lang.pick("Use an explicit supported IANA time zone identifier.", "Adj meg egy támogatott IANA-időzóna-azonosítót."))
+        core.Medication.Error.InvalidDose => mcp.Tool.Result.error(lang.pick("Provide a positive dose amount and a nonblank dose unit.", "Adj meg pozitív adagmennyiséget és nem üres mértékegységet."))
+        core.Medication.Error.InvalidSchedule => mcp.Tool.Result.error(lang.pick("Provide 1 to 8 unique HH:MM times and valid weekday, start and end dates.", "Adj meg 1–8 különböző időpontot HH:MM formátumban, érvényes napokat, kezdő- és záródátumot."))
+        core.Medication.Error.InvalidOccurrence => mcp.Tool.Result.error(lang.pick("Invalid occurrenceId. Use <regimenId>:<YYYY-MM-DD>:<HH:MM>.", "Érvénytelen occurrenceId. A formátum: <regimenId>:<YYYY-MM-DD>:<HH:MM>."))
+        core.Medication.Error.InvalidCursor => mcp.Tool.Result.error(lang.pick("Invalid history cursor for this person.", "Érvénytelen lapozási azonosító a személy előzményeihez."))
+        core.Medication.Error.TooLarge => mcp.Tool.Result.error(lang.pick("Medication request exceeds size, date span or result limits.", "A kérés túllépi a méretre, az időszakra vagy a találatok számára vonatkozó korlátot."))
+        core.Medication.Error.NotFound => mcp.Tool.Result.error(lang.pick("Medication regimen, occurrence or record not found for this person.", "Ennél a személynél nem található a keresett szedési terv, ütemezett adag vagy bejegyzés."))
+        core.Medication.Error.Conflict => mcp.Tool.Result.error(lang.pick("Conflicting medication write or stale revision. Review current data before retrying.", "Ütköző módosítás vagy elavult verzió. Újrapróbálkozás előtt ellenőrizd az aktuális adatokat."))
+        core.Medication.Error.Storage => mcp.Tool.Result.error(lang.pick("Medication database operation failed.", "A gyógyszerszedési adatbázis művelete sikertelen."))
     }
 }

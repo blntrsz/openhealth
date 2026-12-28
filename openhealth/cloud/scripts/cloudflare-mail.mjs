@@ -19,16 +19,17 @@ export async function cloudflareMail() {
     from,
     async deliver(message) {
       const code = message.text.match(/\b[0-9]{6}\b/)?.[0];
+      const language = message.text === verificationMail(from, email, code, "hu").text ? "hu" : "en";
       if (
         !code ||
         message.to !== email ||
         message.from !== from ||
-        message.text !== verificationMail(from, email, code).text
+        message.text !== verificationMail(from, email, code, language).text
       )
         throw new Error("Unexpected message");
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "Accept-Language": language },
         body: code,
         redirect: "error",
         signal: AbortSignal.timeout(15000),

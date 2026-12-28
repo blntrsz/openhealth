@@ -20,7 +20,7 @@ export default {
     const code = await request.text();
     if (!/^[0-9]{6}$/.test(code)) return new Response(null, { status: 400 });
     try {
-      const result = await env.EMAIL.send(verificationMail(env.SENDER, env.RECIPIENT, code));
+      const result = await env.EMAIL.send(verificationMail(env.SENDER, env.RECIPIENT, code, request.headers.get("Accept-Language")));
       if (!result.messageId) throw new Error();
       return new Response(null, { status: 204 });
     } catch {

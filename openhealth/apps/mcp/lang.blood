@@ -1,0 +1,18 @@
+namespace openhealth.mcp
+
+/// Supported human-facing languages, chosen once at startup from preferences.language().
+@derive(Copy, Eq, Show)
+pub enum Lang {
+    En
+    Hu
+}
+
+/// Maps a startup language code to a supported language. Empty or unknown codes use English.
+pub fn Lang.from_code(code: str) -> Lang {
+    if code.trim() == "hu" { .Hu } else { .En }
+}
+
+/// Returns `hu` for Hungarian and `en` otherwise.
+pub fn Lang.pick(lang: Lang, en: str, hu: str) -> str {
+    if lang is .Hu { hu.clone() } else { en.clone() }
+}

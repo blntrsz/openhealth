@@ -19,6 +19,7 @@ test("dashboard skeletons, query reuse, invalidation and cross-tab logout", asyn
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
     if (url.pathname === "/api/account") {
       await account.promise;
       return route.fulfill({
@@ -188,6 +189,7 @@ test("dashboard medications tab renders read-only synthetic sections and reports
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
     if (url.pathname === "/api/account") {
       return route.fulfill({
         json: { auth: "openhealth", status: "active", email: "med-test@example.test" },
@@ -281,4 +283,61 @@ test("dashboard medications tab renders read-only synthetic sections and reports
     start: "2026-11-28",
     end: "2026-12-27",
   });
+});
+
+test("language onboarding gates records, survives reload and can be changed from the profile", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 760 } });
+  page.setDefaultTimeout(5000);
+  let language = "";
+  let reads = 0;
+  let fail = true;
+  await page.route("https://dashboard.example.test/**", async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/account") return route.fulfill({ json: { status: "local" } });
+    if (path === "/api/language") {
+      if (req.method() === "POST") {
+        assert.equal(req.headers()["x-openhealth"], "write");
+        if (fail) return route.fulfill({ status: 503 });
+        language = req.postDataJSON().language;
+      }
+      return route.fulfill({ json: { language } });
+    }
+    if (path === "/api/view") {
+      reads++;
+      return route.fulfill({ json: { connected: false } });
+    }
+    const asset = path === "/" ? "/index.html" : path;
+    return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${asset}`, import.meta.url)) });
+  });
+  await page.goto("https://dashboard.example.test/");
+  await page.locator(".languageChoices").waitFor();
+  assert.deepEqual(await page.locator(".languageChoices button").allTextContents(), ["English", "Magyar"]);
+  await page.getByText("Magyar").click();
+  await page.getByRole("alert").waitFor();
+  assert.equal(reads, 0);
+  fail = false;
+  await page.getByText("Magyar").click();
+  await page.getByRole("heading", { name: "Testsúly", exact: true }).waitFor();
+  assert.equal(await page.locator(".value strong").innerText(), "72,4");
+  assert.equal(language, "hu");
+  await page.reload();
+  await page.getByText("Étkezési napló").waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "hu");
+  await page.getByRole("button", { name: "Előző nap" }).click();
+  await page.locator("[data-meal]").first().click();
+  await page.getByText("Tápanyagok").waitFor();
+  await page.getByRole("button", { name: "Bezárás" }).click();
+  await page.click('nav a[href="#medications"]');
+  await page.getByRole("heading", { name: "Bevételi naptár" }).waitFor();
+  assert.equal(await page.locator(".calendar th").first().innerText().then((text) => text.toLowerCase()), "h");
+  await page.click('nav a[href="#overview"]');
+  await page.getByText("Étkezési napló").waitFor();
+  await page.click("#profile");
+  await page.getByText("English").click();
+  await page.getByText("Body weight").waitFor();
+  assert.equal(language, "en");
+  assert.equal(await page.locator("html").getAttribute("lang"), "en");
 });

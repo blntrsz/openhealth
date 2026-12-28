@@ -1,20 +1,62 @@
 namespace openhealth.mcp
 
-priv fn handle_food(call: mcp.Tool.Call) -> mcp.Tool.Result needs { core.Meal } {
+priv fn handle_food(call: mcp.Tool.Call, lang: Lang) -> mcp.Tool.Result needs { core.Meal } {
     try { structured(tools.food(call.name, call.arguments_raw)?)? } catch {
-        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool schema and decimal values.")
-        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode meal result.")
-        core.Meal.Error.InvalidInput => mcp.Tool.Result.error("Check identifiers, names, item counts and page limits.")
-        core.Meal.Error.InvalidTime => mcp.Tool.Result.error("Use an RFC 3339 timestamp with offset, or YYYY-MM-DD dates with from before to.")
-        core.Meal.Error.InvalidNutrition => mcp.Tool.Result.error("Check nutritional values per 100 g.")
-        core.Meal.Error.InvalidQuantity => mcp.Tool.Result.error("Provide a positive quantity in a supported unit.")
-        core.Meal.Error.MissingDensity => mcp.Tool.Result.error("Volume needs ingredient density in g/ml. Otherwise use grams.")
-        core.Meal.Error.MissingYield => mcp.Tool.Result.error("Provide finished recipe weight or use a defined serving or batch fraction.")
-        core.Meal.Error.UnknownPortion => mcp.Tool.Result.error("Unknown portion for this revision.")
-        core.Meal.Error.Overflow => mcp.Tool.Result.error("Quantity exceeds decimal calculation limits.")
-        core.Meal.Error.NotFound => mcp.Tool.Result.error("No matching record for this person and revision.")
-        core.Meal.Error.Conflict => mcp.Tool.Result.error("Stale revision or requestId reused for a different command.")
-        core.Meal.Error.InvalidCursor => mcp.Tool.Result.error("Invalid cursor for this catalog or diary.")
-        core.Meal.Error.Storage => mcp.Tool.Result.error("Meal database operation failed.")
+        std.json.Bad { .. } => mcp.Tool.Result.error(lang.pick(
+            "Invalid arguments. Check the tool schema and decimal values.",
+            "Érvénytelen argumentumok. Ellenőrizd az eszköz sémáját és a tizedesértékeket.",
+        ))
+        mcp.Error { .. } => mcp.Tool.Result.error(lang.pick(
+            "Cannot encode meal result.",
+            "Az étkezési eredmény nem kódolható.",
+        ))
+        core.Meal.Error.InvalidInput => mcp.Tool.Result.error(lang.pick(
+            "Check identifiers, names, item counts and page limits.",
+            "Ellenőrizd az azonosítókat, neveket, elemszámokat és oldalkorlátokat.",
+        ))
+        core.Meal.Error.InvalidTime => mcp.Tool.Result.error(lang.pick(
+            "Use an RFC 3339 timestamp with offset, or YYYY-MM-DD dates with from before to.",
+            "Használj eltolással ellátott RFC 3339 időbélyeget, vagy YYYY-MM-DD dátumokat, ahol a from értéke korábbi, mint a to értéke.",
+        ))
+        core.Meal.Error.InvalidNutrition => mcp.Tool.Result.error(lang.pick(
+            "Check nutritional values per 100 g.",
+            "Ellenőrizd a tápértékeket 100 g-ra vonatkozóan.",
+        ))
+        core.Meal.Error.InvalidQuantity => mcp.Tool.Result.error(lang.pick(
+            "Provide a positive quantity in a supported unit.",
+            "Adj meg pozitív mennyiséget támogatott mértékegységben.",
+        ))
+        core.Meal.Error.MissingDensity => mcp.Tool.Result.error(lang.pick(
+            "Volume needs ingredient density in g/ml. Otherwise use grams.",
+            "A térfogathoz az összetevő g/ml-ben megadott sűrűsége szükséges. Egyébként használj grammot.",
+        ))
+        core.Meal.Error.MissingYield => mcp.Tool.Result.error(lang.pick(
+            "Provide finished recipe weight or use a defined serving or batch fraction.",
+            "Add meg az elkészült étel tömegét, vagy használj egy előre meghatározott adagot vagy a teljes elkészült mennyiség egy hányadát.",
+        ))
+        core.Meal.Error.UnknownPortion => mcp.Tool.Result.error(lang.pick(
+            "Unknown portion for this revision.",
+            "Ismeretlen adag ehhez a revízióhoz.",
+        ))
+        core.Meal.Error.Overflow => mcp.Tool.Result.error(lang.pick(
+            "Quantity exceeds decimal calculation limits.",
+            "A mennyiség meghaladja a tizedes számítási korlátokat.",
+        ))
+        core.Meal.Error.NotFound => mcp.Tool.Result.error(lang.pick(
+            "No matching record for this person and revision.",
+            "Ehhez a személyhez és revízióhoz nem található megfelelő rekord.",
+        ))
+        core.Meal.Error.Conflict => mcp.Tool.Result.error(lang.pick(
+            "Stale revision or requestId reused for a different command.",
+            "Elavult revízió, vagy a requestId más parancshoz lett újra felhasználva.",
+        ))
+        core.Meal.Error.InvalidCursor => mcp.Tool.Result.error(lang.pick(
+            "Invalid cursor for this catalog or diary.",
+            "Érvénytelen kurzor ehhez a katalógushoz vagy naplóhoz.",
+        ))
+        core.Meal.Error.Storage => mcp.Tool.Result.error(lang.pick(
+            "Meal database operation failed.",
+            "Az étkezési adatbázis művelete sikertelen.",
+        ))
     }
 }

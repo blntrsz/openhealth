@@ -2,22 +2,35 @@ namespace openhealth.mcp
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     std.sys.Process.ignore_sigpipe()
+    let lang = Lang.from_code(preferences.language(preferences.directory()))
     try {
         let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
         provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), core.Medication.Sqlite(path) } {
-            let session = new_session()?
+            let session = new_session(lang)?
             let runner = mcp.stdio.Runner.new()
             while runner.next(mut session)? is .Some(event) {
                 match move event {
-                    .CallTool(call) => handle(mut session, call),
+                    .CallTool(call) => handle(mut session, call, lang),
                     _ => ()
                 }
             }
         }
         0
     } catch {
-        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
-        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
-        _ => { std.sys.Stdio.eprintln("Cannot open the OpenHealth database. Check OPENHEALTH_DB."); 1 }
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln(lang.pick(message, "Nem sikerült elindítani az OpenHealth MCP-kiszolgálót: $message"))
+            1
+        }
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln(lang.pick(message, "OpenHealth MCP-kiszolgálóhiba: $message"))
+            1
+        }
+        _ => {
+            std.sys.Stdio.eprintln(lang.pick(
+                "Cannot open the OpenHealth database. Check OPENHEALTH_DB.",
+                "Nem nyitható meg az OpenHealth adatbázis. Ellenőrizd az OPENHEALTH_DB értékét.",
+            ))
+            1
+        }
     }
 }

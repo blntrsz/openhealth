@@ -1,3 +1,4 @@
+import { getLanguage } from "./registry.js";
 import { json, readText } from "./http.js";
 import { active, digest, secret } from "./identity.js";
 import { issueCode, exchangeCode, rotate, revoke, bearerEmail } from "./grants.js";
@@ -85,18 +86,19 @@ async function authorize(request, env, url) {
   // browser nonce. Opening a second prompt invalidates the first.
   const proof = (nonce) => digest(JSON.stringify([nonce, email, url.href]));
   if (request.method === "GET") {
+    const hu = (await getLanguage(env.REGISTRY, email)) === "hu";
     const nonce = secret();
     const label = email.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     return new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8">
+      `<!doctype html><html lang="${hu ? "hu" : "en"}"><meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Connect OpenCode · OpenHealth</title><link rel="stylesheet" href="/app.css">
+      <title>${hu ? "Az OpenCode csatlakoztatása" : "Connect OpenCode"} · OpenHealth</title><link rel="stylesheet" href="/app.css">
       <main class="wrap"><div id="auth"><section class="authcard">
-      <p class="authKicker">OpenHealth · ${label}</p><h1>Connect OpenCode?</h1>
-      <p class="authText">OpenCode will be able to read and change health records in every profile you can access for up to 24 hours. Approve only if you started this connection on this device.</p>
+      <p class="authKicker">OpenHealth · ${label}</p><h1>${hu ? "Csatlakoztatod az OpenCode-ot?" : "Connect OpenCode?"}</h1>
+      <p class="authText">${hu ? "Az OpenCode legfeljebb 24 órán át olvashatja és módosíthatja az egészségügyi adatokat minden olyan profilban, amelyhez hozzáférsz. Csak akkor engedélyezd, ha te kezdeményezted a csatlakozást ezen az eszközön." : "OpenCode will be able to read and change health records in every profile you can access for up to 24 hours. Approve only if you started this connection on this device."}</p>
       <form method="post"><input type="hidden" name="proof" value="${await proof(nonce)}">
-      <button class="authPrimary" name="decision" value="allow">Allow access</button>
-      <button class="action" name="decision" value="deny">Cancel</button></form>
+      <button class="authPrimary" name="decision" value="allow">${hu ? "Hozzáférés engedélyezése" : "Allow access"}</button>
+      <button class="action" name="decision" value="deny">${hu ? "Mégse" : "Cancel"}</button></form>
       </section></div></main></html>`,
       {
         headers: {

@@ -64,18 +64,18 @@ function sampleOccurredAt(date, time) {
   const total = hour * 60 + minute + 5
   return `${date}T${pad2(Math.floor(total / 60) % 24)}:${pad2(total % 60)}:00+00:00`
 }
-function sampleMedicationFixtures(day) {
+function sampleMedicationFixtures(day, t) {
   const todayStr = sampleCurrentDay()
   const nowMs = Date.now()
   const regs = [
     {
       id: "901",
       revision: 1,
-      name: "Sample daily supplement",
+      name: t("Sample daily supplement"),
       category: "supplement",
       strength: "500 mg",
       source: "self_directed",
-      dose: { amount: "1", unit: "tablet" },
+      dose: { amount: "1", unit: t("tablet") },
       schedule: { type: "daily", times: ["08:00"] },
       startsOn: sampleAddDays(day, -45),
       timeZone: "UTC",
@@ -83,11 +83,11 @@ function sampleMedicationFixtures(day) {
     {
       id: "902",
       revision: 1,
-      name: "Sample weekday tablet",
+      name: t("Sample weekday tablet"),
       category: "medicine",
       strength: "10 mg",
       source: "prescribed",
-      dose: { amount: "1", unit: "tablet" },
+      dose: { amount: "1", unit: t("tablet") },
       schedule: { type: "weekdays", weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["08:00", "20:00"] },
       startsOn: sampleAddDays(day, -10),
       endsOn: sampleAddDays(day, 20),
@@ -96,11 +96,11 @@ function sampleMedicationFixtures(day) {
     {
       id: "903",
       revision: 1,
-      name: "Sample short course",
+      name: t("Sample short course"),
       category: "medicine",
       strength: "250 mg",
       source: "prescribed",
-      dose: { amount: "2", unit: "capsules" },
+      dose: { amount: "2", unit: t("capsules") },
       schedule: { type: "daily", times: ["09:00"] },
       startsOn: sampleAddDays(day, -20),
       endsOn: sampleAddDays(day, -12),
@@ -206,11 +206,11 @@ function sampleMedicationFixtures(day) {
         id: String(nextId++),
         revision: 1,
         state: "taken",
-        name: "Sample standalone supplement",
+        name: t("Sample standalone supplement"),
         category: "supplement",
         strength: "250 mg",
         source: "self_directed",
-        dose: { amount: "1", unit: "capsule" },
+        dose: { amount: "1", unit: t("capsule") },
         occurredAt: `${d}T12:30:00+00:00`,
         localDate: d,
         retracted: false,
@@ -354,7 +354,7 @@ function sampleMedicationFixtures(day) {
     },
   }
 }
-export function sample(day, shift) {
+export function sample(day, shift, t) {
   const offset = Math.round((Date.parse(day) - Date.parse(shift(0, true))) / 86400000)
   const weights = Array.from({ length: Math.max(0, 90 + offset) }, (_, i) => ({
     loggedAtMs: +new Date(shift(-i) + "T08:00"),
@@ -364,19 +364,19 @@ export function sample(day, shift) {
     .slice(0, 4 - (Math.abs(offset) % 3))
     .map(([type, time, name, kcal, protein, carbs, fat]) => {
       const total = { nutrition: { kcal, protein, carbs, fat }, estimated: true }
-      return { meal: { type, eatenAt: `${day}T${time}:00` }, lines: [{ name, total }], total }
+      return { meal: { type, eatenAt: `${day}T${time}:00` }, lines: [{ name: t(name), total }], total }
     })
     .reverse()
   const nutrition = Object.fromEntries(
     ["kcal", "protein", "carbs", "fat"].map((k) => [k, diary.reduce((s, x) => s + x.total.nutrition[k], 0)]),
   )
   const reports = groups.map(([laboratory, ...rows], i) => ({
-    laboratory,
+    laboratory: t(laboratory),
     reportId: String(i),
     collectedAt: shift(-[2, 14, 39][i], true) + "T09:30:00",
     count: rows.length,
     observations: rows.map(([label, value, unit, sourceText, interpretation]) => ({
-      source: { label, value, unit },
+      source: { label: t(label), value, unit },
       referenceRanges: [{ sourceText }],
       interpretation,
     })),
@@ -386,6 +386,6 @@ export function sample(day, shift) {
     diary,
     total: { nutrition, estimated: true },
     reports,
-    ...sampleMedicationFixtures(day),
+    ...sampleMedicationFixtures(day, t),
   }
 }

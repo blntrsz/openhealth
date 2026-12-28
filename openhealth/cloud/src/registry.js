@@ -28,6 +28,48 @@ export async function resolveMembership(db, email, requestedPersonId) {
   return null;
 }
 
+const LANGUAGES = new Set(["en", "hu"]);
+
+function normalizedEmail(email) {
+  if (typeof email !== "string") return "";
+  return email.trim().toLowerCase();
+}
+
+// Missing or corrupt preferences behave like no preference yet.
+export async function getLanguage(db, email) {
+  const normalized = normalizedEmail(email);
+  if (!normalized) return "";
+  try {
+    const row = await db
+      .prepare("SELECT language FROM language_preferences WHERE email = ?")
+      .bind(normalized)
+      .first();
+    return LANGUAGES.has(row?.language) ? row.language : "";
+  } catch (error) {
+    // Worker releases and registry migrations are independent. Keep sign-in
+    // and existing profiles usable during the rollout of migration 0006.
+    if (/no such table: (?:main\.)?language_preferences\b/i.test(error.message)) return "en";
+    throw error;
+  }
+}
+
+export async function setLanguage(db, email, language) {
+  const normalized = normalizedEmail(email);
+  if (!normalized || !LANGUAGES.has(language)) throw new Error("InvalidLanguage");
+  const now = Date.now();
+  await db
+    .prepare(
+      `INSERT INTO language_preferences (email, language, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(email) DO UPDATE SET
+        language = excluded.language,
+        updated_at = excluded.updated_at`,
+    )
+    .bind(normalized, language, now)
+    .run();
+  return language;
+}
+
 // Authentication has established an invited identity.
 // A registration receipt alone never grants access to records.
 export async function accountStatus(db, email) {

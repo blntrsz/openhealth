@@ -75,3 +75,7 @@ Recorded the [owner request](sources/medication.md) and [rules for regimens, dos
 ## [2026-12-28] implementation | Medication calendar
 
 Documented [calendar limits and DST handling](concepts/medication.md#implementation-and-limits).
+
+## [2026-12-28] implementation | Language onboarding
+
+Recorded [BR-005](concepts/cloud-tenancy.md#br-005-user-language) for dashboard and MCP language preferences. The owner selected English and Hungarian. Cloud rollout requires the D1 migration.

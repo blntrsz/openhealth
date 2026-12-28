@@ -88,11 +88,32 @@ priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, 
     }
 }
 
-priv fn respond(req: http.Request, root: str) -> http.Response
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Language {
+    priv language: str
+}
+
+priv fn language_response(req: http.Request, dir: str, host: str) -> http.Response needs { std.sys.Fs } {
+    if req.route_id == 6 {
+        return http.Response.json(200, Language { language: preferences.language(dir) })
+    }
+    if req.header("x-openhealth") != .Some("write") || req.header("origin") != .Some("http://$host") {
+        return http.Response.status(403)
+    }
+    if req.body_bytes().len() > 128 { return http.Response.status(413) }
+    let body = req.json<Language>() catch { http.Answered { .. } => return http.Response.status(400) }
+    if body.language != "en" && body.language != "hu" { return http.Response.status(400) }
+    if !preferences.save_language(dir, body.language) { return http.Response.status(503) }
+    http.Response.json(200, body)
+}
+
+priv fn respond(req: http.Request, root: str, dir: str) -> http.Response
     needs { std.sys.Fs, Records } {
     let host = req.header("host") ?? ""
     if host != "127.0.0.1:8787" && host != "localhost:8787" { return http.Response.status(403) }
     if http.unmatched_response(req) is .Some(answer) { return answer }
+    if req.route_id == 6 || req.route_id == 7 { return language_response(req, dir, host) }
     if req.route_id == 5 {
         return http.Response.json(200, LocalAccount { status: "local" })
     }
@@ -118,7 +139,7 @@ priv fn respond(req: http.Request, root: str) -> http.Response
     http.Response.text(200, move text).with_content_type(web.mime_type(file))
 }
 
-priv layer Dashboard(root: str): http.App
+priv layer Dashboard(root: str, dir: str): http.App
     needs { std.sys.Fs, Records } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
@@ -127,10 +148,12 @@ priv layer Dashboard(root: str): http.App
         b.add(.Get, "/sample.js", 3)?
         b.add(.Post, "/api/view", 4)?
         b.add(.Get, "/api/account", 5)?
+        b.add(.Get, "/api/language", 6)?
+        b.add(.Post, "/api/language", 7)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        respond(req, root)
+        respond(req, root, dir)
             .with_header("Cache-Control", "private, no-store")
             .with_header("X-Content-Type-Options", "nosniff")
             .with_header("Referrer-Policy", "no-referrer")
@@ -149,6 +172,7 @@ pub fn main() -> u8 {
             }
             return 0
         }
+        let dir = preferences.directory()
         let person = std.sys.Env.var("OPENHEALTH_PERSON") ?? ""
         let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
         if !(std.sys.Fs.exists(std.path.join(root, "app.js")) ?? false) {
@@ -161,12 +185,12 @@ pub fn main() -> u8 {
         }
         try {
             if person.is_empty() {
-                provide { Preview, Dashboard(root) } {
+                provide { Preview, Dashboard(root, dir) } {
                     std.sys.Stdio.eprintln("OpenHealth sample data: http://127.0.0.1:8787")
                     http.serve(8787)?
                 }
             } else {
-                provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), core.Medication.Sqlite(path), Profile(person), Dashboard(root) } {
+                provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), core.Medication.Sqlite(path), Profile(person), Dashboard(root, dir) } {
                     std.sys.Stdio.eprintln("OpenHealth: http://127.0.0.1:8787")
                     http.serve(8787)?
                 }

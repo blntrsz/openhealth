@@ -3,6 +3,12 @@ export { readRequestBody, MAX_BODY_BYTES } from "./http.js";
 import { dispatchTool } from "./handlers.js";
 import { toolSchemas } from "./tool-schemas.js";
 import { parseRpc } from "./parse-rpc.js";
+import {
+  localizeToolSchemas,
+  normalizeLanguage,
+  rpcErrorMessage,
+  toolErrorMessage,
+} from "./mcp-i18n.js";
 
 const MAX_BATCH_MESSAGES = 100;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-11-25"]);
@@ -67,61 +73,6 @@ function protocolHeaderValid(request) {
   return SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion.trim());
 }
 
-function errorMessage(code) {
-  switch (code) {
-    case "InvalidPerson":
-      return "Provide a nonblank personId without surrounding whitespace.";
-    case "InvalidWeight":
-      return "kg must be positive and finite.";
-    case "InvalidInput":
-      return "Invalid input. Check identifiers and fields against the tool schema.";
-    case "InvalidTime":
-      return "Use RFC 3339 timestamps with an offset, or YYYY-MM-DD dates with from before to.";
-    case "InvalidDate":
-      return "Use valid YYYY-MM-DD dates within supported bounds, with start not after end.";
-    case "InvalidTimeZone":
-      return "Use an explicit supported IANA time zone identifier.";
-    case "InvalidDose":
-      return "Provide a positive dose amount and a nonblank dose unit.";
-    case "InvalidSchedule":
-      return "Provide 1 to 8 unique HH:MM times and valid schedule weekdays, start and end dates.";
-    case "InvalidOccurrence":
-      return "Invalid occurrenceId. Use <regimenId>:<YYYY-MM-DD>:<HH:MM>.";
-    case "InvalidDecimal":
-      return "Expected an exact decimal string with a dot and no exponent.";
-    case "InvalidRange":
-      return "Invalid reference range.";
-    case "InvalidObservation":
-      return "Check observation ids, values and flags.";
-    case "InvalidLink":
-      return "Links must reference a different row in the same report.";
-    case "InvalidNutrition":
-      return "Check nutritional values per 100 g.";
-    case "InvalidQuantity":
-      return "Provide a positive quantity in a supported unit.";
-    case "MissingDensity":
-      return "Volume needs ingredient density in g/ml. Otherwise use grams.";
-    case "MissingYield":
-      return "Provide finished recipe weight or use a defined serving or batch fraction.";
-    case "UnknownPortion":
-      return "Unknown portion for this revision.";
-    case "Overflow":
-      return "Quantity exceeds decimal calculation limits.";
-    case "TooLarge":
-      return "Request exceeds size, observation, date span or result limits.";
-    case "NotFound":
-      return "No matching record, regimen, occurrence or report was found for this person.";
-    case "Conflict":
-      return "Conflicting write, active outcome or stale revision. Review the current data before retrying.";
-    case "InvalidCursor":
-      return "Invalid cursor for this person or record stream.";
-    case "Storage":
-      return "Database operation failed.";
-    default:
-      return `Tool failed: ${code}`;
-  }
-}
-
 function rpcError(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
@@ -134,11 +85,11 @@ function accepted() {
   return new Response(null, { status: 202, headers: NO_STORE_HEADERS });
 }
 
-async function processMessage(message, { stub, person }) {
+async function processMessage(message, { stub, person, language }) {
   if (!isObject(message) || message.jsonrpc !== "2.0" ||
       (Object.hasOwn(message, "id") && message.id !== null &&
        typeof message.id !== "string" && !Number.isSafeInteger(message.id))) {
-    return rpcError(null, -32600, "Invalid Request");
+    return rpcError(null, -32600, rpcErrorMessage("invalidRequest", language));
   }
 
   if (!Object.prototype.hasOwnProperty.call(message, "id")) {
@@ -147,18 +98,18 @@ async function processMessage(message, { stub, person }) {
 
   const id = message.id;
   if (typeof message.method !== "string" || message.method.length === 0) {
-    return rpcError(id, -32600, "Invalid Request");
+    return rpcError(id, -32600, rpcErrorMessage("invalidRequest", language));
   }
 
   const method = message.method;
 
   if (method === "initialize") {
     if (!isObject(message.params)) {
-      return rpcError(id, -32602, "Invalid params");
+      return rpcError(id, -32602, rpcErrorMessage("invalidParams", language));
     }
     const requested = message.params.protocolVersion;
     if (typeof requested !== "string" || requested.length === 0) {
-      return rpcError(id, -32602, "Invalid params");
+      return rpcError(id, -32602, rpcErrorMessage("invalidParams", language));
     }
     const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requested)
       ? requested
@@ -179,20 +130,24 @@ async function processMessage(message, { stub, person }) {
   }
 
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: toolSchemas } };
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { tools: localizeToolSchemas(toolSchemas, language) },
+    };
   }
 
   if (method === "tools/call") {
     if (!isObject(message.params)) {
-      return rpcError(id, -32602, "Invalid params");
+      return rpcError(id, -32602, rpcErrorMessage("invalidParams", language));
     }
     const name = message.params.name;
     const args = message.params.arguments;
     if (typeof name !== "string" || !TOOL_NAMES.has(name)) {
-      return rpcError(id, -32602, "Invalid params");
+      return rpcError(id, -32602, rpcErrorMessage("invalidParams", language));
     }
     if (args !== undefined && !isObject(args)) {
-      return rpcError(id, -32602, "Invalid params");
+      return rpcError(id, -32602, rpcErrorMessage("invalidParams", language));
     }
 
     try {
@@ -219,7 +174,7 @@ async function processMessage(message, { stub, person }) {
         result: {
           isError: true,
           content: [
-            { type: "text", text: errorMessage(envelope?.error) },
+            { type: "text", text: toolErrorMessage(envelope?.error, language) },
           ],
         },
       };
@@ -229,16 +184,17 @@ async function processMessage(message, { stub, person }) {
         id,
         result: {
           isError: true,
-          content: [{ type: "text", text: "Tool execution failed." }],
+          content: [{ type: "text", text: rpcErrorMessage("toolExecutionFailed", language) }],
         },
       };
     }
   }
 
-  return rpcError(id, -32601, "Method not found");
+  return rpcError(id, -32601, rpcErrorMessage("methodNotFound", language));
 }
 
-export async function handleMcp(request, { stub, person }) {
+export async function handleMcp(request, { stub, person }, language = "en") {
+  const lang = normalizeLanguage(language);
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: METHOD_NOT_ALLOWED_HEADERS });
   }
@@ -273,11 +229,11 @@ export async function handleMcp(request, { stub, person }) {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     parsed = parseRpc(text);
   } catch {
-    return jsonResponse(rpcError(null, -32700, "Parse error"), 400);
+    return jsonResponse(rpcError(null, -32700, rpcErrorMessage("parseError", lang)), 400);
   }
 
   if (Array.isArray(parsed)) {
-    if (parsed.length === 0) return jsonResponse(rpcError(null, -32600, "Invalid Request"), 400);
+    if (parsed.length === 0) return jsonResponse(rpcError(null, -32600, rpcErrorMessage("invalidRequest", lang)), 400);
     if (parsed.length > MAX_BATCH_MESSAGES) {
       return Response.json(
         { error: "TooLarge" },
@@ -286,14 +242,14 @@ export async function handleMcp(request, { stub, person }) {
     }
     const responses = [];
     for (const message of parsed) {
-      const response = await processMessage(message, { stub, person });
+      const response = await processMessage(message, { stub, person, language: lang });
       if (response !== null) responses.push(response);
     }
     if (responses.length === 0) return accepted();
     return jsonResponse(responses);
   }
 
-  const response = await processMessage(parsed, { stub, person });
+  const response = await processMessage(parsed, { stub, person, language: lang });
   if (response === null) return accepted();
   return jsonResponse(response);
 }

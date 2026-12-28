@@ -57,3 +57,7 @@ The owner requested removal of Cloudflare Access after encountering its login sc
 ## Production domain 2026-12-27
 
 The owner selected useopenhealth.com for production. The [deployment config](../../openhealth/cloud/scripts/deployment.mjs) pins the HTTPS origin for sign-in and MCP discovery. [BR-004](../concepts/cloud-tenancy.md#br-004-shared-deployment-storage) continues to apply.
+
+## Language preference 2026-12-28
+
+The owner requested language selection during onboarding and a user preference shared by the application and MCP. [BR-005](../concepts/cloud-tenancy.md#br-005-user-language) records the scope and initial implementation choices. The owner subsequently specified English and Hungarian as the only supported languages.

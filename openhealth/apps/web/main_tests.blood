@@ -11,7 +11,7 @@ test "cloud dashboard export matches the native Blood Web view" {
 }
 
 test "preview needs no database and only exposes settings and assets" {
-    provide { std.sys.MemFs, Preview, Dashboard("/") } {
+    provide { std.sys.MemFs, Preview, Dashboard("/", "/prefs") } {
         let index = http.call(.Get, "/", "Host: 127.0.0.1:8787")
         assert index.status == 200
         let .Text(html) = index.body else { assert false; return }
@@ -39,7 +39,7 @@ test "preview needs no database and only exposes settings and assets" {
 
 test "dashboard only reads the configured person's current records" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"),
-        core.Lab.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), Profile("a"), Dashboard("/") } {
+        core.Lab.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), Profile("a"), Dashboard("/", "/prefs") } {
         let w = core.weight.Weight.log("a", 68.0)?
         let _ = core.weight.Weight.adjust("a", w.id, 69.0)?
         let _ = core.weight.Weight.log("b", 77.0)?
@@ -58,7 +58,7 @@ test "dashboard only reads the configured person's current records" {
 
 test "medication views serve the configured person's synthetic records" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"),
-        core.Lab.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), Profile("a"), Dashboard("/") } {
+        core.Lab.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), Profile("a"), Dashboard("/", "/prefs") } {
         std.sys.Clock.Test.advance(std.time.seconds(1781524800))
         let regimen = std.json.decode<core.Medication.Regimen>(r#"{
             "name":"Synthetic daily supplement",
@@ -145,7 +145,7 @@ test "medication views serve the configured person's synthetic records" {
 
 test "medication views are empty for a person with no records" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/empty-medication.db"), core.Meal.Sqlite("/empty-medication.db"),
-        core.Lab.Sqlite("/empty-medication.db"), core.Medication.Sqlite("/empty-medication.db"), Profile("nobody"), Dashboard("/") } {
+        core.Lab.Sqlite("/empty-medication.db"), core.Medication.Sqlite("/empty-medication.db"), Profile("nobody"), Dashboard("/", "/prefs") } {
         std.sys.Clock.Test.advance(std.time.seconds(1781524800))
         let .Text(meds_body) = post(r#"{"view":"medications"}"#).body else { assert false; return }
         assert std.json.decode<core.Medication.RegimenList>(meds_body)?.items.is_empty()
@@ -166,5 +166,21 @@ test "medication views are empty for a person with no records" {
         assert adherence.longest_streak == 0
         assert adherence.last_intake.is_none()
         assert adherence.courses.is_empty()
+    }
+}
+
+test "language is shared by native apps for one user and only writable from the dashboard" {
+    provide { std.sys.MemFs, Preview, Dashboard("/", "/prefs") } {
+        let headers = "Host: localhost:8787\r\nOrigin: http://localhost:8787\r\nX-OpenHealth: write\r\nContent-Type: application/json"
+        let path = "/api/language"
+        let body = r#"{"language":"hu"}"#
+        assert preferences.language("/prefs") == ""
+        assert http.call(.Post, path, "Host: localhost:8787", body).status == 403
+        assert http.call(.Post, path, headers, r#"{"language":"es"}"#).status == 400
+        assert http.call(.Post, path, headers, body).status == 200
+        assert preferences.language("/prefs") == "hu"
+        assert preferences.language("/other") == ""
+        let .Text(value) = http.call(.Get, path, "Host: localhost:8787").body else { assert false; return }
+        assert std.json.decode<Language>(value)?.language == "hu"
     }
 }

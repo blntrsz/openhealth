@@ -41,6 +41,13 @@ The local dashboard uses the same domain services and SQLite layers as MCP. The 
 
 Only use the loopback server on a trusted host. It has no login of its own. See [private local Cloudflare ingress](openhealth/infra/README.md) for the optional Thermite Tunnel stack, or [cloud Durable Objects deployment](openhealth/cloud/README.md) for the multi-tenant Worker + D1 + per-tenant SQLite Durable Object implementation.
 
+### Language
+
+Choose **English** or **Magyar** the first time you open the dashboard. Use the profile button → **Language** to change it later. Before sign-in the page uses your browser language when supported. MCP defaults to English until you choose. Tool names, JSON fields, enum values and your records stay unchanged.
+
+- **Local:** the dashboard and stdio MCP share a `language` file (`en` or `hu`) in `$XDG_CONFIG_HOME/openhealth` or `~/.config/openhealth`. Set `OPENHEALTH_CONFIG_DIR` for both processes to override the directory. Restart stdio MCP after changing languages.
+- **Cloud:** each verified account has its own preference across profiles. MCP uses it on the next request. Refresh your client's tool list if it caches descriptions. Apply [migration 0006](openhealth/cloud/migrations/0006_language.sql) before rolling out the Worker.
+
 ## Cloud deployment
 
 For local testing of OpenHealth’s own email sign-in and OAuth server, see the [first-party demo](openhealth/cloud/README.md#openhealth-authentication-local-implementation).

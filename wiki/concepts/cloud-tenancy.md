@@ -22,6 +22,12 @@ See [implementation and local demo](../../openhealth/cloud/README.md#openhealth-
 
 [Owner decision](../sources/cloud-tenancy.md#shared-deployments-2026-12-27): main and trusted PR previews share memberships and live workspace data. Resolve each signed identity against the same registry and use the same EU namespace. The [production issuer](../sources/cloud-tenancy.md#production-domain-2026-12-27) is https://useopenhealth.com. Each PR has its own HTTPS issuer and secret. Preview writes persist after closure. See [deployment and verification](../../openhealth/cloud/README.md#live-deployment). The local demo stays isolated.
 
+## BR-005: User language
+
+[Owner request](../sources/cloud-tenancy.md#language-preference-2026-12-28): prompt for a language during onboarding and use the user's choice for both the application and MCP. The supported languages are English and Hungarian. MCP defaults to English before selection. Store the cloud preference by verified account across profiles. Only an active member can read or change it via the dashboard. For example, two members viewing the same profile can choose different languages. Keep health data, identifiers and wire formats unchanged.
+
+See [local configuration](../../README.md#language), [cloud storage](../../openhealth/cloud/migrations/0006_language.sql), [membership tests](../../openhealth/cloud/test/language.test.mjs), [OAuth and MCP tests](../../openhealth/cloud/test/first-party.test.mjs) and [browser tests](../../openhealth/cloud/test/browser/dashboard.mjs).
+
 ## Cloudflare design
 
 - The Worker checks the session or OAuth grant and invitation, then resolves the email against D1 on each request. Owner and member grants both allow reads and writes for the assigned person.

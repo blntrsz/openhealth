@@ -1,0 +1,30 @@
+namespace preferences
+
+// Native stdio serves multiple records. The preference belongs to the OS user.
+pub fn directory() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("OPENHEALTH_CONFIG_DIR") is .Some(path) { return path.clone() }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(path) {
+        if path.starts_with("/") { return std.path.join(path, "openhealth") }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if home.starts_with("/") { return std.path.join(home, ".config/openhealth") }
+    }
+    ""
+}
+
+pub fn language(dir: str) -> str needs { std.sys.Fs } {
+    if dir.is_empty() { return "" }
+    let code = std.sys.Fs.read_text(std.path.join(dir, "language")) ?? ""
+    match code.trim() {
+        "en" => "en"
+        "hu" => "hu"
+        _ => ""
+    }
+}
+
+pub fn save_language(dir: str, code: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || (code != "en" && code != "hu") { return false }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    std.sys.write_text(std.path.join(dir, "language"), code) catch { std.sys.IoError { .. } => return false }
+    true
+}

@@ -171,6 +171,16 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
   const tools = await mcp(tokens.access_token);
   assert.equal(tools.status, 200);
   assert.equal((await tools.json()).result.tools.length, 39);
+  const preference = await send("/api/language", {
+    method: "POST",
+    headers: { ...browser, Origin: origin, "X-OpenHealth": "write", "Content-Type": "application/json" },
+    body: JSON.stringify({ language: "hu" }),
+  });
+  assert.equal(preference.status, 200);
+  const localized = await (await mcp(tokens.access_token)).json();
+  assert.match(localized.result.tools.find((tool) => tool.name === "weight.log").description, /testsúly/i);
+  const hungarianConsent = await send(authorize(), { headers: browser });
+  assert.match(await hungarianConsent.text(), /Hozzáférés engedélyezése/);
   assert.equal((await mcp(tokens.refresh_token)).status, 401);
   const next = await (await refresh(tokens.refresh_token)).json();
   assert.notEqual(next.refresh_token, tokens.refresh_token);

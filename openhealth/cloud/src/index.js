@@ -1,14 +1,21 @@
 import { authenticateAccess, HttpError } from "./auth.js";
-import { accountStatus, registerAccount, resolveMembership } from "./registry.js";
+import {
+  accountStatus,
+  getLanguage,
+  registerAccount,
+  resolveMembership,
+  setLanguage,
+} from "./registry.js";
 import { handleSession, sessionEmail } from "./sessions.js";
 import { mcpIdentity, oauthEndpoint } from "./oauth.js";
 import { TenantStore } from "./tenant.js";
-import { readRequestBody } from "./http.js";
+import { readJson, readRequestBody } from "./http.js";
 import { handleMcp } from "./mcp.js";
 
 export { TenantStore };
 
 const VIEW_FIELDS = new Set(["view", "cursor", "start", "end", "report"]);
+const LANGUAGE_VALUES = new Set(["en", "hu"]);
 const API_SECURITY_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -140,6 +147,29 @@ async function handleView(request, stub, person) {
   return jsonResponse(result);
 }
 
+async function readLanguage(request) {
+  const body = await readJson(request);
+  if (Object.keys(body).length !== 1 || !LANGUAGE_VALUES.has(body.language)) {
+    throw new HttpError(400, "InvalidRequest");
+  }
+  return body.language;
+}
+
+async function handleLanguage(request, env, url, email) {
+  if (url.search) return errorResponse(400, "InvalidRequest");
+  if (request.method === "GET") {
+    return jsonResponse({ language: await getLanguage(env.REGISTRY, email) });
+  }
+  if (request.method !== "POST") return errorResponse(405, "MethodNotAllowed");
+  if (request.headers.get("Origin") !== url.origin ||
+      request.headers.get("X-OpenHealth") !== "write") {
+    return errorResponse(403, "Forbidden");
+  }
+  const language = await readLanguage(request);
+  await setLanguage(env.REGISTRY, email, language);
+  return jsonResponse({ language });
+}
+
 async function handleAccount(request, env, url, email) {
   const owned = env.AUTH_MODE === "openhealth";
   if (!owned && !request.headers.get("Cf-Access-Jwt-Assertion")?.trim()) return errorResponse(401, "Unauthorized");
@@ -175,8 +205,13 @@ async function firstParty(request, env, url, ctx) {
   }
   if (path === "/mcp") return mcpIdentity(request, env);
   if (isShell(request, path)) return shell(request, env);
-  if (path === "/api/view" && (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
-      request.headers.get("X-OpenHealth") !== "read")) return errorResponse(403, "Forbidden");
+  if (
+    (path === "/api/view" && (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
+      request.headers.get("X-OpenHealth") !== "read")) ||
+    (path === "/api/language" && request.method === "POST" &&
+      (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
+        request.headers.get("X-OpenHealth") !== "write"))
+  ) return errorResponse(403, "Forbidden");
 
   const email = await sessionEmail(request, env);
   if (email) return { email };
@@ -230,8 +265,12 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/view") {
         return await handleView(request, stub, person);
       }
+      if (url.pathname === "/api/language") {
+        return await handleLanguage(request, env, url, email);
+      }
       if (url.pathname === "/mcp") {
-        return await handleMcp(request, { stub, person });
+        const language = await getLanguage(env.REGISTRY, email);
+        return await handleMcp(request, { stub, person }, language);
       }
       if (request.method === "GET" || request.method === "HEAD") {
         if (env.ASSETS && typeof env.ASSETS.fetch === "function") {

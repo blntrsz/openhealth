@@ -1,19 +1,40 @@
 namespace openhealth.mcp
 
-priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
+priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, lang: Lang) -> str
     needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
-    handle(mut session, call)
+    handle(mut session, call, lang)
     let replies = session.take_outbound()
     assert replies.len() == 1
     replies[0].bytes.to_str()?
 }
 
+priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } fails { std.Malformed } {
+    invoke_lang(mut session, name, arguments, .En)?
+}
+
+priv fn tool_listing(mut session: mcp.Session) -> str fails { std.Malformed } {
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let event = session.feed(request)
+    assert event is .None
+    let replies = session.take_outbound()
+    assert replies.len() == 1
+    replies[0].bytes.to_str()?
+}
+
+test "language code selects Hungarian or falls back to English at startup" {
+    assert Lang.from_code("hu") is .Hu
+    assert Lang.from_code("en") is .En
+    assert Lang.from_code("") is .En
+    assert Lang.from_code(" unknown ") is .En
+}
+
 test "MCP logs, corrects and reads one person's weight" {
     provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db") } {
-        let session = new_session()?
+        let session = new_session(.En)?
         let person = r#"{"personId":"demo"}"#
         let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
         assert log.contains(r#""id":1,"kg":70.5"#)
@@ -43,7 +64,7 @@ priv struct LabPayload {
 
 test "lab tools share a file with weight and preserve the original report on retry" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db") } {
-        let session = new_session()?
+        let session = new_session(.En)?
         let person = r#"{"personId":"demo"}"#
         let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
         let _ = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70}"#)?
@@ -73,7 +94,7 @@ test "lab tools share a file with weight and preserve the original report on ret
 
 test "MCP meal tools preserve pinned portions and retry without double counting" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db") } {
-        let session = new_session()?
+        let session = new_session(.En)?
         let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
         assert invoke(mut session, "ingredient.create", food)?.contains(r#""revision":1"#)
         let recipe = r#"{"personId":"demo","requestId":"recipe","recipe":{"name":"Batch","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{}}}"#
@@ -149,7 +170,7 @@ priv struct MedicationAdherenceResult {
 
 test "MCP list and initialize include medication tools" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db") } {
-        let session = new_session()?
+        let session = new_session(.En)?
         let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
         assert session.feed(initialize) is .None
         let handshake = session.take_outbound()
@@ -176,7 +197,7 @@ test "MCP list and initialize include medication tools" {
 test "MCP medication tools track synthetic plans, outcomes, adherence and history" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db") } {
         std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
-        let session = new_session()?
+        let session = new_session(.En)?
         let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","strength":"10 mg","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
         let set_reply = invoke(mut session, "medication_set_regimen", set_args)?
         let regimen = std.json.decode<MedicationRegimenReply>(set_reply)?
@@ -290,5 +311,47 @@ test "MCP medication tools track synthetic plans, outcomes, adherence and histor
         let bad_zone_reply = invoke(mut session, "medication_set_regimen", bad_zone)?
         assert bad_zone_reply.contains(r#""isError":true"#)
         assert bad_zone_reply.contains("time zone identifier")
+    }
+}
+
+test "Hungarian catalog localizes descriptions and keeps schemas stable" {
+    let hu_session = new_session(.Hu)?
+    let hu = tool_listing(mut hu_session)?
+    assert hu.contains(r#""name":"weight.log""#)
+    assert hu.contains(r#""name":"lab.adjust""#)
+    assert hu.contains(r#""name":"meal.summary""#)
+    assert hu.contains("Rögzíti az aktuális testsúlyt kilogrammban. A visszaadott mezők: id, kg és loggedAtMs (Unix-idő ezredmásodpercben).")
+    assert hu.contains("Stabil sorazonosító ezen a laborleleten belül.")
+    assert hu.contains("Energia kilokalóriában 100 g ehető összetevőre.")
+    assert hu.contains("Helyi kezdő dátum, a kezdőnapot is beleértve, YYYY-MM-DD formátumban.")
+    assert hu.contains(r#""required":["personId","reportId","revision","reason","observation"]"#)
+    assert hu.contains(r#""enum":["low","high","normal","abnormal","critical"]"#)
+    assert hu.contains(r#""const":"quantity""#)
+    assert hu.contains(r#""additionalProperties":false"#)
+    assert !hu.contains("Stable row identifier")
+    assert hu.contains("A szedési terv neve.")
+    assert !hu.contains("__")
+
+    let en_session = new_session(.En)?
+    let en = tool_listing(mut en_session)?
+    assert en.contains("Log current body weight in kilograms.")
+    assert en.contains("Stable row identifier within this report.")
+    assert en.contains(r#""required":["personId","reportId","revision","reason","observation"]"#)
+    assert !en.contains("Rögzíti az aktuális testsúlyt kilogrammban.")
+    assert !en.contains("__")
+}
+
+test "Hungarian tool errors are human readable and preserve error wire shape" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db") } {
+        let session = new_session(.Hu)?
+        let weight = invoke_lang(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#, .Hu)?
+        assert weight.contains(r#""isError":true"#)
+        assert weight.contains("A kg értékének pozitív, véges számnak kell lennie.")
+        let lab = invoke_lang(mut session, "lab.get", r#"{"personId":"demo"}"#, .Hu)?
+        assert lab.contains(r#""isError":true"#)
+        assert lab.contains("Érvénytelen laborargumentumok. Ellenőrizd a bemeneti sémát.")
+        let meal = invoke_lang(mut session, "meal.log", r#"{"personId":"demo"}"#, .Hu)?
+        assert meal.contains(r#""isError":true"#)
+        assert meal.contains("Érvénytelen argumentumok. Ellenőrizd az eszköz sémáját és a tizedesértékeket.")
     }
 }

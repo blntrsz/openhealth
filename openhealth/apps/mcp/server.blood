@@ -1,6 +1,6 @@
 namespace openhealth.mcp
 
-priv fn new_session() -> mcp.Session fails { mcp.Error } {
+priv fn new_session(lang: Lang) -> mcp.Session fails { mcp.Error } {
     let log = mcp.Schema.parse(
         r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","kg"],"additionalProperties":false}"#,
     )?
@@ -14,14 +14,42 @@ priv fn new_session() -> mcp.Session fails { mcp.Error } {
         r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"cursor":{"type":"integer","minimum":1}},"required":["personId"],"additionalProperties":false}"#,
     )?
     let tools: Vec<mcp.Tool> = [
-        mcp.Tool.new("weight.log", "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds).", move log),
-        mcp.Tool.new("weight.adjust", "Correct a measurement by id. Supply the replacement kg, not a delta.", move adjust),
-        mcp.Tool.new("weight.getLatest", "Get the newest corrected measurement, or null if none exists.", move latest),
-        mcp.Tool.new("weight.list", "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.", move list),
+        mcp.Tool.new(
+            "weight.log",
+            lang.pick(
+                "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds).",
+                "Rögzíti az aktuális testsúlyt kilogrammban. A visszaadott mezők: id, kg és loggedAtMs (Unix-idő ezredmásodpercben).",
+            ),
+            move log,
+        ),
+        mcp.Tool.new(
+            "weight.adjust",
+            lang.pick(
+                "Correct a measurement by id. Supply the replacement kg, not a delta.",
+                "Javíts ki egy mérést az id alapján. A kg mezőben az új értéket add meg, ne a különbséget.",
+            ),
+            move adjust,
+        ),
+        mcp.Tool.new(
+            "weight.getLatest",
+            lang.pick(
+                "Get the newest corrected measurement, or null if none exists.",
+                "A legújabb javított mérés lekérése, vagy null, ha nincs ilyen.",
+            ),
+            move latest,
+        ),
+        mcp.Tool.new(
+            "weight.list",
+            lang.pick(
+                "List up to 100 measurements newest first. Pass nextCursor as cursor for the next page.",
+                "Legfeljebb 100 mérés listázása legújabb elöl. A következő oldalhoz add át a nextCursor-t cursor paraméterként.",
+            ),
+            move list,
+        ),
     ]
-    add_lab_tools(mut tools)?
-    add_meal_tools(mut tools)?
-    add_medication_tools(mut tools)?
+    add_lab_tools(lang, mut tools)?
+    add_meal_tools(lang, mut tools)?
+    add_medication_tools(lang, mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
 }
@@ -31,28 +59,49 @@ priv fn structured(raw: str) -> mcp.Tool.Result fails { mcp.Error } {
     mcp.Tool.Result { content: [.Text(raw.clone())], structured: .Some(obj) }
 }
 
-priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call)
+priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call, lang: Lang)
     needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } {
     if call.name.starts_with("medication_") {
-        let _ = session.reply_tool(call.id, handle_medication(call))
+        let _ = session.reply_tool(call.id, handle_medication(call, lang))
         return
     }
     if call.name.starts_with("meal.") || call.name.starts_with("ingredient.") || call.name.starts_with("recipe.") {
-        let _ = session.reply_tool(call.id, handle_food(call))
+        let _ = session.reply_tool(call.id, handle_food(call, lang))
         return
     }
     if call.name.starts_with("lab.") {
-        let _ = session.reply_tool(call.id, handle_lab(call))
+        let _ = session.reply_tool(call.id, handle_lab(call, lang))
         return
     }
     let result = try { structured(tools.weight(call.name, call.arguments_raw)?)? } catch {
-        std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments. Check the tool's input schema.")
-        mcp.Error { .. } => mcp.Tool.Result.error("Cannot encode weight result.")
-        core.weight.Error.InvalidPerson => mcp.Tool.Result.error("Provide a nonblank personId without surrounding whitespace.")
-        core.weight.Error.InvalidWeight => mcp.Tool.Result.error("kg must be positive and finite.")
-        core.weight.Error.NotFound => mcp.Tool.Result.error("Measurement not found for this person.")
-        core.weight.Error.InvalidCursor => mcp.Tool.Result.error("Invalid cursor for this person.")
-        core.weight.Error.Storage => mcp.Tool.Result.error("Weight database operation failed.")
+        std.json.Bad { .. } => mcp.Tool.Result.error(lang.pick(
+            "Invalid arguments. Check the tool's input schema.",
+            "Érvénytelen argumentumok. Ellenőrizd az eszköz bemeneti sémáját.",
+        ))
+        mcp.Error { .. } => mcp.Tool.Result.error(lang.pick(
+            "Cannot encode weight result.",
+            "A testsúlyeredmény nem kódolható.",
+        ))
+        core.weight.Error.InvalidPerson => mcp.Tool.Result.error(lang.pick(
+            "Provide a nonblank personId without surrounding whitespace.",
+            "Adj meg egy nem üres personId értéket, amelynek sem az elején, sem a végén nincs térközkarakter.",
+        ))
+        core.weight.Error.InvalidWeight => mcp.Tool.Result.error(lang.pick(
+            "kg must be positive and finite.",
+            "A kg értékének pozitív, véges számnak kell lennie.",
+        ))
+        core.weight.Error.NotFound => mcp.Tool.Result.error(lang.pick(
+            "Measurement not found for this person.",
+            "Nem található mérés ehhez a személyhez.",
+        ))
+        core.weight.Error.InvalidCursor => mcp.Tool.Result.error(lang.pick(
+            "Invalid cursor for this person.",
+            "Érvénytelen cursor ehhez a személyhez.",
+        ))
+        core.weight.Error.Storage => mcp.Tool.Result.error(lang.pick(
+            "Weight database operation failed.",
+            "A testsúlyadatbázis-művelet sikertelen.",
+        ))
     }
     let _ = session.reply_tool(call.id, move result)
 }
