@@ -93,6 +93,7 @@ const empty = (text) => `<div class="empty">${text}</div>`
 const more = (key) =>
   data[key + "Cursor"] ? `<button class="action" data-more="${key}">${esc(t("Load more"))}</button>` : ""
 const link = (key) => `<a class="link" href="#${key}">${esc(t("View all"))} ${icon("arrow", 16)}</a>`
+const backLink = () => `<a class="back" href="#labs">${icon("prev", 16)}${esc(t("Back to lab results"))}</a>`
 function open(title, html) {
   $(".dialogHead h2").textContent = title
   $("#detail").innerHTML = html
@@ -300,6 +301,7 @@ const dashboardHu = {
   "Measurement history": "Mérési előzmények",
   "No measurements by this date.": "Eddig a dátumig nem történt mérés.",
   "Loading report": "Laborlelet betöltése",
+  "Back to lab results": "Vissza a laborleletekhez",
   "Filter results": "Eredmények szűrése",
   "No matching results.": "Nincs a feltételeknek megfelelő eredmény.",
   "Report unavailable. Refresh to check for changes.": "A laborlelet nem érhető el. Frissíts az esetleges változások ellenőrzéséhez.",
@@ -630,7 +632,6 @@ function showScreen(kind, error = "", focusId = "") {
   codeDraft = ""
   if (kind === "signed_out") authMode = "openhealth"
   loading++
-  reportRequest++
   clearQueries()
   if (dialog.open) dialog.close()
   $(".dialogHead h2").textContent = ""
@@ -976,10 +977,26 @@ function page(key, cursor) {
   if (cursor != null) args.cursor = String(cursor)
   return api(view, args)
 }
+const reportHref = (id) => `#labs/${encodeURIComponent(id)}`
+function readRoute() {
+  const raw = location.hash.slice(1)
+  const slash = raw.indexOf("/")
+  if (slash >= 0) {
+    if (raw.slice(0, slash) !== "labs") return { tab: "overview", reportId: "" }
+    try {
+      return { tab: "labs", reportId: decodeURIComponent(raw.slice(slash + 1)) }
+    } catch {
+      return { tab: "overview", reportId: "" }
+    }
+  }
+  return { tab: Object.hasOwn(tabs, raw) ? raw : "overview", reportId: "" }
+}
 async function load() {
   if (session !== "active") return
   const id = ++loading
-  tab = Object.hasOwn(tabs, location.hash.slice(1)) ? location.hash.slice(1) : "overview"
+  const route = readRoute()
+  tab = route.tab
+  const reportId = route.reportId
   if (tab !== "labs") flagsOnly = false
   dialog.close()
   $("nav").innerHTML = Object.entries(tabs)
@@ -987,13 +1004,15 @@ async function load() {
     .join("")
   $("h1").textContent = t(tabs[tab])
   document.title = t(tabs[tab]) + " · OpenHealth"
-  $("#subtitle").textContent = {
-    overview: t("Daily nutrition, weight trends and recent lab reports."),
-    weight: t("Measurements over time, in kilograms."),
-    meals: t("Nutrition and meals for the selected day."),
-    labs: t("Reports by collection date and flags from your laboratory."),
-    medications: t("Regimens, daily schedule, intake history and adherence."),
-  }[tab]
+  $("#subtitle").textContent = reportId
+    ? t("Loading report")
+    : {
+        overview: t("Daily nutrition, weight trends and recent lab reports."),
+        weight: t("Measurements over time, in kilograms."),
+        meals: t("Nutrition and meals for the selected day."),
+        labs: t("Reports by collection date and flags from your laboratory."),
+        medications: t("Regimens, daily schedule, intake history and adherence."),
+      }[tab]
   $(".dates").style.display = tab === "labs" ? "none" : "flex"
   $("#picker span").textContent = (day === today() ? t("Today") + ", " : "") + date(day, day !== today())
   $("#picker input").value = day
@@ -1007,12 +1026,24 @@ async function load() {
       : [{ weight: "weights", meals: "diary", labs: "reports" }[tab]]
   // Cached promises (including paginated history) settle before the next paint.
   const frame = requestAnimationFrame(() => {
-    if (id === loading) content.innerHTML = dashboardSkeleton(tab)
+    if (id !== loading) return
+    content.innerHTML = reportId
+      ? `${backLink()}<section class="card">${reportSkeleton()}</section>`
+      : dashboardSkeleton(tab)
   })
   try {
     connected = (await api("settings")).connected
     if (id !== loading) return
     $("#profile").innerHTML = `<i>${icon("profile", 20)}</i>${connected ? esc(t("My records")) : esc(t("Sample data"))}`
+    if (reportId) {
+      const report = connected
+        ? (await api("report", { report: reportId })).report
+        : (await import("./sample.js")).sample(day, shift, t).reports.find((r) => r.reportId === reportId)
+      if (id !== loading) return
+      if (!report) throw Error()
+      renderReport(report)
+      return
+    }
     const result = {}
     if (!connected) {
       Object.assign(result, (await import("./sample.js")).sample(day, shift, t))
@@ -1076,7 +1107,13 @@ async function load() {
     data = result
     render()
   } catch {
-    if (id === loading)
+    if (id !== loading) return
+    if (reportId) {
+      $("h1").textContent = t("Lab results")
+      document.title = t("Lab results") + " · OpenHealth"
+      $("#subtitle").textContent = t("Reports by collection date and flags from your laboratory.")
+      content.innerHTML = `${backLink()}<section class="card">${empty(esc(t("Report unavailable. Refresh to check for changes.")))}</section>`
+    } else
       content.innerHTML = empty(
         `${esc(t("Unable to load records. Check the connection and database."))}<button class="action" data-retry>${esc(t("Try again"))}</button>`,
       )
@@ -1542,36 +1579,35 @@ function mealDetail(r) {
     .join("")}`,
   )
 }
-async function reportDetail(r) {
-  const cached = !connected || freshQuery("report", { report: r.reportId })
-  open(r.laboratory, cached ? "" : reportSkeleton())
-  const id = ++reportRequest
-  try {
-    const report = connected ? (await api("report", { report: r.reportId })).report : r
-    if (id !== reportRequest || !dialog.open) return
-    const observations = report.observations
-    $("#detail").innerHTML =
-      `<p>${date(report.collectedAt.slice(0, 10))} · ${observations.length === 1 ? esc(t("{count} result", { count: observations.length })) : esc(t("{count} results", { count: observations.length }))} · ${esc(flagCount(observations))}</p><input type="search" aria-label="${esc(t("Filter results"))}" placeholder="${esc(t("Filter results"))}"><div id="results"></div>`
-    const draw = () => {
-      const q = $("#detail input").value.trim().toLowerCase()
-      $("#results").innerHTML =
-        observations
-          .filter((o) =>
-            [o.source.label, o.biomarker, o.loinc, o.interpretation, t(o.interpretation || "")].join(" ").toLowerCase().includes(q),
-          )
-          .map((o) => {
-            const ranges = (o.referenceRanges || []).map(rangeHtml).join("")
-            return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(t(o.interpretation))}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}</div>`
-          })
-          .join("") || empty(esc(t("No matching results.")))
-    }
-    $("#detail input").oninput = draw
-    draw()
-  } catch {
-    if (id === reportRequest) $("#detail").textContent = t("Report unavailable. Refresh to check for changes.")
+function renderReport(report) {
+  const observations = report.observations || []
+  const count =
+    observations.length === 1
+      ? t("{count} result", { count: observations.length })
+      : t("{count} results", { count: observations.length })
+  $("h1").textContent = report.laboratory
+  document.title = report.laboratory + " · OpenHealth"
+  $("#subtitle").textContent = `${date(report.collectedAt.slice(0, 10))} · ${count} · ${flagCount(observations)}`
+  content.className = "stack"
+  content.innerHTML = `${backLink()}<section class="card reportPage"><input type="search" id="reportFilter" aria-label="${esc(t("Filter results"))}" placeholder="${esc(t("Filter results"))}"><div id="results"></div></section>`
+  const filter = $("#reportFilter")
+  const results = $("#results")
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase()
+    results.innerHTML =
+      observations
+        .filter((o) =>
+          [o.source.label, o.biomarker, o.loinc, o.interpretation, t(o.interpretation || "")].join(" ").toLowerCase().includes(q),
+        )
+        .map((o) => {
+          const ranges = (o.referenceRanges || []).map(rangeHtml).join("")
+          return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(t(o.interpretation))}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}</div>`
+        })
+        .join("") || empty(esc(t("No matching results.")))
   }
+  filter.oninput = draw
+  draw()
 }
-let reportRequest = 0
 content.onclick = async (e) => {
   const button = e.target.closest("button")
   if (!button) return
@@ -1585,7 +1621,11 @@ content.onclick = async (e) => {
     return load()
   }
   if (a.meal) return mealDetail(data.diary[a.meal])
-  if (a.report) return reportDetail(data.reports[a.report])
+  if (a.report) {
+    const report = data.reports[a.report]
+    if (report) location.hash = reportHref(report.reportId)
+    return
+  }
   if ("retry" in a) return load()
   if (a.more) {
     const key = a.more,
@@ -1630,7 +1670,6 @@ $("#refresh").onclick = async () => {
   }
 }
 $("#profile").onclick = () => {
-  reportRequest++
   if (!nativeHost) {
     const signOut =
       authMode === "openhealth"
@@ -1655,9 +1694,6 @@ $("#profile").onclick = () => {
 }
 $(".dialogHead button").innerHTML = icon("close")
 $(".dialogHead button").onclick = () => dialog.close()
-dialog.onclose = () => {
-  if (!dialog.open) reportRequest++
-}
 window.onhashchange = () => {
   if (session !== "active") return
   window.scrollTo(0, 0)

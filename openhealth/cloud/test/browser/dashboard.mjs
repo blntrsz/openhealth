@@ -48,9 +48,10 @@ test("dashboard skeletons, query reuse, invalidation and cross-tab logout", asyn
 
   const page = await context.newPage();
   await page.clock.install();
+  const openTab = (hash) => page.evaluate((hash) => { location.hash = hash; }, hash);
   const ready = () => page.getByText("No meals on this day.").waitFor();
   const labs = async () => {
-    await page.click('nav a[href="#labs"]');
+    await openTab("#labs");
     await page.getByText("No lab reports yet.").waitFor();
   };
   await page.goto(origin + "/#meals");
@@ -59,12 +60,12 @@ test("dashboard skeletons, query reuse, invalidation and cross-tab logout", asyn
   await page.locator("#content .skeleton").first().waitFor();
   assert.equal(await page.locator(".sk").first().evaluate((el) => getComputedStyle(el).animationName), "none");
   await labs();
-  await page.click('nav a[href="#meals"]');
+  await openTab("#meals");
   await page.locator("#content .skeleton").first().waitFor();
   meals.resolve();
   await ready();
   await labs();
-  await page.click('nav a[href="#meals"]');
+  await openTab("#meals");
   await ready();
   assert.deepEqual(calls.map((q) => q.view).sort(), ["labs", "meals", "settings", "summary"]);
 
@@ -79,7 +80,7 @@ test("dashboard skeletons, query reuse, invalidation and cross-tab logout", asyn
   await page.clock.fastForward(60_000);
   await labs();
   status = 500;
-  await page.click('nav a[href="#meals"]');
+  await openTab("#meals");
   await page.waitForSelector("[data-retry]");
   status = 200;
   await page.click("[data-retry]");
@@ -330,14 +331,217 @@ test("language onboarding gates records, survives reload and can be changed from
   await page.locator("[data-meal]").first().click();
   await page.getByText("Tápanyagok").waitFor();
   await page.getByRole("button", { name: "Bezárás" }).click();
-  await page.click('nav a[href="#medications"]');
+  const openTab = (hash) => page.evaluate((hash) => { location.hash = hash; }, hash);
+  await openTab("#medications");
   await page.getByRole("heading", { name: "Bevételi naptár" }).waitFor();
   assert.equal(await page.locator(".calendar th").first().innerText().then((text) => text.toLowerCase()), "h");
-  await page.click('nav a[href="#overview"]');
+  await openTab("#overview");
   await page.getByText("Étkezési napló").waitFor();
   await page.click("#profile");
   await page.getByText("English").click();
   await page.getByText("Body weight").waitFor();
   assert.equal(language, "en");
   assert.equal(await page.locator("html").getAttribute("lang"), "en");
+});
+
+test("mobile hides section navigation while desktop keeps it", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const setup = async (viewport) => {
+    const context = await browser.newContext({ reducedMotion: "reduce", viewport });
+    context.setDefaultTimeout(7500);
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
+      if (url.pathname === "/api/account") {
+        return route.fulfill({
+          json: { auth: "openhealth", status: "active", email: "nav@example.test" },
+        });
+      }
+      if (url.pathname === "/api/view") {
+        const query = req.postDataJSON();
+        return route.fulfill({ json: query.view === "settings" ? { connected: false } : { items: [], nextCursor: null } });
+      }
+      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      const file = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+    });
+    return context;
+  };
+
+  const mobile = await setup({ width: 375, height: 760 });
+  t.after(() => mobile.close());
+  const mobilePage = await mobile.newPage();
+  await mobilePage.goto(origin + "/");
+  await mobilePage.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+  assert.equal(await mobilePage.locator("nav").isVisible(), false);
+  assert.equal(await mobilePage.locator("#refresh").isVisible(), true);
+  assert.equal(await mobilePage.locator("#profile").isVisible(), true);
+  assert.ok((await mobilePage.locator("header").boundingBox()).height <= 72);
+  await mobilePage.evaluate(() => { location.hash = "#medications"; });
+  await mobilePage.getByRole("heading", { name: "Medications", exact: true }).waitFor();
+  assert.equal(await mobilePage.locator("nav").isVisible(), false);
+
+  const desktop = await setup({ width: 1280, height: 800 });
+  t.after(() => desktop.close());
+  const desktopPage = await desktop.newPage();
+  await desktopPage.goto(origin + "/");
+  await desktopPage.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+  assert.equal(await desktopPage.locator("nav").isVisible(), true);
+  assert.deepEqual(
+    await desktopPage.locator("nav a").evaluateAll((links) =>
+      links.map((link) => [link.getAttribute("href"), link.textContent.trim()]),
+    ),
+    [
+      ["#overview", "Overview"],
+      ["#weight", "Weight"],
+      ["#meals", "Meals"],
+      ["#labs", "Lab results"],
+      ["#medications", "Medications"],
+    ],
+  );
+  await desktopPage.click('nav a[href="#medications"]');
+  await desktopPage.getByRole("heading", { name: "Medications", exact: true }).waitFor();
+  assert.equal(await desktopPage.locator('nav a[href="#medications"]').getAttribute("aria-current"), "page");
+  assert.equal(await desktopPage.locator("#refresh").isVisible(), true);
+  assert.equal(await desktopPage.locator("#profile").isVisible(), true);
+});
+
+test("lab results open as full pages with filtering and history", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const observations = [
+    {
+      id: "o1",
+      source: { label: "Hemoglobin", value: "14.2", unit: "g/dL", section: "Complete blood count" },
+      value: { type: "quantity", amount: "14.2", unit: "g/dL" },
+      interpretation: "normal",
+      referenceRanges: [{ kind: "reference", low: "12", high: "16" }],
+    },
+    {
+      id: "o2",
+      source: { label: "LDL cholesterol", value: "132", unit: "mg/dL", section: "Lipid panel" },
+      value: { type: "quantity", amount: "132", unit: "mg/dL" },
+      interpretation: "high",
+      referenceRanges: [{ kind: "reference", high: "130", highInclusive: false, label: "Optimal", sourceText: "< 130" }],
+      notes: "Synthetic note",
+    },
+  ];
+  const summary = {
+    reportId: "r-1",
+    revision: 1,
+    laboratory: "Synthetic Lab",
+    collectedAt: "2026-12-20T09:30:00+00:00",
+    count: observations.length,
+    observations,
+  };
+  const reportResponse = {
+    revision: 1,
+    report: {
+      laboratory: "Synthetic Lab",
+      externalId: "ext-1",
+      collectedAt: "2026-12-20T09:30:00+00:00",
+      observations,
+    },
+  };
+  const setup = async (viewport) => {
+    const context = await browser.newContext({ reducedMotion: "reduce", viewport });
+    context.setDefaultTimeout(7500);
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
+      if (url.pathname === "/api/account") {
+        return route.fulfill({
+          json: { auth: "openhealth", status: "active", email: "labs@example.test" },
+        });
+      }
+      if (url.pathname === "/api/view") {
+        const query = req.postDataJSON();
+        if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+        if (query.view === "labs" || query.view === "flagged") {
+          return route.fulfill({ json: { items: [summary], nextCursor: null } });
+        }
+        if (query.view === "report") {
+          assert.equal(query.report, "r-1");
+          return route.fulfill({ json: reportResponse });
+        }
+        if (query.view === "summary") return route.fulfill({ json: { total: null } });
+        return route.fulfill({ json: { items: [], nextCursor: null } });
+      }
+      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      const file = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+    });
+    return context;
+  };
+
+  const mobile = await setup({ width: 375, height: 760 });
+  t.after(() => mobile.close());
+  const page = await mobile.newPage();
+  await page.goto(origin + "/");
+  await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+  const overviewReport = page.locator("#content button[data-report]").first();
+  await overviewReport.waitFor();
+  await overviewReport.click();
+  await page.getByRole("heading", { name: "Synthetic Lab", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#labs/r-1");
+  assert.equal(await page.locator("dialog").evaluate((el) => el.open), false);
+  assert.equal(await page.locator("nav").isVisible(), false);
+  assert.match(await page.locator("#subtitle").innerText(), /Dec 20, 2026 · 2 results · 1 flagged/);
+  assert.equal(await page.locator("#content #results").isVisible(), true);
+  assert.equal(await page.locator("#results .row").count(), 2);
+  const reportText = await page.locator("#content").innerText();
+  assert.match(reportText, /Hemoglobin/);
+  assert.match(reportText, /Complete blood count/);
+  assert.match(reportText, /14\.2 g\/dL/);
+  assert.match(reportText, /LDL cholesterol/);
+  assert.match(reportText, /132 mg\/dL/);
+  assert.match(reportText, /Optimal/);
+  assert.match(reportText, /Synthetic note/);
+
+  const filter = page.locator("#reportFilter");
+  await filter.fill("LDL");
+  assert.equal(await page.locator("#results .row").count(), 1);
+  assert.match(await page.locator("#results").innerText(), /LDL cholesterol/);
+  await filter.fill("does-not-exist");
+  await page.getByText("No matching results.").waitFor();
+  assert.equal(await page.locator("#results .row").count(), 0);
+  await filter.fill("");
+  assert.equal(await page.locator("#results .row").count(), 2);
+
+  await page.getByRole("link", { name: "Back to lab results" }).click();
+  await page.getByRole("heading", { name: "Lab results", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#labs");
+  const listReport = page.locator("#content button[data-report]").first();
+  await listReport.waitFor();
+  await listReport.click();
+  await page.getByRole("heading", { name: "Synthetic Lab", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#labs/r-1");
+  await page.goBack();
+  await page.getByRole("heading", { name: "Lab results", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#labs");
+  await page.goForward();
+  await page.getByRole("heading", { name: "Synthetic Lab", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#labs/r-1");
+
+  const deep = await mobile.newPage();
+  await deep.goto(origin + "/#labs/r-1");
+  await deep.getByRole("heading", { name: "Synthetic Lab", exact: true }).waitFor();
+  assert.equal(await deep.locator("dialog").evaluate((el) => el.open), false);
+  assert.equal(await deep.locator("#results .row").count(), 2);
+
+  const desktop = await setup({ width: 1280, height: 800 });
+  t.after(() => desktop.close());
+  const desktopPage = await desktop.newPage();
+  await desktopPage.goto(origin + "/#labs/r-1");
+  await desktopPage.getByRole("heading", { name: "Synthetic Lab", exact: true }).waitFor();
+  assert.equal(await desktopPage.locator("nav").isVisible(), true);
+  assert.equal(await desktopPage.locator("dialog").evaluate((el) => el.open), false);
+  assert.equal(await desktopPage.locator("#results .row").count(), 2);
 });

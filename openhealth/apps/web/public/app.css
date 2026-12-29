@@ -513,21 +513,36 @@ dialog::backdrop {
 #detail h3 {
   font-size: 15px;
 }
-#detail .row {
+#detail .row,
+.reportPage .row {
   flex-wrap: wrap;
 }
-#detail .row .grow {
+#detail .row .grow,
+.reportPage .row .grow {
   min-width: 45%;
 }
 #detail code {
   color: var(--ink);
 }
-#detail input {
+#detail input,
+.reportPage input {
   width: 100%;
   padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   margin: 12px 0;
+}
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+}
+.back:hover {
+  text-decoration: underline;
 }
 .range {
   flex-basis: 100%;
@@ -1039,28 +1054,16 @@ body.booting main {
     width: 92%;
   }
   .bar {
+    min-height: 68px;
     height: auto;
     flex-wrap: wrap;
-    padding-top: 14px;
+    row-gap: 8px;
   }
   .brand {
     font-size: 20px;
   }
   nav {
-    order: 3;
-    flex: 0 0 100%;
-    min-width: 0;
-    overflow-x: auto;
-    height: 52px;
-    justify-content: space-between;
-    gap: 4px;
-  }
-  nav a {
-    font-size: 14px;
-    flex-shrink: 0;
-  }
-  nav a svg {
-    display: block;
+    display: none;
   }
   .heading {
     margin: 22px 0 18px;
@@ -1120,9 +1123,6 @@ body.booting main {
   }
 }
 @media (max-width: 480px) {
-  nav a svg {
-    display: none;
-  }
   .ring strong {
     font-size: 24px;
   }
