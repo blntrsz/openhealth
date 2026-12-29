@@ -79,3 +79,7 @@ Documented [calendar limits and DST handling](concepts/medication.md#implementat
 ## [2026-12-28] implementation | Language onboarding
 
 Recorded [BR-005](concepts/cloud-tenancy.md#br-005-user-language) for dashboard and MCP language preferences. The owner selected English and Hungarian. Cloud rollout requires the D1 migration.
+
+## [2026-12-29] design | Workout diary
+
+Documented the approved scope summary, implementation choices, code links and recorded verification in [workout rules](concepts/workout.md), [source summary](sources/workout.md) and [README examples](../README.md#workout-tools).

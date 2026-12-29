@@ -170,7 +170,7 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
   assert.equal(tokens.expires_in, 900);
   const tools = await mcp(tokens.access_token);
   assert.equal(tools.status, 200);
-  assert.equal((await tools.json()).result.tools.length, 39);
+  assert.equal((await tools.json()).result.tools.length, 44);
   const preference = await send("/api/language", {
     method: "POST",
     headers: { ...browser, Origin: origin, "X-OpenHealth": "write", "Content-Type": "application/json" },

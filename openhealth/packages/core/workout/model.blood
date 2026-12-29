@@ -1,0 +1,105 @@
+namespace core
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Workout.Kind { Simple, Strength, Cardio, Mixed }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Workout.LoadKind { Bodyweight, External, Added, Assisted }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Workout.Load {
+    @std.Json(rename: "type")
+    pub kind: Workout.LoadKind
+    @std.Json(omit_empty)
+    pub kg: Option<decimal.Decimal>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Workout.Measurements {
+    @std.Json(omit_empty)
+    pub duration_seconds: Option<u64>
+    @std.Json(omit_empty)
+    pub distance_m: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub avg_heart_rate_bpm: Option<u64>
+    @std.Json(omit_empty)
+    pub calories_kcal: Option<decimal.Decimal>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Workout.Set {
+    @std.Json(omit_empty)
+    pub reps: Option<u64>
+    @std.Json(omit_empty)
+    pub duration_seconds: Option<u64>
+    @std.Json(omit_empty)
+    pub distance_m: Option<decimal.Decimal>
+    @std.Json(omit_empty)
+    pub load: Option<Workout.Load>
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Workout.Effort {
+    Simple { name: str }
+    Strength { name: str, sets: Vec<Workout.Set> }
+    Cardio {
+        name: str
+        @std.Json(omit_empty) measurements: Option<Workout.Measurements>
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Workout.Entry {
+    pub day: str
+    @std.Json(omit_empty)
+    pub time: Option<str>
+    pub kind: Workout.Kind
+    @std.Json(omit_empty)
+    pub notes: Option<str>
+    @std.Json(omit_empty)
+    pub measurements: Option<Workout.Measurements>
+    pub efforts: Vec<Workout.Effort>
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Workout.Change {
+    Log { workout: Workout.Entry }
+    Correct {
+        id: str,
+        revision: i64,
+        workout: Workout.Entry,
+        @std.Json(omit_empty) reason: Option<str>
+    }
+    Retract {
+        id: str,
+        revision: i64,
+        @std.Json(omit_empty) reason: Option<str>
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Workout.Record {
+    pub id: str
+    pub revision: i64
+    pub retracted: bool
+    @std.Json(omit_empty)
+    pub workout: Option<Workout.Entry>
+    @std.Json(omit_empty)
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.Page {
+    pub items: Vec<Workout.Record>
+    pub next_cursor: Option<str>
+}

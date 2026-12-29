@@ -1,0 +1,383 @@
+namespace core
+
+pub fn workout_schema() -> str {
+    """
+        CREATE TABLE IF NOT EXISTS workout_events (
+            seq INTEGER PRIMARY KEY,
+            person TEXT NOT NULL,
+            person_seq INTEGER NOT NULL CHECK (person_seq > 0),
+            request TEXT NOT NULL,
+            command TEXT NOT NULL,
+            entity TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            recorded_ns INTEGER NOT NULL,
+            day TEXT,
+            retracted INTEGER NOT NULL DEFAULT 0,
+            body TEXT NOT NULL,
+            UNIQUE(person, person_seq),
+            UNIQUE(person, request),
+            UNIQUE(person, entity, revision),
+            CHECK (retracted = 1 OR day IS NOT NULL)
+        );
+        CREATE INDEX IF NOT EXISTS workout_day ON workout_events(person, day, entity, seq);
+        CREATE INDEX IF NOT EXISTS workout_entity ON workout_events(person, entity, revision);
+        CREATE INDEX IF NOT EXISTS workout_history ON workout_events(person, person_seq);
+        """
+}
+
+priv fn open_workouts(path: str) -> std.sync.Mutex<bsqlite.Database>
+    needs { std.sys.Fs, std.sys.Clock } fails { Workout.Error } {
+    let db = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(workout_schema()) catch { _ => fail .Storage }
+    std.sync.Mutex.new(move db)
+}
+
+priv fn close_workouts(move connection: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+}
+
+priv fn workout_rows(shape: str, sql: str, move params: Vec<bsqlite.OwnedVal>) -> SqlRows
+    needs { Sql } fails { Workout.Error } {
+    Sql.query(sql, params, shape) catch { _ => fail .Storage }
+}
+
+priv fn workout_opt_text(value: Option<str>) -> bsqlite.OwnedVal {
+    match value {
+        .Some(text) => bsqlite.OwnedVal.text(text)
+        .None => .Null
+    }
+}
+
+priv fn decode_workout_cell(cell: bsqlite.OwnedVal) -> Workout.Record fails { Workout.Error } {
+    let .Some(raw) = cell.as_str() else { fail .Storage }
+    std.json.decode<Workout.Record>(raw) catch { _ => fail .Storage }
+}
+
+priv fn replay_workout(person: str, request: str, command: str) -> Option<Workout.Record>
+    needs { Sql } fails { Workout.Error } {
+    let rows = workout_rows("ss", "SELECT command,body FROM workout_events WHERE person=? AND request=?",
+        [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request)])?
+    if rows.is_empty() { return .None }
+    let .Some(prior) = rows.rows[0].vals[0].as_str() else { fail .Storage }
+    if prior != command { fail .Conflict }
+    .Some(decode_workout_cell(rows.rows[0].vals[1])?)
+}
+
+priv fn next_workout_id(person: str) -> str needs { Sql } fails { Workout.Error } {
+    let rows = workout_rows("i", """
+        SELECT COALESCE(MAX(CAST(entity AS INTEGER)),0)+1
+        FROM workout_events WHERE person=?
+        """, [bsqlite.OwnedVal.text(person)])?
+    let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
+    "$n"
+}
+
+priv fn next_person_seq(person: str) -> i64 needs { Sql } fails { Workout.Error } {
+    let rows = workout_rows("i", """
+        SELECT COALESCE(MAX(person_seq),0)+1
+        FROM workout_events WHERE person=?
+        """, [bsqlite.OwnedVal.text(person)])?
+    let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
+    n
+}
+
+priv fn current_workout(person: str, id: str) -> Workout.Record
+    needs { Sql } fails { Workout.Error } {
+    let rows = workout_rows("s", """
+        SELECT body FROM workout_events
+        WHERE person=? AND entity=? ORDER BY revision DESC LIMIT 1
+        """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(id)])?
+    if rows.is_empty() { fail .NotFound }
+    decode_workout_cell(rows.rows[0].vals[0])?
+}
+
+priv fn append_workout(person: str, request: str, entity: str, revision: i64,
+    command: str, day: Option<str>, retracted: bool, body: str) -> WriteResult
+    needs { Sql } fails { Workout.Error } {
+    let local_seq = next_person_seq(person)?
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        .Int(local_seq),
+        bsqlite.OwnedVal.text(request),
+        bsqlite.OwnedVal.text(command),
+        bsqlite.OwnedVal.text(entity),
+        .Int(revision),
+        .Int(Sql.now_ns()),
+        workout_opt_text(day),
+        .Int(if retracted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.text(body),
+    ]
+    Sql.execute("""
+        INSERT OR IGNORE INTO workout_events
+        (person,person_seq,request,command,entity,revision,recorded_ns,day,retracted,body)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        """, params) catch { _ => fail .Storage }
+}
+
+priv fn workout_review(person: str, day: str, cursor: Option<str>, limit: u64)
+    -> Workout.Page needs { Sql } fails { Workout.Error } {
+    workout_key(person)?
+    workout_day(day)?
+    if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
+    let scope = "workout|review|$person|$day"
+    let after: i64 = 0i64
+    if cursor is .Some(value) {
+        let n = workout_cursor_value(scope, value)?
+        let edge = workout_rows("i", "SELECT 1 FROM workout_events WHERE person=? AND entity=? LIMIT 1",
+            [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text("$n")])?
+        if edge.is_empty() { fail .InvalidCursor }
+        after = n
+    }
+    let items: Vec<Workout.Record> = []
+    let last: Option<str> = .None
+    let bytes: u64 = 0u64
+    let next_after: i64 = after
+    while true {
+        let rows = workout_rows("ss", """
+            SELECT e.entity,e.body FROM workout_events e
+            LEFT JOIN workout_events newer
+              ON newer.person=e.person AND newer.entity=e.entity AND newer.revision>e.revision
+            WHERE e.person=?1 AND e.day=?2 AND e.retracted=0 AND newer.seq IS NULL
+              AND CAST(e.entity AS INTEGER) > ?3
+            ORDER BY CAST(e.entity AS INTEGER) ASC LIMIT 16
+            """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(day), .Int(next_after)])?
+        if rows.is_empty() { break }
+        let fetched = rows.len()
+        for row in rows.rows {
+            let .Some(id) = row.vals[0].as_str() else { fail .Storage }
+            let id_number = std.num.parse_i64(id) catch { _ => fail .Storage }
+            let record = decode_workout_cell(row.vals[1])?
+            let size = std.json.encode(record).len()
+            if items.len() == limit || (!items.is_empty() && bytes + size > 524288u64) {
+                return Workout.Page { items, next_cursor: last }
+            }
+            last = .Some(workout_cursor(scope, id_number))
+            next_after = id_number
+            items.push(move record)
+            bytes += size
+        }
+        if fetched < 16u64 { break }
+    }
+    Workout.Page { items, next_cursor: .None }
+}
+
+priv fn workout_history(person: str, id: Option<str>, include_retracted: bool,
+    cursor: Option<str>, limit: u64) -> Workout.Page needs { Sql } fails { Workout.Error } {
+    workout_key(person)?
+    if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
+    if id is .Some(value) {
+        workout_id(value)?
+        let exists = workout_rows("i", "SELECT 1 FROM workout_events WHERE person=? AND entity=? LIMIT 1",
+            [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(value)])?
+        if exists.is_empty() { fail .NotFound }
+    }
+    let include: i64 = if include_retracted { 1i64 } else { 0i64 }
+    let filter_id = match id {
+        .Some(value) => value.clone()
+        .None => ""
+    }
+    let scope = "workout|history|$person|$filter_id|$include"
+    let before: i64 = 0i64
+    if cursor is .Some(value) {
+        let n = workout_cursor_value(scope, value)?
+        let edge = workout_rows("s", "SELECT entity FROM workout_events WHERE person=? AND person_seq=?",
+            [bsqlite.OwnedVal.text(person), .Int(n)])?
+        if edge.is_empty() { fail .InvalidCursor }
+        let .Some(entity) = edge.rows[0].vals[0].as_str() else { fail .Storage }
+        if id is .Some(wanted) {
+            if entity != wanted { fail .InvalidCursor }
+        }
+        before = n
+    }
+    let items: Vec<Workout.Record> = []
+    let last: Option<str> = .None
+    let bytes: u64 = 0u64
+    let next_before: i64 = before
+    let filter_cell = workout_opt_text(id)
+    while true {
+        let rows = workout_rows("is", """
+            SELECT e.person_seq,e.body FROM workout_events e
+            WHERE e.person=?1
+              AND (?2 IS NULL OR e.entity=?2)
+              AND (?3 = 1 OR e.retracted = 0)
+              AND (?4 = 0 OR e.person_seq < ?4)
+            ORDER BY e.person_seq DESC LIMIT 16
+            """, [
+                bsqlite.OwnedVal.text(person),
+                filter_cell.clone(),
+                .Int(include),
+                .Int(next_before),
+            ])?
+        if rows.is_empty() { break }
+        let fetched = rows.len()
+        for row in rows.rows {
+            let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+            let record = decode_workout_cell(row.vals[1])?
+            let size = std.json.encode(record).len()
+            if items.len() == limit || (!items.is_empty() && bytes + size > 524288u64) {
+                return Workout.Page { items, next_cursor: last }
+            }
+            last = .Some(workout_cursor(scope, seq))
+            next_before = seq
+            items.push(move record)
+            bytes += size
+        }
+        if fetched < 16u64 { break }
+    }
+    Workout.Page { items, next_cursor: .None }
+}
+
+pub layer Workout.Events: Workout needs { Sql } {
+    fn write(person: str, request: str, change: Workout.Change) -> Workout.Record fails { Workout.Error } {
+        workout_key(person)?
+        workout_key(request)?
+        let command = std.json.encode(change)
+        if command.len() > WORKOUT_MAX_BYTES { fail .TooLarge }
+        if replay_workout(person, request, command)? is .Some(prior) { return prior }
+
+        let entity: str = ""
+        let revision: i64 = 0i64
+        let day: Option<str> = .None
+        let retracted = false
+        let record: Workout.Record = match change {
+            .Log { workout } => {
+                validate_workout_entry(workout)?
+                let id = next_workout_id(person)?
+                entity = id
+                revision = 1i64
+                day = .Some(workout.day.clone())
+                Workout.Record {
+                    id: entity.clone(), revision: revision, retracted: false,
+                    workout: .Some(workout.clone()), reason: .None,
+                }
+            }
+            .Correct { id, revision: expected, workout, reason } => {
+                workout_id(id)?
+                if expected < 1i64 { fail .InvalidInput }
+                if reason is .Some(text) { workout_reason(text)? }
+                validate_workout_entry(workout)?
+                let current = current_workout(person, id)?
+                if current.retracted { fail .NotFound }
+                if current.revision != expected { fail .Conflict }
+                entity = id.clone()
+                revision = expected + 1i64
+                day = .Some(workout.day.clone())
+                Workout.Record {
+                    id: id.clone(), revision: revision, retracted: false,
+                    workout: .Some(workout.clone()), reason: reason.clone(),
+                }
+            }
+            .Retract { id, revision: expected, reason } => {
+                workout_id(id)?
+                if expected < 1i64 { fail .InvalidInput }
+                if reason is .Some(text) { workout_reason(text)? }
+                let current = current_workout(person, id)?
+                if current.retracted { fail .NotFound }
+                if current.revision != expected { fail .Conflict }
+                entity = id.clone()
+                revision = expected + 1i64
+                day = .None
+                retracted = true
+                Workout.Record {
+                    id: id.clone(), revision: revision, retracted: true,
+                    workout: .None, reason: reason.clone(),
+                }
+            }
+        }
+        let body = std.json.encode(record)
+        let written = append_workout(person, request, entity, revision, command, day, retracted, body)?
+        if written.changed == 1i64 { return record }
+        if replay_workout(person, request, command)? is .Some(prior) { return prior }
+        fail .Conflict
+    }
+
+    fn get(person: str, id: str, revision: Option<i64>) -> Workout.Record fails { Workout.Error } {
+        workout_key(person)?
+        workout_id(id)?
+        if revision is .Some(value) {
+            if value < 1i64 { fail .InvalidInput }
+        }
+        let rows = workout_rows("s", """
+            SELECT body FROM workout_events
+            WHERE person=?1 AND entity=?2 AND (?3 IS NULL OR revision=?3)
+            ORDER BY revision DESC LIMIT 1
+            """, [
+                bsqlite.OwnedVal.text(person),
+                bsqlite.OwnedVal.text(id),
+                if revision is .Some(value) { .Int(value) } else { .Null },
+            ])?
+        if rows.is_empty() { fail .NotFound }
+        decode_workout_cell(rows.rows[0].vals[0])?
+    }
+
+    fn review(person: str, day: str, cursor: Option<str>, limit: u64) -> Workout.Page fails { Workout.Error } {
+        workout_review(person, day, cursor, limit)?
+    }
+
+    fn history(person: str, id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64)
+        -> Workout.Page fails { Workout.Error } {
+        workout_history(person, id, include_retracted, cursor, limit)?
+    }
+}
+
+priv fn workout_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
+    needs { std.sys.Fs } fails { Workout.Error } {
+    db.with { mut connection =>
+        let _ = connection.exec(sql) catch { _ => fail Workout.Error.Storage }
+    }
+}
+
+priv fn workout_finish<T>(db: std.sync.Mutex<bsqlite.Database>,
+    move result: Result<T, Workout.Error>, write: bool) -> T
+    needs { std.sys.Fs } fails { Workout.Error } {
+    if write && result is .Ok(_) {
+        workout_transaction(db, "COMMIT") catch { error => { workout_transaction(db, "ROLLBACK")?; fail error } }
+    } else {
+        workout_transaction(db, "ROLLBACK")?
+    }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+pub layer Workout.Sqlite(path: str): Workout needs { std.sys.Fs, std.sys.Clock } fails { Workout.Error } {
+    let db: std.sync.Mutex<bsqlite.Database> = open_workouts(path)?
+    let session: std.sync.Mutex<()> = std.sync.Mutex.new(())
+    defer close_workouts(move db)
+
+    fn write(person: str, request: str, change: Workout.Change) -> Workout.Record fails { Workout.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Workout.Events } {
+                workout_transaction(db, "BEGIN IMMEDIATE")?
+                workout_finish(db, try Workout.write(person, request, change), true)?
+            }
+        }
+    }
+
+    fn get(person: str, id: str, revision: Option<i64>) -> Workout.Record fails { Workout.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Workout.Events } {
+                workout_transaction(db, "BEGIN")?
+                workout_finish(db, try Workout.get(person, id, revision), false)?
+            }
+        }
+    }
+
+    fn review(person: str, day: str, cursor: Option<str>, limit: u64) -> Workout.Page fails { Workout.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Workout.Events } {
+                workout_transaction(db, "BEGIN")?
+                workout_finish(db, try Workout.review(person, day, cursor, limit), false)?
+            }
+        }
+    }
+
+    fn history(person: str, id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64)
+        -> Workout.Page fails { Workout.Error } {
+        session.with { mut _guard =>
+            provide { NativeSql(db), Workout.Events } {
+                workout_transaction(db, "BEGIN")?
+                workout_finish(db, try Workout.history(person, id, include_retracted, cursor, limit), false)?
+            }
+        }
+    }
+}

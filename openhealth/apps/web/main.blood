@@ -21,8 +21,8 @@ priv struct LocalAccount {
 }
 
 priv fn read_view(person: str, q: Query) -> http.Response
-    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication }
-    fails { core.weight.Error, core.Meal.Error, core.Lab.Error, core.Medication.Error } {
+    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout }
+    fails { core.weight.Error, core.Meal.Error, core.Lab.Error, core.Medication.Error, core.Workout.Error } {
     match q.view {
         "weight" => {
             let cursor: Option<i64> = .None
@@ -51,6 +51,10 @@ priv fn read_view(person: str, q: Query) -> http.Response
             let .Some(end) = q.end.clone() else { fail core.Medication.Error.InvalidInput }
             http.Response.json(200, core.Medication.adherence(person, start, end, .None)?)
         }
+        "workouts" => {
+            let .Some(day) = q.start.clone() else { fail core.Workout.Error.InvalidInput }
+            http.Response.json(200, core.Workout.review(person, day, q.cursor, 100)?)
+        }
         _ => http.Response.status(400)
     }
 }
@@ -66,7 +70,7 @@ priv layer Preview: Records {
     }
 }
 
-priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab, core.Medication } {
+priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout } {
     fn query(q: Query) -> http.Response fails { http.Answered } {
         if q.view == "settings" { return http.Response.json(200, Settings { connected: true }) }
         read_view(person, q) catch {
@@ -83,6 +87,12 @@ priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, 
             core.Medication.Error.InvalidOccurrence => http.Response.status(400)
             core.Medication.Error.TooLarge => http.Response.status(413)
             core.Medication.Error.NotFound => http.Response.status(404)
+            core.Workout.Error.InvalidInput => http.Response.status(400)
+            core.Workout.Error.InvalidDay => http.Response.status(400)
+            core.Workout.Error.InvalidCursor => http.Response.status(400)
+            core.Workout.Error.TooLarge => http.Response.status(413)
+            core.Workout.Error.NotFound => http.Response.status(404)
+            core.Workout.Error.Conflict => http.Response.status(409)
             _ => fail http.Answered { answer: http.Response.status(503) }
         }
     }
@@ -190,7 +200,7 @@ pub fn main() -> u8 {
                     http.serve(8787)?
                 }
             } else {
-                provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), core.Medication.Sqlite(path), Profile(person), Dashboard(root, dir) } {
+                provide { core.weight.Sqlite(path), core.Lab.Sqlite(path), core.Meal.Sqlite(path), core.Medication.Sqlite(path), core.Workout.Sqlite(path), Profile(person), Dashboard(root, dir) } {
                     std.sys.Stdio.eprintln("OpenHealth: http://127.0.0.1:8787")
                     http.serve(8787)?
                 }

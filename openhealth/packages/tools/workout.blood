@@ -1,0 +1,94 @@
+namespace tools
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct LogWorkout {
+    priv person_id: str
+    priv request_id: str
+    priv workout: core.Workout.Entry
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct CorrectWorkout {
+    priv person_id: str
+    priv request_id: str
+    priv id: str
+    priv revision: i64
+    priv workout: core.Workout.Entry
+    priv reason: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RetractWorkout {
+    priv person_id: str
+    priv request_id: str
+    priv id: str
+    priv revision: i64
+    priv reason: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct ReviewWorkouts {
+    priv person_id: str
+    priv day: str
+    priv cursor: Option<str> = .None
+    priv limit: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct HistoryWorkouts {
+    priv person_id: str
+    priv id: Option<str> = .None
+    priv include_retracted: Option<bool> = .None
+    priv cursor: Option<str> = .None
+    priv limit: Option<u64> = .None
+}
+
+pub fn workout(name: str, raw: str) -> str
+    needs { core.Workout } fails { core.Workout.Error, std.json.Bad } {
+    match name {
+        "record_workout" => {
+            let a = std.json.decode<LogWorkout>(raw)?
+            let change = core.Workout.Change.Log { workout: a.workout }
+            std.json.encode(core.Workout.write(a.person_id, a.request_id, change)?)
+        }
+        "correct_workout" => {
+            let a = std.json.decode<CorrectWorkout>(raw)?
+            let change = core.Workout.Change.Correct {
+                id: a.id,
+                revision: a.revision,
+                workout: a.workout,
+                reason: a.reason,
+            }
+            std.json.encode(core.Workout.write(a.person_id, a.request_id, change)?)
+        }
+        "retract_workout" => {
+            let a = std.json.decode<RetractWorkout>(raw)?
+            let change = core.Workout.Change.Retract {
+                id: a.id,
+                revision: a.revision,
+                reason: a.reason,
+            }
+            std.json.encode(core.Workout.write(a.person_id, a.request_id, change)?)
+        }
+        "list_workouts" => {
+            let a = std.json.decode<ReviewWorkouts>(raw)?
+            std.json.encode(core.Workout.review(a.person_id, a.day, a.cursor, a.limit ?? 25)?)
+        }
+        "workout_history" => {
+            let a = std.json.decode<HistoryWorkouts>(raw)?
+            std.json.encode(core.Workout.history(
+                a.person_id,
+                a.id,
+                a.include_retracted ?? true,
+                a.cursor,
+                a.limit ?? 25,
+            )?)
+        }
+        _ => fail core.Workout.Error.InvalidInput
+    }
+}

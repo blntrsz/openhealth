@@ -1,0 +1,390 @@
+namespace core
+
+priv fn decode_entry(raw: str) -> Workout.Entry fails { std.json.Bad } {
+    std.json.decode<Workout.Entry>(raw)?
+}
+
+priv fn simple_entry(day: str, time: Option<str>, name: str) -> Workout.Entry {
+    let efforts: Vec<Workout.Effort> = []
+    efforts.push(.Simple { name: name.clone() })
+    Workout.Entry {
+        day: day.clone(),
+        time: time.clone(),
+        kind: .Simple,
+        notes: .None,
+        measurements: .None,
+        efforts,
+    }
+}
+
+priv fn entry_name(entry: Workout.Entry) -> str {
+    match entry.efforts[0] {
+        .Simple { name } => name.clone()
+        .Strength { name, .. } => name.clone()
+        .Cardio { name, .. } => name.clone()
+    }
+}
+
+test "workout JSON preserves facts, submitted effort order and distinct loads" {
+    let mixed = decode_entry(r#"{
+        "day":"2026-12-29","time":"18:30","kind":"mixed","notes":"Synthetic session",
+        "efforts":[
+            {"type":"simple","name":"Warm-up"},
+            {"type":"strength","name":"Pull-up","sets":[
+                {"reps":8,"load":{"type":"bodyweight"}},
+                {"reps":5,"load":{"type":"external","kg":10.5}},
+                {"reps":4,"load":{"type":"added","kg":2.5}},
+                {"reps":6,"load":{"type":"assisted","kg":15}}
+            ]},
+            {"type":"cardio","name":"Row","measurements":{"durationSeconds":600,"distanceM":2000}}
+        ]
+    }"#)?
+    validate_workout_entry(mixed)?
+    let encoded = std.json.encode(mixed)
+    let restored = std.json.decode<Workout.Entry>(encoded)?
+    assert restored.day == "2026-12-29"
+    assert restored.time == .Some("18:30")
+    assert restored.efforts.len() == 3u64
+    assert entry_name(restored) == "Warm-up"
+    let .Strength { name, sets } = restored.efforts[1].clone() else { assert false; return }
+    assert name == "Pull-up" && sets.len() == 4u64
+    let .Some(bodyweight) = sets[0].load else { assert false; return }
+    assert bodyweight.kind == .Bodyweight && bodyweight.kg.is_none()
+    let .Some(external) = sets[1].load else { assert false; return }
+    assert external.kind == .External && external.kg == .Some(decimal.Decimal.parse_exact("10.5")?)
+    let .Some(added) = sets[2].load else { assert false; return }
+    assert added.kind == .Added && added.kg == .Some(decimal.Decimal.parse_exact("2.5")?)
+    let .Some(assisted) = sets[3].load else { assert false; return }
+    assert assisted.kind == .Assisted && assisted.kg == .Some(decimal.Decimal.parse_exact("15")?)
+    let .Cardio { measurements, .. } = restored.efforts[2].clone() else { assert false; return }
+    let .Some(metrics) = measurements else { assert false; return }
+    assert metrics.duration_seconds == .Some(600u64)
+    assert metrics.distance_m == .Some(decimal.Decimal.parse_exact("2000")?)
+    assert metrics.avg_heart_rate_bpm.is_none()
+    assert metrics.calories_kcal.is_none()
+    assert std.json.encode(restored) == encoded
+
+    let precise = decode_entry(r#"{"day":"2026-12-29","kind":"mixed","efforts":[
+        {"type":"simple","name":"Precise"},
+        {"type":"cardio","name":"Precise row","measurements":{
+            "distanceM":999999999.123456789012345678,
+            "caloriesKcal":"123.4500"
+        }},
+        {"type":"strength","name":"Precise lift","sets":[
+            {"reps":1,"load":{"type":"external","kg":"0.000000000000000001"}}
+        ]}
+    ]}"#)?
+    validate_workout_entry(precise)?
+    let encoded_precise = std.json.encode(precise)
+    assert encoded_precise.contains("999999999.123456789012345678")
+    assert encoded_precise.contains(r#""caloriesKcal":"123.4500""#)
+    assert encoded_precise.contains(r#""kg":"0.000000000000000001""#)
+    let .Cardio { measurements, .. } = precise.efforts[1].clone() else { assert false; return }
+    let .Some(metrics) = measurements else { assert false; return }
+    assert metrics.distance_m == .Some(decimal.Decimal.parse_exact("999999999.123456789012345678")?)
+    assert metrics.calories_kcal == .Some(decimal.Decimal.parse_exact("123.4500")?)
+    let .Strength { sets, .. } = precise.efforts[2].clone() else { assert false; return }
+    let .Some(load) = sets[0].load else { assert false; return }
+    assert load.kg == .Some(decimal.Decimal.parse_exact("0.000000000000000001")?)
+
+    let minimal = decode_entry(r#"{"day":"2026-12-29","kind":"simple","efforts":[{"type":"simple","name":"Walk"}]}"#)?
+    validate_workout_entry(minimal)?
+    assert minimal.time.is_none() && minimal.notes.is_none() && minimal.measurements.is_none()
+    let raw = std.json.encode(minimal)
+    assert !raw.contains("time") && !raw.contains("notes") && !raw.contains("measurements")
+}
+
+test "workout kinds and mixed composition validate order-preserving shapes" {
+    let simple_strength = decode_entry(r#"{"day":"2026-12-29","kind":"mixed","efforts":[
+        {"type":"simple","name":"Walk"},
+        {"type":"strength","name":"Squat","sets":[{"reps":5,"load":{"type":"external","kg":80}}]}
+    ]}"#)?
+    validate_workout_entry(simple_strength)?
+
+    let simple_cardio = decode_entry(r#"{"day":"2026-12-29","kind":"mixed","efforts":[
+        {"type":"cardio","name":"Run","measurements":{"durationSeconds":900}},
+        {"type":"simple","name":"Stretch"}
+    ]}"#)?
+    validate_workout_entry(simple_cardio)?
+
+    let strength_cardio = decode_entry(r#"{"day":"2026-12-29","kind":"mixed","efforts":[
+        {"type":"strength","name":"Lunge","sets":[{"reps":10,"load":{"type":"bodyweight"}}]},
+        {"type":"cardio","name":"Bike","measurements":{"distanceM":5000}}
+    ]}"#)?
+    validate_workout_entry(strength_cardio)?
+
+    let only_one = decode_entry(r#"{"day":"2026-12-29","kind":"mixed","efforts":[
+        {"type":"simple","name":"One"},
+        {"type":"simple","name":"Two"}
+    ]}"#)?
+    assert (try validate_workout_entry(only_one)) is .Err(.InvalidEffort)
+
+    let wrong_simple = decode_entry(r#"{"day":"2026-12-29","kind":"simple","efforts":[
+        {"type":"simple","name":"One"},
+        {"type":"simple","name":"Two"}
+    ]}"#)?
+    assert (try validate_workout_entry(wrong_simple)) is .Err(.InvalidEffort)
+
+    let wrong_strength = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Squat","sets":[{"reps":5}]},
+        {"type":"cardio","name":"Run"}
+    ]}"#)?
+    assert (try validate_workout_entry(wrong_strength)) is .Err(.InvalidEffort)
+
+    let empty = decode_entry(r#"{"day":"2026-12-29","kind":"cardio","efforts":[]}"#)?
+    assert (try validate_workout_entry(empty)) is .Err(.InvalidEffort)
+
+    let bad_day = decode_entry(r#"{"day":"2026-02-30","kind":"simple","efforts":[{"type":"simple","name":"Walk"}]}"#)?
+    assert (try validate_workout_entry(bad_day)) is .Err(.InvalidDay)
+    let bad_time = decode_entry(r#"{"day":"2026-12-29","time":"24:00","kind":"simple","efforts":[{"type":"simple","name":"Walk"}]}"#)?
+    assert (try validate_workout_entry(bad_time)) is .Err(.InvalidTime)
+    let bad_name = decode_entry(r#"{"day":"2026-12-29","kind":"simple","efforts":[{"type":"simple","name":"  "}]}"#)?
+    assert (try validate_workout_entry(bad_name)) is .Err(.InvalidInput)
+}
+
+test "workout quantities guard finite positive values, load kinds and precision" {
+    let good_loads = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Mixed loads","sets":[
+            {"load":{"type":"bodyweight"}},
+            {"durationSeconds":30,"load":{"type":"external","kg":0.25}},
+            {"distanceM":0.5,"load":{"type":"added","kg":12.75}},
+            {"reps":1,"durationSeconds":15,"distanceM":10,"load":{"type":"assisted","kg":20}}
+        ]}
+    ]}"#)?
+    validate_workout_entry(good_loads)?
+
+    let bodyweight_kg = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":5,"load":{"type":"bodyweight","kg":1}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(bodyweight_kg)) is .Err(.InvalidLoad)
+
+    let missing_kg = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":5,"load":{"type":"external"}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(missing_kg)) is .Err(.InvalidLoad)
+
+    let zero_kg = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":5,"load":{"type":"assisted","kg":0}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(zero_kg)) is .Err(.InvalidLoad)
+
+    let negative_kg = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":5,"load":{"type":"added","kg":-2}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(negative_kg)) is .Err(.InvalidLoad)
+
+    let empty_set = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{}]}
+    ]}"#)?
+    assert (try validate_workout_entry(empty_set)) is .Err(.InvalidEffort)
+
+    let zero_reps = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":0,"load":{"type":"bodyweight"}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(zero_reps)) is .Err(.InvalidMeasurement)
+
+    let huge_reps = decode_entry(r#"{"day":"2026-12-29","kind":"strength","efforts":[
+        {"type":"strength","name":"Bad","sets":[{"reps":9007199254740992,"load":{"type":"bodyweight"}}]}
+    ]}"#)?
+    assert (try validate_workout_entry(huge_reps)) is .Err(.InvalidMeasurement)
+
+    let zero_distance = decode_entry(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+        {"type":"cardio","name":"Run","measurements":{"durationSeconds":60,"distanceM":0}}
+    ]}"#)?
+    assert (try validate_workout_entry(zero_distance)) is .Err(.InvalidMeasurement)
+
+    let huge_duration = decode_entry(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+        {"type":"cardio","name":"Run","measurements":{"durationSeconds":9007199254740992}}
+    ]}"#)?
+    assert (try validate_workout_entry(huge_duration)) is .Err(.InvalidMeasurement)
+
+    let negative_duration_rejected = try {
+        let _ = std.json.decode<Workout.Entry>(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+            {"type":"cardio","name":"Run","measurements":{"durationSeconds":-1}}
+        ]}"#)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+    assert negative_duration_rejected
+
+    let invalid_decimal_rejected = try {
+        let _ = std.json.decode<Workout.Entry>(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+            {"type":"cardio","name":"Run","measurements":{"distanceM":"not-a-decimal"}}
+        ]}"#)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+    assert invalid_decimal_rejected
+
+    let too_large_distance = decode_entry(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+        {"type":"cardio","name":"Run","measurements":{"distanceM":1000000001}}
+    ]}"#)?
+    assert (try validate_workout_entry(too_large_distance)) is .Err(.InvalidMeasurement)
+
+    let precise_over_limit = decode_entry(r#"{"day":"2026-12-29","kind":"cardio","efforts":[
+        {"type":"cardio","name":"Run","measurements":{"distanceM":"1000000000.000000000000000001"}}
+    ]}"#)?
+    assert (try validate_workout_entry(precise_over_limit)) is .Err(.InvalidMeasurement)
+
+    let unknown_rejected = try {
+        let _ = std.json.decode<Workout.Entry>(r#"{"day":"2026-12-29","kind":"simple","time":"08:00","efforts":[{"type":"simple","name":"Walk","extra":1}]}"#)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+    assert unknown_rejected
+}
+
+test "workout writes preserve days, revisions, retraction and retry results" {
+    let first = simple_entry("2026-12-29", .Some("08:00"), "Morning walk")
+    let second = decode_entry(r#"{"day":"2026-12-29","time":"07:00","kind":"cardio","efforts":[
+        {"type":"cardio","name":"Early row","measurements":{"durationSeconds":300}}
+    ]}"#)?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Workout.Sqlite("/workout.db") } {
+            let log_first = Workout.Change.Log { workout: first.clone() }
+            let a = Workout.write("a", "log-1", log_first)?
+            assert a.id == "1" && a.revision == 1i64 && !a.retracted
+            let b = Workout.write("a", "log-2", .Log { workout: second.clone() })?
+            assert b.id == "2"
+            let page = Workout.review("a", "2026-12-29", .None, 100)?
+            assert page.items.len() == 2u64
+            assert page.items[0].id == "1" && page.items[1].id == "2"
+            let .Some(second_entry) = page.items[1].workout.clone() else { assert false; return }
+            assert second_entry.day == "2026-12-29"
+
+            // Identical retry, conflicting retry, and invalid write leave history intact.
+            let retried = Workout.write("a", "log-1", log_first)?
+            assert std.json.encode(retried) == std.json.encode(a)
+            let changed = simple_entry("2026-12-29", .None, "Different")
+            assert (try Workout.write("a", "log-1", .Log { workout: changed })) is .Err(.Conflict)
+            assert (try Workout.write("a", "bad", .Log { workout: simple_entry("2026-13-01", .None, "Bad") })) is .Err(.InvalidDay)
+            assert Workout.history("a", .None, true, .None, 100)?.items.len() == 2u64
+
+            // Correction moves days without duplicating the active workout.
+            let moved = simple_entry("2026-12-30", .Some("09:15"), "Morning walk corrected")
+            let corrected = Workout.write("a", "correct-1", .Correct {
+                id: "1", revision: 1i64, workout: moved.clone(), reason: .Some("wrong day"),
+            })?
+            assert corrected.id == "1" && corrected.revision == 2i64 && !corrected.retracted
+            assert Workout.review("a", "2026-12-29", .None, 100)?.items.len() == 1u64
+            let moved_page = Workout.review("a", "2026-12-30", .None, 100)?
+            assert moved_page.items.len() == 1u64 && moved_page.items[0].id == "1"
+            let original = Workout.get("a", "1", .Some(1))?
+            assert original.revision == 1i64
+            let .Some(original_entry) = original.workout else { assert false; return }
+            assert original_entry.day == "2026-12-29" && original_entry.time == .Some("08:00")
+            let .Some(current_entry) = moved_page.items[0].workout else { assert false; return }
+            assert current_entry.day == "2026-12-30" && current_entry.time == .Some("09:15")
+
+            // Stale correction conflicts and writes nothing.
+            assert (try Workout.write("a", "correct-stale", .Correct {
+                id: "1", revision: 1i64, workout: moved.clone(), reason: .None,
+            })) is .Err(.Conflict)
+            assert Workout.history("a", .None, true, .None, 100)?.items.len() == 3u64
+
+            // Retraction hides from day review but keeps prior revisions and explicit tombstone.
+            let retracted = Workout.write("a", "retract-1", .Retract {
+                id: "1", revision: 2i64, reason: .Some("duplicate"),
+            })?
+            assert retracted.id == "1" && retracted.revision == 3i64 && retracted.retracted
+            assert retracted.workout.is_none()
+            assert Workout.review("a", "2026-12-30", .None, 100)?.items.is_empty()
+            let latest = Workout.get("a", "1", .None)?
+            assert latest.revision == 3i64 && latest.retracted && latest.workout.is_none()
+            assert Workout.get("a", "1", .Some(1))?.revision == 1i64
+            assert Workout.get("a", "1", .Some(2))?.revision == 2i64
+            let without_tombstone = Workout.history("a", .None, false, .None, 100)?
+            assert without_tombstone.items.len() == 3u64
+            assert !without_tombstone.items[0].retracted
+            let all = Workout.history("a", .None, true, .None, 100)?
+            assert all.items.len() == 4u64 && all.items[0].retracted && all.items[0].reason == .Some("duplicate")
+            assert (try Workout.write("a", "correct-retracted", .Correct {
+                id: "1", revision: 3i64, workout: moved, reason: .None,
+            })) is .Err(.NotFound)
+            // Original log retry still returns the original record after later changes.
+            let original_retry = Workout.write("a", "log-1", log_first)?
+            assert original_retry.revision == 1i64 && !original_retry.retracted
+            let .Some(retry_entry) = original_retry.workout else { assert false; return }
+            assert retry_entry.day == "2026-12-29"
+            // Same request ID with a semantically identical JSON payload is a retry.
+            let renamed = decode_entry(r#"{"efforts":[{"name":"Morning walk","type":"simple"}],"kind":"simple","time":"08:00","day":"2026-12-29"}"#)?
+            let canonical_retry = Workout.write("a", "log-1", .Log { workout: renamed })?
+            assert canonical_retry.id == "1" && canonical_retry.revision == 1i64
+        }
+        provide { Workout.Sqlite("/workout.db") } {
+            assert Workout.review("a", "2026-12-29", .None, 100)?.items.len() == 1u64
+            assert Workout.review("a", "2026-12-30", .None, 100)?.items.is_empty()
+            assert Workout.history("a", .None, true, .None, 100)?.items.len() == 4u64
+        }
+    }
+}
+
+test "workout profiles, cursors and paginated history stay isolated" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/profiles.db") } {
+        for i in 1..=5 {
+            let day = if i <= 3u64 { "2026-12-29" } else { "2026-12-30" }
+            let entry = simple_entry(day, .None, "Session $i")
+            let _ = Workout.write("a", "a-$i", .Log { workout: entry })?
+        }
+        let other = simple_entry("2026-12-29", .Some("10:00"), "Other profile")
+        let b = Workout.write("b", "same-request", .Log { workout: other })?
+        assert b.id == "1"
+        let b2 = Workout.write("b", "b-second", .Log { workout: simple_entry("2026-12-29", .None, "Other second") })?
+        assert b2.id == "2"
+        let a_same = Workout.write("a", "same-request", .Log { workout: simple_entry("2026-12-30", .None, "A session") })?
+        assert a_same.id == "6"
+
+        let page1 = Workout.review("a", "2026-12-29", .None, 2)?
+        assert page1.items.len() == 2u64
+        assert page1.items[0].id == "1" && page1.items[1].id == "2"
+        let .Some(cursor) = page1.next_cursor.clone() else { assert false; return }
+        let page2 = Workout.review("a", "2026-12-29", page1.next_cursor, 2)?
+        assert page2.items.len() == 1u64 && page2.items[0].id == "3"
+        assert page2.next_cursor.is_none()
+        assert (try Workout.review("a", "2026-12-29", .Some(cursor), 0)) is .Err(.InvalidInput)
+        assert (try Workout.review("a", "2026-12-29", .Some("nope"), 2)) is .Err(.InvalidCursor)
+        // Scoped cursor tokens reject foreign-person, wrong-day and wrong-query reuse.
+        // b also has workout "2", so rejecting this cursor is not merely a missing-ID check.
+        assert (try Workout.review("b", "2026-12-29", page1.next_cursor, 2)) is .Err(.InvalidCursor)
+        assert (try Workout.review("a", "2026-12-30", page1.next_cursor, 2)) is .Err(.InvalidCursor)
+        assert (try Workout.history("a", .None, true, page1.next_cursor, 2)) is .Err(.InvalidCursor)
+        let b_day = Workout.review("b", "2026-12-29", .None, 100)?
+        assert b_day.items.len() == 2u64 && b_day.items[0].id == "1" && b_day.items[1].id == "2"
+        assert Workout.review("b", "2026-12-30", .None, 100)?.items.is_empty()
+        assert (try Workout.get("b", "4", .None)) is .Err(.NotFound)
+        assert (try Workout.history("b", .Some("4"), true, .None, 100)) is .Err(.NotFound)
+        assert (try Workout.write("b", "cross", .Retract { id: "4", revision: 1i64, reason: .None })) is .Err(.NotFound)
+        assert Workout.review("a", "2026-12-29", .None, 100)?.items.len() == 3u64
+
+        // History pagination is newest first, optional id scoped, and filters tombstones.
+        let _ = Workout.write("a", "retract-3", .Retract { id: "3", revision: 1i64, reason: .None })?
+        let _ = Workout.write("a", "correct-2", .Correct {
+            id: "2", revision: 1i64, workout: simple_entry("2026-12-29", .None, "Corrected"), reason: .None,
+        })?
+        let history1 = Workout.history("a", .None, true, .None, 2)?
+        assert history1.items.len() == 2u64
+        assert history1.items[0].revision == 2i64 && history1.items[0].id == "2"
+        assert history1.items[1].revision == 2i64 && history1.items[1].id == "3" && history1.items[1].retracted
+        let history2 = Workout.history("a", .None, true, history1.next_cursor, 5)?
+        assert history2.items.len() == 5u64 && history2.next_cursor.is_some()
+        let history3 = Workout.history("a", .None, true, history2.next_cursor, 5)?
+        assert history3.items.len() == 1u64 && history3.next_cursor.is_none()
+        assert (try Workout.history("b", .None, true, history1.next_cursor, 5)) is .Err(.InvalidCursor)
+        let b_history = Workout.history("b", .None, true, .None, 1)?
+        assert (try Workout.history("a", .None, true, b_history.next_cursor, 5)) is .Err(.InvalidCursor)
+        assert (try Workout.history("a", .Some("2"), true, history1.next_cursor, 5)) is .Err(.InvalidCursor)
+        assert (try Workout.history("a", .None, false, history1.next_cursor, 5)) is .Err(.InvalidCursor)
+        let only_two = Workout.history("a", .Some("2"), true, .None, 100)?
+        assert only_two.items.len() == 2u64
+        assert only_two.items[0].revision == 2i64 && only_two.items[1].revision == 1i64
+        let without_tombstone = Workout.history("a", .None, false, .None, 100)?
+        assert without_tombstone.items.len() == 7u64
+        assert (try Workout.history("a", .None, true, .Some("99"), 5)) is .Err(.InvalidCursor)
+        let page_after_retract = Workout.review("a", "2026-12-29", .None, 100)?
+        assert page_after_retract.items.len() == 2u64
+        assert page_after_retract.items[0].id == "1" && page_after_retract.items[1].id == "2"
+    }
+}

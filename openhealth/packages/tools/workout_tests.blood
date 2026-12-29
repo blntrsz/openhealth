@@ -1,0 +1,44 @@
+namespace tools
+
+test "workout tools decode flat writes, preserve revisions and paginate" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Workout.Sqlite("/workout-tools.db") } {
+        let logged = workout("record_workout", r#"{"personId":"p","requestId":"w1","workout":{"day":"2026-03-01","time":"08:30","kind":"strength","notes":"Synthetic session","efforts":[{"type":"strength","name":"Synthetic squat","sets":[{"reps":5,"load":{"type":"external","kg":"60.125000000000000001"}},{"reps":5,"load":{"type":"bodyweight"}}]}]}}"#)?
+        assert logged.contains(r#""revision":1"#)
+        assert logged.contains(r#""kg":"60.125000000000000001""#)
+        assert workout("record_workout", r#"{"personId":"p","requestId":"w1","workout":{"day":"2026-03-01","time":"08:30","kind":"strength","notes":"Synthetic session","efforts":[{"type":"strength","name":"Synthetic squat","sets":[{"reps":5,"load":{"type":"external","kg":"60.125000000000000001"}},{"reps":5,"load":{"type":"bodyweight"}}]}]}}"#)? == logged
+
+        let id = std.json.decode<core.Workout.Record>(logged)?.id
+        let corrected_args = r#"{"personId":"p","requestId":"w2","id":"__ID__","revision":1,"reason":"Synthetic correction","workout":{"day":"2026-03-02","time":"09:00","kind":"mixed","measurements":{"durationSeconds":1800,"distanceM":"1500.123456789012345678","avgHeartRateBpm":130,"caloriesKcal":"123.456789012345678901"},"efforts":[{"type":"simple","name":"Synthetic warm-up"},{"type":"cardio","name":"Synthetic run","measurements":{"durationSeconds":600,"distanceM":"2000.5"}}]}}"#
+            .replace("__ID__", id)
+        let corrected = workout("correct_workout", corrected_args)?
+        assert corrected.contains(r#""revision":2"#)
+        assert corrected.contains(r#""day":"2026-03-02""#)
+        assert corrected.contains(r#""distanceM":"1500.123456789012345678""#)
+        assert corrected.contains(r#""caloriesKcal":"123.456789012345678901""#)
+
+        let old_day = workout("list_workouts", r#"{"personId":"p","day":"2026-03-01"}"#)?
+        assert !old_day.contains("Synthetic squat")
+        let new_day = workout("list_workouts", r#"{"personId":"p","day":"2026-03-02"}"#)?
+        assert new_day.contains("Synthetic warm-up")
+
+        let _ = workout("record_workout", r#"{"personId":"p","requestId":"w3","workout":{"day":"2026-03-02","kind":"simple","measurements":{"durationSeconds":300,"caloriesKcal":250},"efforts":[{"type":"simple","name":"Synthetic stretch"}]}}"#)?
+        let page_one = workout("list_workouts", r#"{"personId":"p","day":"2026-03-02","limit":1}"#)?
+        let .Some(cursor) = std.json.decode<core.Workout.Page>(page_one)?.next_cursor else { assert false; return }
+        let page_two_args = r#"{"personId":"p","day":"2026-03-02","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", cursor)
+        let page_two = workout("list_workouts", page_two_args)?
+        assert page_one.contains("Synthetic") && page_two.contains("Synthetic")
+
+        let retract_args = r#"{"personId":"p","requestId":"w4","id":"__ID__","revision":2,"reason":"Synthetic retraction"}"#.replace("__ID__", id)
+        let retracted = workout("retract_workout", retract_args)?
+        assert retracted.contains(r#""revision":3"#)
+
+        let history_args = r#"{"personId":"p","id":"__ID__"}"#.replace("__ID__", id)
+        let history = workout("workout_history", history_args)?
+        assert history.contains("Synthetic warm-up")
+        assert history.contains(r#""revision":3"#)
+        let active_history = workout("workout_history", r#"{"personId":"p","id":"__ID__","includeRetracted":false}"#.replace("__ID__", id))?
+        assert !active_history.contains(r#""revision":3"#)
+        let other_person = workout("workout_history", r#"{"personId":"other"}"#)?
+        assert other_person.contains(r#""items":[]"#)
+    }
+}

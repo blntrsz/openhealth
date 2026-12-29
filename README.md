@@ -1,6 +1,6 @@
 # OpenHealth
 
-The Blood workspace contains a [web dashboard](#web-dashboard) and local stdio MCP server for [weight](wiki/concepts/weight.md), [laboratory reports](wiki/concepts/lab.md), [meals](wiki/concepts/meal.md) and [medications](wiki/concepts/medication.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
+The Blood workspace contains a [web dashboard](#web-dashboard) and local stdio MCP server for [weight](wiki/concepts/weight.md), [laboratory reports](wiki/concepts/lab.md), [meals](wiki/concepts/meal.md), [medications](wiki/concepts/medication.md) and completed [workouts](wiki/concepts/workout.md). Each domain keeps its interface, SQLite implementation and tests under [core](openhealth/packages/core/).
 
 ## Run
 
@@ -38,6 +38,7 @@ The local dashboard uses the same domain services and SQLite layers as MCP. The 
 - Select a day to see meal details and nutrient totals by the meal's recorded local date. The ring estimates relative energy from protein, carbohydrate and fat at 4/4/9 kcal per gram. The center shows reported energy.
 - Browse lab reports independently of the selected day. Filter reports by lab flags and search within a report.
 - On the Medications tab, review the selected day's dose checklist, active regimens, course progress, recorded adherence and streaks, last intake and a monthly intake calendar. This dashboard is read-only; record or change medication events through MCP.
+- Review the selected day's completed workouts, ordered efforts and distinct load kinds. The Workout diary card is read-only and distinguishes loading, empty and failure states; record or change workouts through MCP.
 
 Only use the loopback server on a trusted host. It has no login of its own. See [private local Cloudflare ingress](openhealth/infra/README.md) for the optional Thermite Tunnel stack, or [cloud Durable Objects deployment](openhealth/cloud/README.md) for the multi-tenant Worker + D1 + per-tenant SQLite Durable Object implementation.
 
@@ -52,7 +53,7 @@ Choose **English** or **Magyar** the first time you open the dashboard. Use the 
 
 For local testing of OpenHealth’s own email sign-in and OAuth server, see the [first-party demo](openhealth/cloud/README.md#openhealth-authentication-local-implementation).
 
-The `openhealth/cloud` Worker uses OpenHealth email sign-in and OAuth, a D1 membership registry, one SQLite-backed Durable Object per tenant, and the Blood Wasm package (`openhealth/packages/wasm`) for shared event storage, validation and calculations. The native and cloud servers use the same [Blood tool handlers](openhealth/packages/tools/). The Worker serves the same dashboard assets and an authenticated Streamable HTTP MCP endpoint with 39 tools. See [openhealth/cloud/README.md](openhealth/cloud/README.md) for build, test, deploy and security steps. The live deployment uses [invitation-only email PIN sign-in](openhealth/cloud/README.md#invite-only-browser-registration) and EU storage. See [OpenCode sign-in](openhealth/cloud/README.md#opencode-sign-in) for remote MCP OAuth. No health records were imported.
+The `openhealth/cloud` Worker uses OpenHealth email sign-in and OAuth, a D1 membership registry, one SQLite-backed Durable Object per tenant, and the Blood Wasm package (`openhealth/packages/wasm`) for shared event storage, validation and calculations. The native and cloud servers use the same [Blood tool handlers](openhealth/packages/tools/). The Worker serves the same dashboard assets and an authenticated Streamable HTTP MCP endpoint. See [openhealth/cloud/README.md](openhealth/cloud/README.md) for build, test, deploy and security steps. The live deployment uses [invitation-only email PIN sign-in](openhealth/cloud/README.md#invite-only-browser-registration) and EU storage. See [OpenCode sign-in](openhealth/cloud/README.md#opencode-sign-in) for remote MCP OAuth. No health records were imported.
 
 ## Weight tools
 
@@ -213,3 +214,67 @@ Each scheduled occurrence has at most one current outcome: taken, skipped or unl
 Supported time zones: UTC/Etc/UTC/GMT; Europe (London, Dublin, Lisbon, Berlin, Vienna, Zurich, Paris, Madrid, Rome, Amsterdam, Brussels, Stockholm, Oslo, Copenhagen, Warsaw, Prague, Budapest, Bratislava, Ljubljana, Zagreb, Belgrade, Helsinki, Athens, Bucharest, Sofia, Riga, Tallinn, Vilnius, Luxembourg); America (New_York, Toronto, Chicago, Denver, Los_Angeles, Vancouver, Phoenix, Anchorage); Pacific (Honolulu, Auckland); Australia (Sydney, Melbourne); Asia (Tokyo, Seoul, Shanghai, Hong_Kong, Singapore, Kolkata, Dubai); Africa/Johannesburg. Local dates on regimens and records are bounded to 2007-01-01 through 2099-12-31 (inclusive). When both date bounds are supplied, `medication_schedule` and `medication_history` are limited to 366 inclusive days; `medication_adherence` and course definitions are limited to 3660 inclusive days. Unsupported time zones fail with `InvalidTimeZone`.
 
 Run `blood test packages/core/medication/` and `blood test apps/mcp/` from `openhealth/` for targeted tests. Cloud tests use the same tool handlers through Wasm and authenticated tenancy.
+
+## Workout tools
+
+A workout records one completed session for one profile. Record, review, correct and retract through MCP; the daily dashboard card is read-only. Dates, times, order and measurements stay as recorded, and missing details are never inferred. Bodyweight, external, added and assisted loads are distinct. Read the [workout rules](wiki/concepts/workout.md) for revision, retry, privacy and dashboard rules.
+
+Local stdio tools take `personId` in every call. Cloud MCP resolves the profile from the authenticated membership; callers do not supply `personId` there. Use synthetic data with a pseudonymous profile.
+
+| Tool | Arguments in addition to `personId` (local only) | Result |
+|---|---|---|
+| `record_workout` | `requestId`, `workout` | Receipt |
+| `correct_workout` | `requestId`, `id`, current `revision`, `workout`, optional `reason` | Receipt |
+| `retract_workout` | `requestId`, `id`, current `revision`, optional `reason` | Receipt |
+| `list_workouts` | `day`, optional `cursor`, `limit` | Receipts for active workouts in first-submitted order as `items` and `nextCursor` |
+| `workout_history` | optional `id`, `includeRetracted` (default `true`), `cursor`, `limit` | Revision receipts newest first, including tombstones by default, as `items` and `nextCursor` |
+
+An entry requires `day` (`YYYY-MM-DD`), `kind` (`simple`, `strength`, `cardio` or `mixed`) and `efforts` (1–100). `time` (`HH:MM` or `HH:MM:SS`), `notes` and `measurements` are optional. Optional `measurements` hold positive `durationSeconds` (integer), `distanceM` (decimal), `avgHeartRateBpm` (integer) and `caloriesKcal` (decimal).
+
+Each effort is one of `{type:"simple", name}`, `{type:"cardio", name, measurements?}` or `{type:"strength", name, sets}` with 1–100 `sets`. A set has optional positive `reps` (integer), `durationSeconds` (integer) and `distanceM` (decimal), plus optional `load: {type, kg?}` where `kg` is a decimal. Load `type` is `bodyweight`, `external`, `added` or `assisted`; `kg` is required for external, added and assisted loads and forbidden for bodyweight. A `mixed` workout requires at least two effort types.
+
+Validation rejects unknown fields. A `simple` workout must contain exactly one `simple` effort; `strength` and `cardio` workouts require matching effort types; a strength set must include at least one field. `kg`, `distanceM` and `caloriesKcal` use `decimal.Decimal` wherever they appear, including set `distanceM` and load `kg`: inputs accept JSON numbers or decimal strings, receipts return decimal strings, and decimal strings are preferred for precise input. Decimal precision is limited to about 28 significant digits (scale 0–28), not arbitrary precision. For example, sending `"distanceM": "1500.1"` as a decimal string returns `"distanceM": "1500.1"` in the receipt; use strings when exact decimal digits matter. Positive values are finite and bounded: `kg` ≤ 1,000,000; `distanceM` ≤ 1,000,000,000; `caloriesKcal` ≤ 1,000,000; integer fields ≤ 9,007,199,254,740,991. Names are capped at 256 and notes/reasons at 2,000; an encoded request is capped at 262,144 bytes. `day` must be a valid calendar date and `time` must be 24-hour `HH:MM` or `HH:MM:SS`.
+
+Writes return `{id, revision, retracted, workout?, reason?}`. The same person, `requestId` and change returns the original receipt; reusing the request ID for a different change conflicts. Retries and concurrent duplicates yield one workout. Corrections replace the full `workout` entry and require the current `revision`; retractions also require it. Stale revisions conflict, retracted IDs or IDs with no record in the selected profile return not found, and malformed IDs fail validation. IDs are allocated within each profile and may coincide for different profiles; an ID only resolves within the selected profile. Invalid or conflicting calls leave history unchanged. Retraction appends a tombstone revision, preserves earlier revisions and hides the workout from active lists.
+
+Both list tools return receipt objects in `items` and a string `nextCursor`. `list_workouts` returns active workouts for one day in first-submitted order; `workout_history` returns revisions newest first, optionally filtered by `id`, with tombstones included unless `includeRetracted` is `false`. Setting `includeRetracted: false` omits tombstone revisions, while earlier non-retracted revisions of a retracted workout remain in history. Limits are 1–100 (default 25), and pages may end early to bound response size at 524,288 bytes. Cursors are scoped to the person and query; pass `nextCursor` as `cursor` with the same query until it is null. Invalid or cross-query cursors fail validation.
+
+Synthetic `record_workout` arguments (decimal values are strings for precise input):
+
+```json
+{
+  "personId": "demo",
+  "requestId": "demo-workout-1",
+  "workout": {
+    "day": "2026-03-01",
+    "time": "07:40",
+    "kind": "mixed",
+    "notes": "Synthetic session",
+    "measurements": {"durationSeconds": 2700, "caloriesKcal": "420.5"},
+    "efforts": [
+      {
+        "type": "strength",
+        "name": "Synthetic back squat",
+        "sets": [{"reps": 5, "load": {"type": "external", "kg": "80"}}]
+      },
+      {
+        "type": "strength",
+        "name": "Synthetic pull-up",
+        "sets": [
+          {"reps": 5, "load": {"type": "bodyweight"}},
+          {"reps": 5, "load": {"type": "added", "kg": "10"}}
+        ]
+      },
+      {
+        "type": "cardio",
+        "name": "Synthetic row",
+        "measurements": {"durationSeconds": 600, "distanceM": "1500.1"}
+      }
+    ]
+  }
+}
+```
+
+The core model, validation and SQLite event store live in [packages/core/workout](openhealth/packages/core/workout/): [model.blood](openhealth/packages/core/workout/model.blood), [rules.blood](openhealth/packages/core/workout/rules.blood) and [sqlite.blood](openhealth/packages/core/workout/sqlite.blood). Shared handlers and MCP schemas are in [packages/tools/workout.blood](openhealth/packages/tools/workout.blood), [apps/mcp/workout_schema.blood](openhealth/apps/mcp/workout_schema.blood) and [apps/mcp/workout.blood](openhealth/apps/mcp/workout.blood).
+
+Run `blood test packages/core/workout/`, `blood test packages/tools/` and `blood test apps/mcp/` from `openhealth/` for targeted native tests. After `blood build openhealth.mcp.main`, verify native concurrency with `node scripts/check-workout-concurrency.mjs ./mcp`. From `openhealth/cloud`, run the authenticated workout view suite with `node --test test/workout-view.test.mjs`, the broader MCP suite in [cloud.test.mjs](openhealth/cloud/test/cloud.test.mjs), and the browser [dashboard.mjs](openhealth/cloud/test/browser/dashboard.mjs) with `npm run test:dashboard`. Local browser checks are in [apps/web/test/workout-diary.mjs](openhealth/apps/web/test/workout-diary.mjs).

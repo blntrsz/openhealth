@@ -1444,6 +1444,279 @@ body.booting main {
   }
 }
 
+.workoutDiaryCard {
+  container-type: inline-size;
+}
+.workoutEntry {
+  border-top: 1px solid #edf0ed;
+  padding: 16px 0;
+}
+.workoutEntry:first-of-type {
+  border-top: 0;
+  padding-top: 2px;
+}
+.workoutEntry:last-of-type {
+  padding-bottom: 2px;
+}
+.workoutEntryHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.workoutTime {
+  min-width: 46px;
+  padding-top: 1px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--green);
+  white-space: nowrap;
+}
+.workoutEntryHead .grow {
+  min-width: 0;
+}
+.workoutName {
+  display: block;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.workoutEntryHead small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.workoutDone {
+  flex: none;
+  background: var(--mint);
+  color: var(--green);
+  font-weight: 550;
+}
+.workoutNote {
+  margin: 6px 0 0 56px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.workoutEfforts {
+  list-style: none;
+  margin: 10px 0 0 56px;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+.effortRow {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 8px 10px;
+  background: #f7faf8;
+  border: 1px solid #e7efeb;
+  border-radius: 10px;
+}
+.effortOrder,
+.setOrder {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--mint);
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 650;
+}
+.setOrder {
+  width: 19px;
+  height: 19px;
+  background: #edf3f0;
+  color: #51655f;
+  font-size: 10px;
+}
+.effortMain {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.effortMain b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.effortMeasurements {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.setList {
+  list-style: none;
+  margin: 7px 0 0;
+  padding: 0;
+}
+.setRow {
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  padding: 6px 0;
+  border-top: 1px dashed #e1e8e4;
+}
+.setRow:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.setRow:last-child {
+  padding-bottom: 0;
+}
+.setMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.setMetrics {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.loadTags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.loadTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #f2f5f3;
+  color: #51655f;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.loadTag.load-external {
+  background: #e8f1ff;
+  color: #3d659d;
+}
+.loadTag.load-bodyweight {
+  background: var(--mint);
+  color: var(--green);
+}
+.loadTag.load-assisted {
+  background: #fff1df;
+  color: #975214;
+}
+.loadTag.load-added {
+  background: #f1edfc;
+  color: #6a54ab;
+}
+.loadTag.load-machine {
+  background: #eef3f1;
+  color: #445e57;
+}
+.loadTag.load-band {
+  background: #fdeef2;
+  color: #9b3c57;
+}
+.loadTag.load-none {
+  background: #f2f5f3;
+  color: #647671;
+}
+.workoutNoEfforts {
+  margin: 6px 0 0 56px;
+}
+.workoutError .action {
+  margin-top: 14px;
+}
+.workoutSkeletonEntry {
+  padding: 14px 0;
+  border-top: 1px solid #edf0ed;
+}
+.workoutSkeletonEntry:first-of-type {
+  border-top: 0;
+  padding-top: 2px;
+}
+.workoutSkeletonHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.workoutSkTime {
+  width: 40px;
+  height: 14px;
+  border-radius: 5px;
+}
+.workoutSkeletonEfforts {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0 56px;
+}
+.sk-effort {
+  height: 44px;
+  border-radius: 10px;
+}
+@container (max-width: 430px) {
+  .workoutEfforts,
+  .workoutNote,
+  .workoutNoEfforts,
+  .workoutSkeletonEfforts {
+    margin-left: 0;
+  }
+  .effortRow {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .effortOrder {
+    width: 20px;
+    height: 20px;
+  }
+  .setOrder {
+    width: 18px;
+    height: 18px;
+  }
+  .setRow {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .loadTags {
+    justify-content: flex-start;
+  }
+  .workoutEntryHead {
+    flex-wrap: wrap;
+  }
+  .workoutDone {
+    margin-left: auto;
+  }
+  .workoutTime {
+    min-width: 42px;
+  }
+}
+@container (max-width: 300px) {
+  .workoutEntryHead {
+    gap: 7px;
+  }
+  .workoutTime {
+    min-width: 0;
+  }
+  .effortRow {
+    padding: 7px 8px;
+    gap: 7px;
+  }
+  .setMetrics {
+    flex-basis: 100%;
+  }
+}
+
 .languageSettings {
   border-top: 1px solid var(--line);
   margin-top: 24px;

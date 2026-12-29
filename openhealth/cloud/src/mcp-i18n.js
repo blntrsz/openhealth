@@ -139,6 +139,31 @@ const HU_DESCRIPTIONS = {
   "Whether density is estimated rather than measured.": "A sűrűség becsült, nem mért érték-e.",
   "Whether grams is estimated rather than measured.": "Azt jelzi, hogy a grammban megadott tömeg becsült, nem pedig mért érték-e.",
   "Whether the yield is estimated rather than measured.": "A hozam becsült, nem mért érték-e.",
+  "Added load in kilograms on a bodyweight movement.": "Testsúlygyakorlathoz hozzáadott terhelés kilogrammban.",
+  "Assisted load in kilograms that reduces resistance.": "Az ellenállást csökkentő támogató terhelés kilogrammban.",
+  "Average heart rate in beats per minute.": "Átlagos pulzusszám percenkénti ütésben.",
+  "Bodyweight load without added or external resistance.": "Testsúlyterhelés külső vagy hozzáadott ellenállás nélkül.",
+  "Energy in kilocalories.": "Energia kilokalóriában.",
+  "External load in kilograms.": "Külső terhelés kilogrammban.",
+  "Include retracted workouts when true. Defaults to true.": "Ha true, a visszavont edzéseket is tartalmazza. Alapérték: true.",
+  "List active workouts for one local day in recorded order. Pass nextCursor as cursor for the next page.": "Aktív edzések listázása egy helyi napra a rögzítés sorrendjében. A következő oldalhoz add át a nextCursor értékét cursor paraméterként.",
+  "List workout revisions newest first with optional id and retraction filters. Pass nextCursor as cursor for the next page.": "Edzésrevíziók listázása a legfrissebbel kezdve, opcionális azonosító- és visszavonásszűrővel. A következő oldalhoz add át a nextCursor értékét cursor paraméterként.",
+  "Maximum workouts per page (1-100). Defaults to 25.": "Az edzések maximális száma oldalanként (1–100). Alapérték: 25.",
+  "Name of the exercise or activity.": "A gyakorlat vagy tevékenység neve.",
+  "Optional local time in 24-hour HH:MM or HH:MM:SS format.": "Opcionális helyi időpont 24 órás HH:MM vagy HH:MM:SS formátumban.",
+  "Optional notes preserved as recorded.": "Opcionális, változtatás nélkül megőrzött megjegyzések.",
+  "Optional positive distance in meters.": "Opcionális pozitív távolság méterben.",
+  "Optional positive duration in seconds.": "Opcionális pozitív időtartam másodpercben.",
+  "Optional positive repetition count.": "Opcionális pozitív ismétlésszám.",
+  "Ordered efforts (1-100).": "Sorrendben megadott erőfeszítések (1–100).",
+  "Positive load in kilograms. Required unless load type is bodyweight.": "Pozitív terhelés kilogrammban. A bodyweight típus kivételével kötelező.",
+  "Record one completed workout. Use requestId as the replay key. Identical retries return the original receipt.": "Rögzíts egy befejezett edzést. Az ismételt kérések azonosítására használd a requestId értékét. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.",
+  "Replace a workout using its current revision. Give a new requestId for each distinct write.": "Teljes edzés cseréje az aktuális revízió használatával. Minden különböző íráshoz adj meg új requestId-t.",
+  "Retract a workout using its current revision and preserve its event history. Identical requestId retries return the original receipt.": "Edzés visszavonása az aktuális revízióval, az eseményelőzmények megőrzésével. Azonos requestId esetén az eredeti visszaigazolást kapod vissza.",
+  "Strength sets in submitted order (1-100).": "Erőnléti sorozatok a megadott sorrendben (1–100).",
+  "Workout identifier returned by record_workout.": "A record_workout által visszaadott edzésazonosító.",
+  "Workout kind: simple, strength, cardio or mixed. Mixed requires at least two effort types.": "Edzés típusa: simple, strength, cardio vagy mixed. A mixed legalább két erőfeszítéstípust igényel.",
+  "Workout local date in YYYY-MM-DD format.": "Az edzés helyi dátuma YYYY-MM-DD formátumban.",
 };
 
 const TOOL_ERRORS = {
@@ -196,6 +221,39 @@ const TOOL_ERRORS = {
   },
 };
 
+const WORKOUT_TOOLS = new Set([
+  "record_workout", "correct_workout", "retract_workout", "list_workouts", "workout_history",
+]);
+
+const WORKOUT_ERRORS = {
+  en: {
+    InvalidInput: "Invalid workout input. Check identifiers and fields against the tool schema.",
+    InvalidDay: "Use a valid YYYY-MM-DD local workout day.",
+    InvalidTime: "Use 24-hour HH:MM or HH:MM:SS local time.",
+    InvalidMeasurement: "Measurement values must be positive where required.",
+    InvalidEffort: "Check the workout kind and efforts, including at least one effort and mixed types.",
+    InvalidLoad: "Use bodyweight without kg, or external, added or assisted with positive kg.",
+    InvalidCursor: "Invalid cursor for this person or workout list.",
+    TooLarge: "Workout request exceeds size, effort, set or result limits.",
+    NotFound: "Workout not found for this person.",
+    Conflict: "Conflicting workout write or stale revision. Review current data before retrying.",
+    Storage: "Workout database operation failed.",
+  },
+  hu: {
+    InvalidInput: "Érvénytelen edzésbemenet. Ellenőrizd az azonosítókat és a mezőket az eszköz sémája alapján.",
+    InvalidDay: "Használj érvényes YYYY-MM-DD formátumú helyi edzésnapot.",
+    InvalidTime: "Használj 24 órás HH:MM vagy HH:MM:SS formátumú helyi időpontot.",
+    InvalidMeasurement: "A mérési értékeknek a kötelező esetekben pozitívnak kell lenniük.",
+    InvalidEffort: "Ellenőrizd az edzés típusát és erőfeszítéseit, beleértve legalább egy erőfeszítést és a mixed típusokat.",
+    InvalidLoad: "A bodyweight típushoz ne adj meg kg értéket; az external, added vagy assisted típushoz pozitív kg szükséges.",
+    InvalidCursor: "Érvénytelen kurzor ehhez a személyhez vagy edzéslistához.",
+    TooLarge: "Az edzéskérés túllépi a méretre, erőfeszítésre, sorozatra vagy találatokra vonatkozó korlátot.",
+    NotFound: "Nem található edzés ehhez a személyhez.",
+    Conflict: "Ütköző edzésmódosítás vagy elavult revízió. Újrapróbálkozás előtt ellenőrizd az aktuális adatokat.",
+    Storage: "Az edzésadatbázis-művelet sikertelen.",
+  },
+};
+
 const RPC_ERRORS = {
   en: {
     parseError: "Parse error",
@@ -237,8 +295,16 @@ export function localizeToolSchemas(toolSchemas, language = DEFAULT_LANGUAGE) {
   return localize(toolSchemas);
 }
 
-export function toolErrorMessage(code, language = DEFAULT_LANGUAGE) {
+export function toolErrorMessage(code, language = DEFAULT_LANGUAGE, toolName) {
   const lang = normalizeLanguage(language);
+  if (
+    typeof toolName === "string" &&
+    WORKOUT_TOOLS.has(toolName) &&
+    typeof code === "string" &&
+    Object.prototype.hasOwnProperty.call(WORKOUT_ERRORS[lang], code)
+  ) {
+    return WORKOUT_ERRORS[lang][code];
+  }
   const messages = TOOL_ERRORS[lang];
   if (typeof code === "string" && Object.prototype.hasOwnProperty.call(messages, code)) {
     return messages[code];

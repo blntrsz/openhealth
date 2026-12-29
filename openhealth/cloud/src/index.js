@@ -111,6 +111,8 @@ async function viewResult(query, stub, person) {
       return stub.tool(person, "meal.list", { from: query.start, to: query.end, cursor, limit: 25 });
     case "summary":
       return stub.tool(person, "meal.summary", { from: query.start, to: query.end });
+    case "workouts":
+      return stub.tool(person, "list_workouts", { day: query.start, cursor, limit: 100 });
     case "labs":
     case "flagged":
       return stub.tool(person, query.view === "labs" ? "lab.list" : "lab.flagged", { cursor, limit: 25 });

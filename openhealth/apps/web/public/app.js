@@ -5,6 +5,7 @@ const paths = {
   meals: "M3 3v6q0 3 3 3t3-3V3 M6 3v18 M19 21V3q-5 4-5 11h5",
   labs: "M9 3h6 M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3 M8 14h8",
   medications: "M10.5 3.5a4.95 4.95 0 0 1 7 7l-7 7a4.95 4.95 0 0 1-7-7z M7.5 7.5l9 9",
+  workouts: "M6 7v10 M3 9v6 M18 7v10 M21 9v6 M6 12h12",
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v5l3 2",
   target:
     "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10 M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2",
@@ -215,6 +216,50 @@ const dashboardHu = {
   "tablet": "tabletta",
   "capsule": "kapszula",
   "capsules": "kapszula",
+  "Workout diary": "Edzésnapló",
+  "Workout": "Edzés",
+  "Simple workout": "Egyszerű edzés",
+  "Strength workout": "Erőedzés",
+  "Cardio workout": "Kardióedzés",
+  "Mixed workout": "Vegyes edzés",
+  "Sets": "Sorozatok",
+  "{count} reps": "{count} ismétlés",
+  "{count} h": "{count} ó",
+  "{count} s": "{count} mp",
+  "{count} bpm": "{count} ütés/perc",
+  "{count} completed": "{count} befejezve",
+  "No completed workouts on this day.": "Ezen a napon nincs befejezett edzés.",
+  "Could not load workouts.": "Nem sikerült betölteni az edzéseket.",
+  "Loading workouts": "Edzések betöltése",
+  "Completed": "Befejezve",
+  "Efforts": "Erőkifejtések",
+  "Effort {count}": "Erőkifejtés {count}",
+  "No effort details recorded.": "Nincs rögzített erőkifejtés.",
+  "Load": "Terhelés",
+  "External load": "Külső terhelés",
+  "Bodyweight": "Saját testsúly",
+  "Assisted": "Támogatott",
+  "Added load": "Hozzáadott terhelés",
+  "Machine": "Gép",
+  "Resistance band": "Gumiszalag",
+  "No load": "Terhelés nélkül",
+  "{count} min": "{count} perc",
+  "Sample morning strength": "Reggeli erőedzés (minta)",
+  "Sample evening mobility": "Esti mobilitás (minta)",
+  "Sample back squat": "Guggolás rúddal (minta)",
+  "Sample pull-up": "Húzódzkodás (minta)",
+  "Sample bench press": "Fekvenyomás (minta)",
+  "Sample row machine": "Evezőgép (minta)",
+  "Sample plank": "Deszka (minta)",
+  "Sample assisted dip": "Támogatott tolódzkodás (minta)",
+  "Sample band row": "Gumiszalagos húzás (minta)",
+  "Sample stretch": "Nyújtás (minta)",
+  "5 × 5 reps": "5 × 5 ismétlés",
+  "3 × 8 reps": "3 × 8 ismétlés",
+  "3 × 6 reps": "3 × 6 ismétlés",
+  "3 × 45 s": "3 × 45 mp",
+  "10 min": "10 perc",
+  "Synthetic sample notes.": "Szintetikus minta megjegyzések.",
 
   "Greek yogurt, berries & granola": "Görög joghurt, bogyós gyümölcsök és granola",
   "Grilled chicken & rice bowl": "Rizses tál grillezett csirkével",
@@ -970,10 +1015,11 @@ async function api(view, args = {}) {
   if (epoch !== queryEpoch) throw Error(t("Stale request"))
   return value
 }
-const views = { diary: "meals", weights: "weight", reports: "labs" }
+const views = { diary: "meals", weights: "weight", reports: "labs", workouts: "workouts" }
 function page(key, cursor) {
   const view = key === "reports" && flagsOnly ? "flagged" : views[key]
-  const args = key === "diary" ? { start: day, end: shift(1) } : {}
+  const args =
+    key === "diary" ? { start: day, end: shift(1) } : key === "workouts" ? { start: day } : {}
   if (cursor != null) args.cursor = String(cursor)
   return api(view, args)
 }
@@ -1075,6 +1121,27 @@ async function load() {
     } else {
       await Promise.all([
         ...keys.map(async (key) => {
+          if (key === "workouts") {
+            try {
+              const first = await page(key)
+              if (!first || !Array.isArray(first.items)) throw Error()
+              const items = [...first.items]
+              const seen = new Set()
+              let cursor = first.nextCursor
+              while (cursor && id === loading) {
+                if (seen.has(cursor)) throw Error()
+                seen.add(cursor)
+                const next = await page(key, cursor)
+                if (!next || !Array.isArray(next.items)) throw Error()
+                items.push(...next.items)
+                cursor = next.nextCursor
+              }
+              result.workoutDiary = { status: "ready", items }
+            } catch {
+              result.workoutDiary = { status: "error", items: [] }
+            }
+            return
+          }
           if (key === "diary") {
             const [p, summary] = await Promise.all([
               page(key),
@@ -1271,6 +1338,195 @@ function meals() {
       .join("") || empty(esc(t("No meals on this day.")))
   }${tab === "meals" ? more("diary") : ""}</section>`
 }
+// Read-only daily workout diary rendered from core.Workout.review pages.
+// workoutDiary = { status: 'loading' | 'error' | 'ready', items: core.Workout.Record[] }
+const workoutKindLabels = {
+  simple: "Simple workout",
+  strength: "Strength workout",
+  cardio: "Cardio workout",
+  mixed: "Mixed workout",
+}
+const workoutLoadKinds = {
+  external: "External load",
+  bodyweight: "Bodyweight",
+  added: "Added load",
+  assisted: "Assisted",
+}
+const workoutLoadClasses = {
+  external: "external",
+  bodyweight: "bodyweight",
+  added: "added",
+  assisted: "assisted",
+}
+const workoutLoadKey = (kind) => String(kind ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_")
+// Decimal strings are displayed as received: no floating conversion, rounding or reformatting.
+const workoutDecimal = (value) => {
+  const text = String(value ?? "")
+  return language === "hu" ? text.replace(".", ",") : text
+}
+function workoutLoadTag(load) {
+  if (load == null || load === "") return ""
+  if (typeof load === "string" || typeof load === "number")
+    return `<span class="loadTag load-other">${esc(load)}</span>`
+  const rawKind = load.type ?? load.kind ?? ""
+  if (!rawKind) return ""
+  const normalized = workoutLoadKey(rawKind)
+  const label = workoutLoadKinds[normalized]
+  const kind = label ? t(label) : String(rawKind)
+  const kg = load.kg ?? load.amount ?? load.value
+  const unit = load.unit ?? "kg"
+  const measure = kg !== "" && kg != null ? `${workoutDecimal(kg)} ${unit}` : ""
+  const text = measure ? `${kind} · ${measure}` : kind
+  return `<span class="loadTag load-${workoutLoadClasses[normalized] || "other"}">${esc(text)}</span>`
+}
+function workoutLoadTags(load) {
+  const loads = Array.isArray(load) ? load : load == null || load === "" ? [] : [load]
+  return loads.map(workoutLoadTag).filter(Boolean).join("")
+}
+function workoutMeasurementField(value, camel, snake) {
+  return value ? value[camel] ?? value[snake] : undefined
+}
+function workoutDurationText(seconds) {
+  const total = Number(seconds)
+  if (!Number.isFinite(total) || total <= 0) return ""
+  if (total < 60) return t("{count} s", { count: medNumber(total) })
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  const parts = []
+  if (hours) parts.push(t("{count} h", { count: medNumber(hours) }))
+  if (minutes) parts.push(t("{count} min", { count: medNumber(minutes) }))
+  if (secs) parts.push(t("{count} s", { count: medNumber(secs) }))
+  return parts.join(" ")
+}
+function workoutMeasurements(measurements) {
+  if (!measurements) return []
+  const parts = []
+  const duration = workoutMeasurementField(measurements, "durationSeconds", "duration_seconds")
+  if (duration != null) {
+    const text = workoutDurationText(duration)
+    if (text) parts.push(text)
+  }
+  const distance = workoutMeasurementField(measurements, "distanceM", "distance_m")
+  if (distance != null) parts.push(`${workoutDecimal(distance)} m`)
+  const heartRate = workoutMeasurementField(measurements, "avgHeartRateBpm", "avg_heart_rate_bpm")
+  if (heartRate != null) parts.push(t("{count} bpm", { count: workoutDecimal(heartRate) }))
+  const calories = workoutMeasurementField(measurements, "caloriesKcal", "calories_kcal")
+  if (calories != null) parts.push(`${workoutDecimal(calories)} kcal`)
+  return parts
+}
+function workoutSetMetrics(set) {
+  const item = set || {}
+  const parts = []
+  if (item.reps != null) parts.push(t("{count} reps", { count: medNumber(item.reps) }))
+  const duration = workoutMeasurementField(item, "durationSeconds", "duration_seconds")
+  if (duration != null) {
+    const text = workoutDurationText(duration)
+    if (text) parts.push(text)
+  }
+  const distance = workoutMeasurementField(item, "distanceM", "distance_m")
+  if (distance != null) parts.push(`${workoutDecimal(distance)} m`)
+  return parts
+}
+function workoutSetRow(set, index) {
+  const item = set || {}
+  const metrics = workoutSetMetrics(item)
+  const tags = workoutLoadTags(item.load ?? item.loads)
+  return `<li class="setRow">
+    <span class="setOrder" aria-hidden="true">${index + 1}</span>
+    <span class="setMain">
+      ${metrics.length ? `<span class="setMetrics">${esc(metrics.join(" · "))}</span>` : ""}
+      ${tags ? `<span class="loadTags">${tags}</span>` : ""}
+    </span>
+  </li>`
+}
+function workoutEffortRow(effort, index) {
+  const item = typeof effort === "string" ? { type: "simple", name: effort } : effort || {}
+  const name = item.name ?? t("Effort {count}", { count: index + 1 })
+  const sets = Array.isArray(item.sets) ? item.sets : []
+  const measurements = workoutMeasurements(item.measurements)
+  const detail = sets.length
+    ? `<ol class="setList" aria-label="${esc(t("Sets"))}">${sets.map(workoutSetRow).join("")}</ol>`
+    : measurements.length
+      ? `<span class="effortMeasurements">${esc(measurements.join(" · "))}</span>`
+      : ""
+  return `<li class="effortRow">
+    <span class="effortOrder" aria-hidden="true">${index + 1}</span>
+    <div class="effortMain"><b>${esc(name)}</b>${detail}</div>
+  </li>`
+}
+function workoutEntry(record, index) {
+  const entry = (record && record.workout) || record || {}
+  const id = record?.id ?? index
+  const kind = String(entry.kind ?? "").toLowerCase()
+  const name = workoutKindLabels[kind] ? t(workoutKindLabels[kind]) : kind || t("Workout")
+  const time = entry.time ?? ""
+  const measurements = workoutMeasurements(entry.measurements)
+  const noteText = entry.notes
+  const efforts = Array.isArray(entry.efforts) ? entry.efforts : []
+  return `<article class="workoutEntry" data-workout="${esc(id)}">
+    <div class="workoutEntryHead">
+      ${time ? `<span class="workoutTime">${esc(time)}</span>` : ""}
+      <span class="grow"><b class="workoutName">${esc(name)}</b>${measurements.length ? `<small>${esc(measurements.join(" · "))}</small>` : ""}</span>
+      <span class="badge workoutDone">${esc(t("Completed"))}</span>
+    </div>
+    ${noteText ? `<p class="workoutNote">${esc(noteText)}</p>` : ""}
+    ${
+      efforts.length
+        ? `<ol class="workoutEfforts" aria-label="${esc(t("Efforts"))}">${efforts.map(workoutEffortRow).join("")}</ol>`
+        : `<p class="fine workoutNoEfforts">${esc(t("No effort details recorded."))}</p>`
+    }
+  </article>`
+}
+function normalizeWorkoutDiary(value) {
+  if (value == null) return { status: "ready", items: [] }
+  if (Array.isArray(value)) return { status: "ready", items: value }
+  const status = ["loading", "error", "ready"].includes(value.status) ? value.status : "ready"
+  const items = Array.isArray(value.items)
+    ? value.items
+    : Array.isArray(value.workouts)
+      ? value.workouts
+      : []
+  return { status, items }
+}
+function workoutDiarySkeleton(live = false) {
+  const attrs = live
+    ? `role="status" aria-label="${esc(t("Loading workouts"))}" aria-live="polite"`
+    : 'aria-hidden="true"'
+  const entry = (i) => `<div class="workoutSkeletonEntry" aria-hidden="true">
+    <div class="workoutSkeletonHead">
+      <span class="sk workoutSkTime"></span>
+      <span class="grow skel-rowtext"><span class="sk" style="width:${i ? 38 : 46}%"></span><span class="sk" style="width:${i ? 24 : 28}%"></span></span>
+      <span class="sk sk-badge"></span>
+    </div>
+    <div class="workoutSkeletonEfforts"><span class="sk sk-effort"></span><span class="sk sk-effort"></span></div>
+  </div>`
+  return `<section class="card rows skeleton skeleton-card workoutDiaryCard" ${attrs}>
+    <div class="cardhead" aria-hidden="true"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:124px"></span></span><span class="sk sk-badge"></span></div>
+    ${entry(0)}${entry(1)}
+  </section>`
+}
+function activeWorkoutRecords(items) {
+  return (items || []).filter((record) => {
+    if (!record || record.retracted === true) return false
+    if ("workout" in record && record.workout == null) return false
+    return Boolean(record.workout || record.kind || record.efforts)
+  })
+}
+function workoutDiaryCard(input) {
+  const diary = normalizeWorkoutDiary(input)
+  if (diary.status === "loading") return workoutDiarySkeleton(true)
+  if (diary.status === "error")
+    return `<section class="card rows workoutDiaryCard">${head("workouts", t("Workout diary"), "blue", "")}
+      <div class="empty workoutError" role="alert">${esc(t("Could not load workouts."))}<button class="action" type="button" data-workout-retry>${esc(t("Try again"))}</button></div></section>`
+  const items = activeWorkoutRecords(diary.items)
+  const right = `<span class="badge">${esc(t("{count} completed", { count: items.length }))}</span>`
+  return `<section class="card rows workoutDiaryCard">${head("workouts", t("Workout diary"), "blue", right)}
+    ${items.map(workoutEntry).join("") || empty(esc(t("No completed workouts on this day.")))}</section>`
+}
+function workoutDiary() {
+  return data.workoutDiary ? workoutDiaryCard(data.workoutDiary) : ""
+}
 function labs() {
   const items = tab === "overview" ? data.reports.slice(0, 4) : data.reports
   return `<section class="card rows">${head("labs", tab === "overview" ? t("Recent labs") : t("Reports"), "purple", tab === "overview" ? link("labs") : segments({ all: esc(t("All")), flags: esc(t("Flagged")) }, flagsOnly ? "flags" : "all", "filter"))}
@@ -1459,7 +1715,7 @@ function medications() {
 }
 function render() {
   let body
-  if (tab === "overview") body = weight() + nutrition() + meals() + medicationOverview() + labs()
+  if (tab === "overview") body = weight() + nutrition() + meals() + workoutDiary() + medicationOverview() + labs()
   if (tab === "weight")
     body =
       weight() +
@@ -1547,7 +1803,7 @@ function dashboardSkeleton(tab) {
       `<section class="card skeleton skeleton-card" aria-hidden="true">${header(120)}<div class="sk sk-cal"></div></section>`
     )
   }
-  if (tab === "overview") return weightCard + nutritionCard + mealsCard + medicationsCard + labsCard
+  if (tab === "overview") return weightCard + nutritionCard + mealsCard + workoutDiarySkeleton() + medicationsCard + labsCard
   if (tab === "weight") return weightCard + historyCard
   if (tab === "meals") return nutritionCard + mealsCard
   return labsCard
@@ -1640,7 +1896,7 @@ content.onclick = async (e) => {
     if (report) location.hash = reportHref(report.reportId)
     return
   }
-  if ("retry" in a) return load()
+  if ("retry" in a || "workoutRetry" in a) return load()
   if (a.more) {
     const key = a.more,
       id = loading

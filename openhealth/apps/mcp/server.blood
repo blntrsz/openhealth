@@ -50,6 +50,7 @@ priv fn new_session(lang: Lang) -> mcp.Session fails { mcp.Error } {
     add_lab_tools(lang, mut tools)?
     add_meal_tools(lang, mut tools)?
     add_medication_tools(lang, mut tools)?
+    add_workout_tools(lang, mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
 }
@@ -60,7 +61,11 @@ priv fn structured(raw: str) -> mcp.Tool.Result fails { mcp.Error } {
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call, lang: Lang)
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } {
+    if call.name == "record_workout" || call.name == "correct_workout" || call.name == "retract_workout" || call.name == "list_workouts" || call.name == "workout_history" {
+        let _ = session.reply_tool(call.id, handle_workout(call, lang))
+        return
+    }
     if call.name.starts_with("medication_") {
         let _ = session.reply_tool(call.id, handle_medication(call, lang))
         return

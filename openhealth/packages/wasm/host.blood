@@ -24,7 +24,12 @@ priv struct Request {
     priv now: i64
 }
 
-priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } {
+priv fn is_workout_tool(name: str) -> bool {
+    name == "record_workout" || name == "correct_workout" || name == "retract_workout"
+        || name == "list_workouts" || name == "workout_history"
+}
+
+priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } {
     let name = request.name
     let json = if name.starts_with("weight.") {
         tools.weight(name, request.args) catch {
@@ -41,6 +46,11 @@ priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, 
             std.json.Bad { .. } => return error_envelope("InvalidInput")
             error => return error_envelope(medication_error_name(error))
         }
+    } else if is_workout_tool(name) {
+        tools.workout(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(workout_error_name(error))
+        }
     } else {
         tools.food(name, request.args) catch {
             std.json.Bad { .. } => return error_envelope("InvalidInput")
@@ -56,13 +66,13 @@ pub fn handle(input: [u8], mut out: [u8]) -> i32 needs { Imports } {
         .Ok(value) => value
         .Err(code) => return write_response(error_envelope(code), mut out)
     }
-    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events } {
+    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events } {
         write_response(dispatch(request), mut out)
     }
 }
 
 @export("openhealth_schema")
 pub fn schema(input: [u8], mut out: [u8]) -> i32 {
-    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema(), core.medication_schema()]
+    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema(), core.medication_schema(), core.workout_schema()]
     write_response(ok_envelope(statements), mut out)
 }
