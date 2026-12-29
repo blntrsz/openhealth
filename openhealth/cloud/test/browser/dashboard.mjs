@@ -545,3 +545,172 @@ test("lab results open as full pages with filtering and history", async (t) => {
   assert.equal(await desktopPage.locator("dialog").evaluate((el) => el.open), false);
   assert.equal(await desktopPage.locator("#results .row").count(), 2);
 });
+
+test("dashboard overview shows the selected day's medications with a stable View all link", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const occurrences = {
+    "2026-12-27": {
+      occurrenceId: "1:2026-12-27:08:00",
+      regimenId: "1",
+      regimenRevision: 1,
+      name: "Synthetic daily supplement",
+      category: "supplement",
+      strength: "500 mg",
+      source: "self_directed",
+      dose: { amount: "1", unit: "tablet" },
+      localDate: "2026-12-27",
+      localTime: "08:00",
+      timeZone: "UTC",
+      scheduledAt: "2026-12-27T08:00:00+00:00",
+      state: "taken",
+      actualDose: { amount: "1", unit: "tablet" },
+    },
+    "2026-12-26": {
+      occurrenceId: "1:2026-12-26:20:00",
+      regimenId: "1",
+      regimenRevision: 1,
+      name: "Synthetic evening tablet",
+      category: "medicine",
+      strength: "10 mg",
+      source: "prescribed",
+      dose: { amount: "1.5", unit: "tablet" },
+      localDate: "2026-12-26",
+      localTime: "20:00",
+      timeZone: "UTC",
+      scheduledAt: "2026-12-26T20:00:00+00:00",
+      state: "skipped",
+    },
+  };
+  const setup = async (viewport, language, state) => {
+    const context = await browser.newContext({ reducedMotion: "reduce", viewport, timezoneId: "UTC" });
+    context.setDefaultTimeout(7500);
+    const calls = [];
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/language") return route.fulfill({ json: { language } });
+      if (url.pathname === "/api/account") {
+        return route.fulfill({
+          json: { auth: "openhealth", status: "active", email: "overview-meds@example.test" },
+        });
+      }
+      if (url.pathname === "/api/view") {
+        const query = req.postDataJSON();
+        calls.push(query);
+        if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+        if (query.view === "summary") return route.fulfill({ json: { total: null } });
+        if (query.view === "medicationSchedule") {
+          const occurrence = state.empty ? undefined : occurrences[query.start];
+          return route.fulfill({ json: { items: occurrence ? [occurrence] : [] } });
+        }
+        if (query.view === "medications") return route.fulfill({ json: { items: [] } });
+        if (query.view === "medicationHistory") {
+          return route.fulfill({ json: { items: [], nextCursor: null } });
+        }
+        if (query.view === "medicationAdherence") {
+          return route.fulfill({
+            json: {
+              from: "2026-11-28",
+              to: "2026-12-27",
+              expected: 0,
+              taken: 0,
+              skipped: 0,
+              unlogged: 0,
+              recordedAdherencePercent: null,
+              currentStreak: 0,
+              longestStreak: 0,
+              lastIntake: null,
+              courses: [],
+            },
+          });
+        }
+        return route.fulfill({ json: { items: [], nextCursor: null } });
+      }
+      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      const file = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+    });
+    return { context, calls, state };
+  };
+
+  const mobileState = { empty: false };
+  const mobile = await setup({ width: 375, height: 760 }, "en", mobileState);
+  t.after(() => mobile.context.close());
+  const page = await mobile.context.newPage();
+  await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+  await page.goto(origin + "/#overview");
+  await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+  const heading = page.getByRole("heading", { name: "Medications", exact: true });
+  await heading.waitFor();
+  const card = page.locator("#content section.card").filter({ has: heading });
+  const text = await card.innerText();
+  assert.match(text, /Synthetic daily supplement/);
+  assert.match(text, /08:00/);
+  assert.match(text, /1 tablet/);
+  assert.match(text, /Taken/);
+  const viewAll = card.getByRole("link", { name: "View all" });
+  assert.equal(await viewAll.isVisible(), true);
+  assert.equal(await viewAll.getAttribute("href"), "#medications");
+  assert.equal(await page.locator("nav").isVisible(), false);
+  assert.deepEqual(
+    mobile.calls.filter((query) => query.view === "medicationSchedule").at(-1),
+    { view: "medicationSchedule", start: "2026-12-27", end: "2026-12-27" },
+  );
+  assert.equal(mobile.calls.some((query) => "personId" in query), false);
+
+  await viewAll.click();
+  await page.getByRole("heading", { name: "Medications", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#medications");
+  assert.equal(await page.locator("nav").isVisible(), false);
+  await page.evaluate(() => { location.hash = "#overview"; });
+  await heading.waitFor();
+
+  await page.click("#prev");
+  await card.getByText("Synthetic evening tablet").waitFor();
+  const previousText = await card.innerText();
+  assert.match(previousText, /Synthetic evening tablet/);
+  assert.match(previousText, /20:00/);
+  assert.match(previousText, /Skipped/);
+  assert.deepEqual(
+    mobile.calls.filter((query) => query.view === "medicationSchedule").at(-1),
+    { view: "medicationSchedule", start: "2026-12-26", end: "2026-12-26" },
+  );
+
+  mobileState.empty = true;
+  await page.click("#refresh");
+  await card.getByText("No doses scheduled for this day.").waitFor();
+  assert.equal(await card.getByRole("link", { name: "View all" }).isVisible(), true);
+  assert.equal(await card.getByRole("link", { name: "View all" }).getAttribute("href"), "#medications");
+
+  const desktop = await setup({ width: 1280, height: 800 }, "en", { empty: false });
+  t.after(() => desktop.context.close());
+  const desktopPage = await desktop.context.newPage();
+  await desktopPage.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+  await desktopPage.goto(origin + "/#overview");
+  await desktopPage.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+  const desktopCard = desktopPage
+    .locator("#content section.card")
+    .filter({ has: desktopPage.getByRole("heading", { name: "Medications", exact: true }) });
+  await desktopCard.getByText("Synthetic daily supplement").waitFor();
+  assert.equal(await desktopCard.isVisible(), true);
+  assert.equal(await desktopPage.locator("nav").isVisible(), true);
+
+  const hungarian = await setup({ width: 375, height: 760 }, "hu", { empty: false });
+  t.after(() => hungarian.context.close());
+  const hungarianPage = await hungarian.context.newPage();
+  await hungarianPage.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+  await hungarianPage.goto(origin + "/#overview");
+  await hungarianPage.getByRole("heading", { name: "Áttekintés", exact: true }).waitFor();
+  const hungarianCard = hungarianPage
+    .locator("#content section.card")
+    .filter({ has: hungarianPage.getByRole("heading", { name: "Gyógyszerek", exact: true }) });
+  const hungarianText = await hungarianCard.innerText();
+  assert.match(hungarianText, /Synthetic daily supplement/);
+  assert.match(hungarianText, /Bevéve/);
+  const hungarianViewAll = hungarianCard.getByRole("link", { name: "Összes megtekintése" });
+  assert.equal(await hungarianViewAll.isVisible(), true);
+  assert.equal(await hungarianViewAll.getAttribute("href"), "#medications");
+});

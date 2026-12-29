@@ -1073,8 +1073,8 @@ async function load() {
       result.medicationHistory = { ...history, items: historyItems, nextCursor: null }
       result.medicationAdherence = adherence
     } else {
-      await Promise.all(
-        keys.map(async (key) => {
+      await Promise.all([
+        ...keys.map(async (key) => {
           if (key === "diary") {
             const [p, summary] = await Promise.all([
               page(key),
@@ -1101,7 +1101,14 @@ async function load() {
             }
           }
         }),
-      )
+        ...(tab === "overview"
+          ? [
+              api("medicationSchedule", { start: day, end: day }).then((schedule) => {
+                result.medicationSchedule = schedule
+              }),
+            ]
+          : []),
+      ])
     }
     if (id !== loading) return
     data = result
@@ -1293,26 +1300,29 @@ function scheduleSummary(schedule) {
   }
   return times
 }
+function scheduleRow(o) {
+  const state = o.state || "unlogged"
+  const actual = o.actualDose ? ` · ${t("took")} ${doseText(o.actualDose)}` : ""
+  return `<div class="row medRow medStatic">
+    <span class="medTime">${esc(o.localTime)}</span>
+    <span class="grow">
+      <span class="medTitle"><b>${esc(o.name)}</b>${o.strength ? `<span class="muted medStrength">${esc(o.strength)}</span>` : ""}</span>
+      <small>${doseText(o.dose)}${actual} · ${esc(t(medCategories[o.category] || "") || o.category)} · ${esc(t(medSources[o.source] || "") || o.source)}</small>
+    </span>
+    <span class="badge medState ${medStateClass(state)}">${esc(t(medStates[state] || "") || state)}</span>
+  </div>`
+}
 function medicationChecklist() {
   const items = data.medicationSchedule?.items || []
   const title = day === today() ? t("Today checklist") : t("Checklist for {date}", { date: date(day) })
   return `<section class="card rows">${head("clock", title, "", `<span class="badge">${items.length} ${t("scheduled")}</span>`)}
-    ${
-      items
-        .map((o) => {
-          const state = o.state || "unlogged"
-          const actual = o.actualDose ? ` · ${t("took")} ${doseText(o.actualDose)}` : ""
-          return `<div class="row medRow medStatic">
-            <span class="medTime">${esc(o.localTime)}</span>
-            <span class="grow">
-              <span class="medTitle"><b>${esc(o.name)}</b>${o.strength ? `<span class="muted medStrength">${esc(o.strength)}</span>` : ""}</span>
-              <small>${doseText(o.dose)}${actual} · ${esc(t(medCategories[o.category] || "") || o.category)} · ${esc(t(medSources[o.source] || "") || o.source)}</small>
-            </span>
-            <span class="badge medState ${medStateClass(state)}">${esc(t(medStates[state] || "") || state)}</span>
-          </div>`
-        })
-        .join("") || empty(t("No doses scheduled for this day."))
-    }</section>`
+    ${items.map(scheduleRow).join("") || empty(t("No doses scheduled for this day."))}</section>`
+}
+function medicationOverview() {
+  const items = (data.medicationSchedule?.items || []).slice(0, 4)
+  return `<section class="card rows">${head("medications", t("Medications"), "", link("medications"))}${
+    items.map(scheduleRow).join("") || empty(esc(t("No doses scheduled for this day.")))
+  }</section>`
 }
 function activeRegimens() {
   const items = (data.medications?.items || []).filter((r) => r.status === "active")
@@ -1449,7 +1459,7 @@ function medications() {
 }
 function render() {
   let body
-  if (tab === "overview") body = weight() + nutrition() + meals() + labs()
+  if (tab === "overview") body = weight() + nutrition() + meals() + medicationOverview() + labs()
   if (tab === "weight")
     body =
       weight() +
@@ -1502,6 +1512,10 @@ function dashboardSkeleton(tab) {
     ${header(tab === "overview" ? 94 : 64, tab === "overview" ? '<span class="sk sk-link"></span>' : '<span class="sk sk-control"></span>')}
     ${rows(tab === "overview" ? 4 : 5, false)}
   </section>`
+  const medicationsCard = `<section class="card rows skeleton skeleton-card" aria-hidden="true">
+    ${header(104, '<span class="sk sk-link"></span>')}
+    ${rows(2, false)}
+  </section>`
   const historyCard = `<section class="card rows skeleton skeleton-card" aria-hidden="true">
     ${header(168)}
     ${Array.from(
@@ -1533,7 +1547,7 @@ function dashboardSkeleton(tab) {
       `<section class="card skeleton skeleton-card" aria-hidden="true">${header(120)}<div class="sk sk-cal"></div></section>`
     )
   }
-  if (tab === "overview") return weightCard + nutritionCard + mealsCard + labsCard
+  if (tab === "overview") return weightCard + nutritionCard + mealsCard + medicationsCard + labsCard
   if (tab === "weight") return weightCard + historyCard
   if (tab === "meals") return nutritionCard + mealsCard
   return labsCard
