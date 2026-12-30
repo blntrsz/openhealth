@@ -200,6 +200,28 @@ priv struct LabLatest {
 }
 
 @derive(std.Json)
+priv struct LabBiomarkersReply {
+    priv result: LabBiomarkersResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabBiomarkersResult {
+    priv structured_content: core.Lab.Biomarkers
+}
+
+@derive(std.Json)
+priv struct LabTrendReply {
+    priv result: LabTrendResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabTrendResult {
+    priv structured_content: core.Lab.Trend
+}
+
+@derive(std.Json)
 priv struct MedicationRegimenListReply {
     priv result: MedicationRegimenListResult
 }
@@ -420,7 +442,7 @@ priv struct MedicationAdherenceResult {
     priv structured_content: core.Medication.Adherence
 }
 
-test "MCP list and initialize expose all 44 tools" {
+test "MCP list and initialize expose all 46 tools" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db"), core.Workout.Sqlite("/list.db") } {
         let session = session_en()?
         let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
@@ -434,10 +456,11 @@ test "MCP list and initialize expose all 44 tools" {
         let outbound = session.take_outbound()
         assert outbound.len() == 1
         let listing = outbound[0].bytes.to_str()?
-        let names: [str; 44] = [
+        let names: [str; 46] = [
             "weight.log", "weight.adjust", "weight.getLatest", "weight.list",
             "lab.log", "lab.get", "lab.adjust", "lab.retract", "lab.list",
             "lab.history", "lab.getLatest", "lab.flagged", "lab.search",
+            "lab.biomarkers", "lab.trend",
             "ingredient.create", "ingredient.update", "ingredient.get",
             "ingredient.search", "ingredient.archive",
             "recipe.create", "recipe.update", "recipe.get", "recipe.search", "recipe.archive",
@@ -840,5 +863,121 @@ test "MCP workout tools record, correct, retract and page with localized errors"
         assert error_text(en_error)? == "Workout not found for this person."
         let hu_error = invoke_hu(mut session, "retract_workout", missing)?
         assert error_text(hu_error)? == "Nem található edzés ehhez a személyhez."
+    }
+}
+
+test "MCP biomarker tools serve summaries, paginated trends, corrections, retractions and isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/biomarker-mcp.db"), core.Lab.Sqlite("/biomarker-mcp.db"),
+        core.Meal.Sqlite("/biomarker-mcp.db"), core.Medication.Sqlite("/biomarker-mcp.db"), core.Workout.Sqlite("/biomarker-mcp.db") } {
+        let session = session_en()?
+        let r1 = r#"{"personId":"demo","report":{"laboratory":"Lab A","externalId":"m1","collectedAt":"2023-01-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Glucose","value":"5.00"},"value":{"type":"quantity","amount":"5.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"normal","referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]},{"id":"p","biomarker":"urine_protein","source":{"label":"Urine protein","value":"Negative"},"value":{"type":"coded","code":"negative"},"specimen":"urine","method":"dipstick","interpretation":"normal"}]}}"#
+        let r2 = r#"{"personId":"demo","report":{"laboratory":"Lab B","externalId":"m2","collectedAt":"2024-01-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"7.00"},"value":{"type":"quantity","amount":"7.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"high","referenceRanges":[{"kind":"reference","high":"5.5"}]},{"id":"h","biomarker":"hba1c","source":{"label":"HbA1c","value":"5.4"},"value":{"type":"quantity","amount":"5.4","unit":"%"},"specimen":"whole blood","method":"HPLC","interpretation":"normal"}]}}"#
+        let r3 = r#"{"personId":"demo","report":{"laboratory":"Lab C","externalId":"m3","collectedAt":"2024-06-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"8.00"},"value":{"type":"quantity","amount":"8.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"high","referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]}]}}"#
+        let first = std.json.decode<LabReply>(invoke(mut session, "lab.log", r1)?)?
+        assert first.result.structured_content.report_id == "1"
+        let _ = invoke(mut session, "lab.log", r2)?
+        let third = std.json.decode<LabReply>(invoke(mut session, "lab.log", r3)?)?
+        assert third.result.structured_content.report_id == "3"
+
+        let overview_reply = invoke(mut session, "lab.biomarkers", r#"{"personId":"demo"}"#)?
+        let overview = std.json.decode<LabBiomarkersReply>(overview_reply)?
+        assert overview.result.structured_content.next_cursor.is_none()
+        assert overview.result.structured_content.items.len() == 3
+        assert overview.result.structured_content.items[0].biomarker == "glucose"
+        assert overview.result.structured_content.items[1].biomarker == "hba1c"
+        assert overview.result.structured_content.items[2].biomarker == "urine_protein"
+        let glucose = overview.result.structured_content.items[0].clone()
+        assert glucose.count == 3
+        assert !glucose.favorite
+        assert glucose.aliases.len() == 2
+        assert glucose.aliases[0] == "Blood glucose"
+        assert glucose.aliases[1] == "Glucose"
+        assert glucose.change == .Some("1.00")
+        assert glucose.percent_change == .Some("14.29")
+        assert glucose.minimum == .Some("5.00")
+        assert glucose.maximum == .Some("8.00")
+        assert glucose.sparkline.len() == 3
+        let .Quantity { amount, unit, .. } = glucose.latest.observation.value.clone() else {
+            assert false
+            return
+        }
+        assert amount == "8.00"
+        assert unit == .Some("mmol/L")
+        assert glucose.latest.observation.interpretation == .Some("high")
+        assert glucose.latest.laboratory == "Lab C"
+        let .Coded { code, .. } = overview.result.structured_content.items[2].latest.observation.value.clone() else {
+            assert false
+            return
+        }
+        assert code == "negative"
+        assert overview.result.structured_content.items[2].sparkline.is_empty()
+
+        let pairs = invoke(mut session, "lab.biomarkers", r#"{"personId":"demo","limit":1}"#)?
+        let paged = std.json.decode<LabBiomarkersReply>(pairs)?
+        assert paged.result.structured_content.items.len() == 1
+        assert paged.result.structured_content.next_cursor is .Some(_)
+
+        let trend_first_reply = invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose","limit":1}"#)?
+        let trend_first = std.json.decode<LabTrendReply>(trend_first_reply)?
+        assert trend_first.result.structured_content.items.len() == 1
+        assert trend_first.result.structured_content.summary.count == 3
+        assert trend_first.result.structured_content.items[0].report_id == "3"
+        let .Some(cursor1) = trend_first.result.structured_content.next_cursor else {
+            assert false
+            return
+        }
+        let trend_second_reply = invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", cursor1))?
+        let trend_second = std.json.decode<LabTrendReply>(trend_second_reply)?
+        assert trend_second.result.structured_content.items.len() == 1
+        assert trend_second.result.structured_content.summary.count == 3
+        assert trend_second.result.structured_content.items[0].report_id == "2"
+        let .Some(cursor2) = trend_second.result.structured_content.next_cursor else {
+            assert false
+            return
+        }
+        let trend_third_reply = invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", cursor2))?
+        let trend_third = std.json.decode<LabTrendReply>(trend_third_reply)?
+        assert trend_third.result.structured_content.items.len() == 1
+        assert trend_third.result.structured_content.summary.count == 3
+        assert trend_third.result.structured_content.items[0].report_id == "1"
+        assert trend_third.result.structured_content.next_cursor.is_none()
+
+        let correction = r#"{"personId":"demo","reportId":"3","revision":1,"reason":"fix","observation":{"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"6.30"},"value":{"type":"quantity","amount":"6.30","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"normal","referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]}}"#
+        let corrected = std.json.decode<LabReply>(invoke(mut session, "lab.adjust", correction)?)?
+        assert corrected.result.structured_content.revision == 2
+        let corrected_trend = std.json.decode<LabTrendReply>(invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose"}"#)?)?
+        assert corrected_trend.result.structured_content.summary.change == .Some("-0.70")
+        assert corrected_trend.result.structured_content.summary.percent_change == .Some("-10.00")
+        assert corrected_trend.result.structured_content.items[0].observation.interpretation == .Some("normal")
+
+        let removal = r#"{"personId":"demo","reportId":"2","revision":1,"reason":"duplicate"}"#
+        let retracted = std.json.decode<LabReply>(invoke(mut session, "lab.retract", removal)?)?
+        assert retracted.result.structured_content.revision == 2
+        let after = std.json.decode<LabTrendReply>(invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose"}"#)?)?
+        assert after.result.structured_content.summary.count == 2
+        assert after.result.structured_content.summary.previous is .Some(_)
+        assert after.result.structured_content.summary.change == .Some("1.30")
+        assert after.result.structured_content.summary.percent_change == .Some("26.00")
+        let after_overview = std.json.decode<LabBiomarkersReply>(invoke(mut session, "lab.biomarkers", r#"{"personId":"demo"}"#)?)?
+        assert after_overview.result.structured_content.items.len() == 2
+        assert after_overview.result.structured_content.items[0].biomarker == "glucose"
+        assert after_overview.result.structured_content.items[1].biomarker == "urine_protein"
+
+        let other = std.json.decode<LabBiomarkersReply>(invoke(mut session, "lab.biomarkers", r#"{"personId":"other"}"#)?)?
+        assert other.result.structured_content.items.is_empty()
+        assert other.result.structured_content.next_cursor.is_none()
+        let missing = invoke(mut session, "lab.trend", r#"{"personId":"other","biomarker":"glucose"}"#)?
+        assert error_text(missing)? == labels_en().lab_not_found
+        let missing_hu = invoke_hu(mut session, "lab.trend", r#"{"personId":"other","biomarker":"glucose"}"#)?
+        assert error_text(missing_hu)? == labels_hu().lab_not_found
+
+        let missing_marker = invoke(mut session, "lab.trend", r#"{"personId":"demo"}"#)?
+        assert error_text(missing_marker)? == labels_en().lab_invalid_input
+        let bad_cursor = invoke(mut session, "lab.trend", r#"{"personId":"demo","biomarker":"glucose","cursor":"bogus"}"#)?
+        assert error_text(bad_cursor)? == labels_en().lab_invalid_cursor
+        let extra_field = invoke(mut session, "lab.biomarkers", r#"{"personId":"demo","extra":true}"#)?
+        assert error_text(extra_field)? == labels_en().lab_invalid_arguments
+        let marker_on_overview = invoke(mut session, "lab.biomarkers", r#"{"personId":"demo","biomarker":"glucose"}"#)?
+        assert error_text(marker_on_overview)? == labels_en().lab_invalid_input
     }
 }

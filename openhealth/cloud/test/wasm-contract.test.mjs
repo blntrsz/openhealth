@@ -494,6 +494,67 @@ const CASES = [
   {
     name: "openhealth_dispatch",
     input: {
+      name: "lab.biomarkers",
+      args: JSON.stringify({ personId: "p", biomarker: "glucose" }),
+      now: 0,
+    },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: {
+      name: "lab.biomarkers",
+      args: JSON.stringify({ personId: "p", limit: 0 }),
+      now: 0,
+    },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: { name: "lab.trend", args: JSON.stringify({ personId: "p" }), now: 0 },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: { name: "lab.trend", args: JSON.stringify({ personId: "p", biomarker: "" }), now: 0 },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: {
+      name: "lab.trend",
+      args: JSON.stringify({ personId: "p", biomarker: "glucose", limit: 0 }),
+      now: 0,
+    },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: {
+      name: "lab.favorite",
+      args: JSON.stringify({ personId: "p", biomarker: "", favorite: true }),
+      now: 0,
+    },
+    expected: { ok: false, error: "InvalidInput" },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: {
+      name: "lab.favorite",
+      args: JSON.stringify({ personId: "p", biomarker: "glucose", favorite: true }),
+      now: 0,
+    },
+    options: {
+      sql: (statement) => {
+        assert.match(statement.sql, /lab_favorites/);
+        return statement.shape ? [] : ["1", "0"];
+      },
+    },
+    expected: { ok: true, value: { biomarker: "glucose", favorite: true } },
+  },
+  {
+    name: "openhealth_dispatch",
+    input: {
       name: "meal.preview",
       args: JSON.stringify({
         personId: "p",
@@ -550,6 +611,13 @@ const CASES = [
       assert.equal(value.value.length, 5);
       assert.match(value.value[0], /CREATE TABLE IF NOT EXISTS weight_events/);
       assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_events/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_observations/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_projection_meta/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_projection_keys/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_projection_edges/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_summary_cache/);
+      assert.match(value.value[1], /CREATE TABLE IF NOT EXISTS lab_favorites/);
+      assert.match(value.value[1], /CREATE INDEX IF NOT EXISTS lab_observation_marker/);
       assert.match(value.value[2], /CREATE TABLE IF NOT EXISTS meal_events/);
       assert.match(value.value[3], /CREATE TABLE IF NOT EXISTS medication_events/);
       assert.match(value.value[4], /CREATE TABLE IF NOT EXISTS workout_events/);

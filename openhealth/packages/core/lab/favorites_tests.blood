@@ -1,0 +1,149 @@
+namespace core
+
+priv service FavoriteStore {
+    fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error }
+    fn favorites(person: str) -> Vec<str> fails { Lab.Error }
+    fn is_favorite(person: str, biomarker: str) -> bool fails { Lab.Error }
+}
+
+priv fn open_favorite_store(path: str) -> std.sync.Mutex<bsqlite.Database>
+    needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
+    let db: bsqlite.Database = core.internal.open_database(path) catch { _ => fail .Storage }
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(lab_favorite_schema()) catch { _ => fail .Storage }
+    std.sync.Mutex.new(move db)
+}
+
+priv fn close_favorite_store(move connection: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+}
+
+// Test-only layer mirroring Lab.Sqlite so helpers run against a real SQLite file.
+priv layer FavoriteStore.Sqlite(path: str): FavoriteStore needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
+    let connection: std.sync.Mutex<bsqlite.Database> = open_favorite_store(path)?
+    let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    defer close_favorite_store(move connection)
+
+    fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error } {
+        session.with { mut _unused =>
+            provide { NativeSql(connection) } {
+                lab_favorite_set(person, biomarker, favorite)?
+            }
+        }
+    }
+    fn favorites(person: str) -> Vec<str> fails { Lab.Error } {
+        session.with { mut _unused =>
+            provide { NativeSql(connection) } {
+                lab_favorites(person)?
+            }
+        }
+    }
+    fn is_favorite(person: str, biomarker: str) -> bool fails { Lab.Error } {
+        session.with { mut _unused =>
+            provide { NativeSql(connection) } {
+                lab_is_favorite(person, biomarker)?
+            }
+        }
+    }
+}
+
+test "favorite schema declares profile and biomarker primary key" {
+    let schema = lab_favorite_schema()
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_favorites")
+    assert schema.contains("person_id TEXT NOT NULL")
+    assert schema.contains("biomarker TEXT NOT NULL")
+    assert schema.contains("PRIMARY KEY (person_id, biomarker)")
+}
+
+test "favorites persist per profile and ignore duplicate toggles" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { FavoriteStore.Sqlite("/favorites.db") } {
+        let added = FavoriteStore.favorite("a", "glucose", true)?
+        assert added.biomarker == "glucose"
+        assert added.favorite
+        assert FavoriteStore.is_favorite("a", "glucose")?
+        assert FavoriteStore.favorites("a")? == ["glucose"]
+        let _ = FavoriteStore.favorite("a", "glucose", true)?
+        let _ = FavoriteStore.favorite("a", "hgb", true)?
+        assert FavoriteStore.favorites("a")? == ["glucose", "hgb"]
+        assert FavoriteStore.favorites("b")?.is_empty()
+        assert !FavoriteStore.is_favorite("b", "glucose")?
+        let removed = FavoriteStore.favorite("a", "glucose", false)?
+        assert removed.biomarker == "glucose"
+        assert !removed.favorite
+        assert !FavoriteStore.is_favorite("a", "glucose")?
+        assert FavoriteStore.favorites("a")? == ["hgb"]
+        let _ = FavoriteStore.favorite("a", "missing", false)?
+        assert FavoriteStore.favorites("a")? == ["hgb"]
+    }
+    // Reopening keeps only committed profile rows.
+    provide { FavoriteStore.Sqlite("/favorites.db") } {
+        assert FavoriteStore.favorites("a")? == ["hgb"]
+        assert !FavoriteStore.is_favorite("a", "glucose")?
+        assert !FavoriteStore.is_favorite("b", "hgb")?
+    }
+    }
+}
+
+test "favorite validation rejects blank, padded and oversized keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FavoriteStore.Sqlite("/favorites-invalid.db") } {
+        assert (try FavoriteStore.favorite("", "glucose", true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorite(" ", "glucose", true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorite("a ", "glucose", true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorite("a", "", true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorite("a", " glucose", true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorite("a", "glucose\0", true)) is .Err(.InvalidInput)
+        let long = std.text.repeat("x", 257)
+        assert (try FavoriteStore.favorite("a", long, true)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.is_favorite("a", long)) is .Err(.InvalidInput)
+        assert (try FavoriteStore.favorites("")) is .Err(.InvalidInput)
+        assert FavoriteStore.favorites("a")?.is_empty()
+    }
+}
+
+test "favorites table rejects duplicate profile and biomarker rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = core.internal.open_database("/favorite-pk.db") catch { _ => { assert false; return } }
+        let _ = db.exec(lab_favorite_schema()) catch { _ => { assert false; return } }
+        let _ = db.exec("INSERT INTO lab_favorites(person_id, biomarker) VALUES('a', 'glucose')") catch { _ => { assert false; return } }
+        let _duplicate = db.exec("INSERT INTO lab_favorites(person_id, biomarker) VALUES('a', 'glucose')") catch {
+            bsqlite.Error.Constraint => {
+                bsqlite.Database.close(move db)
+                return
+            }
+            _ => { assert false; return }
+        }
+        bsqlite.Database.close(move db)
+        assert false
+    }
+}
+
+test "Lab favorite service updates persisted summaries and isolates profiles" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let report_a = std.json.decode<Lab.Report>(r#"{"laboratory":"Lab A","externalId":"fav-a","collectedAt":"2025-05-01T08:00:00Z","observations":[{"id":"r1","biomarker":"glucose","source":{"label":"Glucose","value":"5.0"},"value":{"type":"quantity","amount":"5.0","unit":"mmol/L"}},{"id":"r2","biomarker":"hgb","source":{"label":"Hemoglobin","value":"130"},"value":{"type":"quantity","amount":"130","unit":"g/L"}}]}"#)?
+        let report_b = std.json.decode<Lab.Report>(r#"{"laboratory":"Lab B","externalId":"fav-b","collectedAt":"2025-05-01T08:00:00Z","observations":[{"id":"r1","biomarker":"glucose","source":{"label":"Glucose","value":"6.0"},"value":{"type":"quantity","amount":"6.0","unit":"mmol/L"}}]}"#)?
+        provide { Lab.Sqlite("/favorite-service.db") } {
+            let _ = Lab.log("a", report_a)?
+            let _ = Lab.log("b", report_b)?
+            let added = Lab.favorite("a", "glucose", true)?
+            assert added.biomarker == "glucose" && added.favorite
+            assert Lab.favorite("a", "glucose", true)?.favorite
+            let page = Lab.biomarkers("a", .None, 100)?
+            assert page.items.len() == 2
+            assert page.items[0].biomarker == "glucose" && page.items[0].favorite
+            assert page.items[1].biomarker == "hgb" && !page.items[1].favorite
+            assert Lab.trend("a", "glucose", .None, 100)?.summary.favorite
+            assert !Lab.trend("b", "glucose", .None, 100)?.summary.favorite
+            assert (try Lab.favorite("a", "", true)) is .Err(.InvalidInput)
+            assert (try Lab.favorite("", "glucose", true)) is .Err(.InvalidInput)
+        }
+        provide { Lab.Sqlite("/favorite-service.db") } {
+            assert Lab.biomarkers("a", .None, 100)?.items[0].favorite
+            assert !Lab.biomarkers("b", .None, 100)?.items[0].favorite
+            let removed = Lab.favorite("a", "glucose", false)?
+            assert !removed.favorite
+            assert !Lab.biomarkers("a", .None, 100)?.items[0].favorite
+            assert Lab.trend("a", "glucose", .None, 100)?.summary.favorite == false
+        }
+    }
+}

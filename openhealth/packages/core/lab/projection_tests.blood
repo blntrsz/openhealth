@@ -1,0 +1,438 @@
+namespace core
+
+priv fn projection_observation(id: str, biomarker: str, amount: str, unit: str, label: str) -> Lab.Observation {
+    Lab.Observation {
+        id: id.clone(),
+        source: Lab.Source {
+            label: label.clone(),
+            value: amount.clone(),
+            unit: .Some(unit.clone()),
+            page: .None,
+            section: .None,
+        },
+        value: .Quantity {
+            amount: amount.clone(),
+            comparator: .None,
+            unit: .Some(unit.clone()),
+        },
+        biomarker: .Some(biomarker.clone()),
+        specimen: .Some("serum"),
+        loinc: .None,
+        method: .Some("method"),
+        origin: .None,
+        interpretation: .None,
+        reference_ranges: [],
+        links: [],
+        notes: .None,
+    }
+}
+
+priv fn projection_report(external_id: str, collected_at: str, laboratory: str,
+    observation: Lab.Observation) -> Lab.Report {
+    Lab.Report {
+        laboratory: laboratory.clone(),
+        external_id: external_id.clone(),
+        collected_at: collected_at.clone(),
+        validated_at: .None,
+        notes: .None,
+        document_ref: .None,
+        observations: [observation.clone()],
+    }
+}
+
+priv fn projection_amount(measurement: Lab.Measurement) -> Option<str> {
+    match measurement.observation.value {
+        .Quantity { amount, comparator: _, unit: _ } => .Some(amount.clone()),
+        _ => .None,
+    }
+}
+
+test "biomarker projection backfills legacy events after migration" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let first_report = projection_report(
+            "legacy-1", "2025-01-10T08:00:00Z", "Lab A",
+            projection_observation("row", "glucose", "5.0", "mmol/L", "Glucose"),
+        )
+        provide { Lab.Sqlite("/legacy-projection.db") } {
+            let first = Lab.log("a", first_report)?
+            let corrected = first_report.observations[0].clone()
+            corrected.value = .Quantity {
+                amount: "6.0", comparator: .None, unit: .Some("mmol/L"),
+            }
+            assert Lab.adjust("a", first.report_id, 1, corrected, "transcription")?.revision == 2
+            let retracted_report = projection_report(
+                "legacy-2", "2025-02-10T08:00:00Z", "Lab B",
+                projection_observation("row", "hgb", "120", "g/L", "Hemoglobin"),
+            )
+            let second = Lab.log("a", retracted_report)?
+            assert Lab.retract("a", second.report_id, 1, "wrong patient")?.revision == 2
+            assert Lab.biomarkers("a", .None, 100)?.items.len() == 1
+        }
+        let db = core.internal.open_database("/legacy-projection.db") catch { _ => { assert false; return } }
+        let _ = db.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"6.0"', '"amount":"77.7"') WHERE person='a' AND biomarker='glucose'"#) catch { _ => { assert false; return } }
+        let _ = db.exec("DROP TABLE lab_observations; DROP TABLE lab_projection_meta; DROP TABLE lab_projection_keys;") catch { _ => { assert false; return } }
+        bsqlite.Database.close(move db)
+        provide { Lab.Sqlite("/legacy-projection.db") } {
+            let page = Lab.biomarkers("a", .None, 100)?
+            assert page.items.len() == 1
+            assert page.items[0].biomarker == "glucose"
+            assert page.items[0].count == 1
+            let trend = Lab.trend("a", "glucose", .None, 100)?
+            assert trend.items.len() == 1
+            assert trend.summary.count == 1
+            assert trend.summary.latest.report_id == trend.items[0].report_id
+            assert projection_amount(trend.summary.latest) == .Some("6.0")
+            assert (try Lab.trend("a", "hgb", .None, 100)) is .Err(.NotFound)
+            let next_report = projection_report(
+                "legacy-3", "2025-03-10T08:00:00Z", "Lab A",
+                projection_observation("row", "glucose", "5.5", "mmol/L", "Glucose"),
+            )
+            let receipt = Lab.log("a", next_report)?
+            let refreshed = Lab.trend("a", "glucose", .None, 100)?
+            assert refreshed.summary.count == 2
+            assert refreshed.summary.latest.report_id == receipt.report_id
+            assert projection_amount(refreshed.summary.latest) == .Some("5.5")
+            assert refreshed.items.len() == 2
+        }
+    }
+}
+
+test "projection reflects corrections and retractions immediately" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/live-projection.db") } {
+        let older = projection_report(
+            "r1", "2025-01-01T08:00:00Z", "Lab A",
+            projection_observation("a", "glucose", "5.0", "mmol/L", "Glucose"),
+        )
+        let older_receipt = Lab.log("a", older)?
+        let newer = projection_report(
+            "r2", "2025-02-01T08:00:00Z", "Lab B",
+            projection_observation("a", "glucose", "7.0", "mmol/L", "Blood glucose"),
+        )
+        newer.observations.push(projection_observation("b", "hgb", "120", "g/L", "Hemoglobin"))
+        let newer_receipt = Lab.log("a", newer)?
+        let initial = Lab.trend("a", "glucose", .None, 100)?
+        assert initial.summary.count == 2
+        assert initial.summary.latest.report_id == newer_receipt.report_id
+        assert projection_amount(initial.summary.latest) == .Some("7.0")
+        assert initial.summary.previous is .Some(previous) && previous.report_id == older_receipt.report_id
+        assert Lab.biomarkers("a", .None, 100)?.items.len() == 2
+
+        let changed = newer.observations[0].clone()
+        changed.value = .Quantity {
+            amount: "6.5", comparator: .None, unit: .Some("mmol/L"),
+        }
+        assert Lab.adjust("a", newer_receipt.report_id, 1, changed, "fix")?.revision == 2
+        let corrected = Lab.trend("a", "glucose", .None, 100)?
+        assert corrected.items.len() == 2
+        assert corrected.summary.latest.report_id == newer_receipt.report_id
+        assert projection_amount(corrected.summary.latest) == .Some("6.5")
+        assert projection_amount(corrected.items[0]) == .Some("6.5")
+        assert projection_amount(corrected.items[1]) == .Some("5.0")
+
+        let unmapped = changed.clone()
+        unmapped.biomarker = .None
+        assert Lab.adjust("a", newer_receipt.report_id, 2, unmapped, "remove key")?.revision == 3
+        let glucose_only = Lab.trend("a", "glucose", .None, 100)?
+        assert glucose_only.summary.count == 1
+        assert glucose_only.summary.latest.report_id == older_receipt.report_id
+        let mapped = Lab.biomarkers("a", .None, 100)?
+        assert mapped.items.len() == 2
+        assert mapped.items[0].biomarker == "glucose"
+        assert mapped.items[1].biomarker == "hgb"
+
+        assert Lab.retract("a", older_receipt.report_id, 1, "duplicate")?.revision == 2
+        assert (try Lab.trend("a", "glucose", .None, 100)) is .Err(.NotFound)
+        assert Lab.retract("a", newer_receipt.report_id, 3, "withdrawn")?.revision == 4
+        assert Lab.biomarkers("a", .None, 100)?.items.is_empty()
+        let replay = Lab.log("a", older)?
+        assert replay.report_id == older_receipt.report_id
+        assert (try Lab.trend("a", "glucose", .None, 100)) is .Err(.NotFound)
+    }
+}
+
+test "biomarker and trend pagination are bounded and cursor-stable" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/paging-projection.db") } {
+        let ids: Vec<str> = []
+        for i in 0..5u64 {
+            let month = i + 1u64
+            let date = if month < 10u64 { "2025-0$month-01T08:00:00Z" } else { "2025-10-01T08:00:00Z" }
+            let report = projection_report(
+                "g$i", date, "Lab A",
+                projection_observation("row", "glucose", "${i + 4}.0", "mmol/L", "Glucose"),
+            )
+            ids.push(Lab.log("a", report)?.report_id.clone())
+        }
+        for key in ["zeta", "alpha", "beta"] {
+            let report = projection_report(
+                "m-$key", "2025-06-01T08:00:00Z", "Lab A",
+                projection_observation("row", key, "1.0", "mmol/L", key),
+            )
+            let _ = Lab.log("a", report)?
+        }
+        let first = Lab.trend("a", "glucose", .None, 2)?
+        assert first.items.len() == 2
+        assert first.items[0].report_id == ids[4]
+        assert first.items[1].report_id == ids[3]
+        assert first.next_cursor.is_some()
+        let second = Lab.trend("a", "glucose", first.next_cursor, 2)?
+        assert second.items.len() == 2
+        assert second.items[0].report_id == ids[2]
+        assert second.items[1].report_id == ids[1]
+        assert second.next_cursor.is_some()
+        let third = Lab.trend("a", "glucose", second.next_cursor, 2)?
+        assert third.items.len() == 1
+        assert third.items[0].report_id == ids[0]
+        assert third.next_cursor.is_none()
+        assert third.summary.count == 5
+        for bad in ["", "x", "0:a", "1", "1:", "99:a", "01:a"] {
+            assert (try Lab.trend("a", "glucose", .Some(bad.clone()), 2)) is .Err(.InvalidCursor)
+        }
+        assert (try Lab.trend("a", "glucose", .None, 0)) is .Err(.InvalidInput)
+        assert (try Lab.trend("a", "glucose", .None, 101)) is .Err(.InvalidInput)
+        assert (try Lab.trend("a", " ", .None, 2)) is .Err(.InvalidInput)
+
+        let markers = Lab.biomarkers("a", .None, 2)?
+        assert markers.items.len() == 2
+        assert markers.items[0].biomarker == "alpha"
+        assert markers.items[1].biomarker == "beta"
+        assert markers.next_cursor is .Some(cursor) && cursor == "beta"
+        let next_markers = Lab.biomarkers("a", markers.next_cursor, 2)?
+        assert next_markers.items.len() == 2
+        assert next_markers.items[0].biomarker == "glucose"
+        assert next_markers.items[1].biomarker == "zeta"
+        assert next_markers.next_cursor.is_none()
+        assert (try Lab.biomarkers("a", .Some("missing"), 2)) is .Err(.InvalidCursor)
+        assert (try Lab.biomarkers("a", .None, 0)) is .Err(.InvalidInput)
+        assert (try Lab.biomarkers("a", .None, 101)) is .Err(.InvalidInput)
+        assert (try Lab.trend("b", "glucose", first.next_cursor, 2)) is .Err(.InvalidCursor)
+        assert Lab.biomarkers("b", .None, 100)?.items.is_empty()
+        assert (try Lab.trend("b", "glucose", .None, 2)) is .Err(.NotFound)
+        assert Lab.retract("a", ids[3].clone(), 1, "late retract")?.revision == 2
+        let after_retract = Lab.trend("a", "glucose", first.next_cursor, 2)?
+        assert after_retract.items.len() == 2
+        assert after_retract.items[0].report_id == ids[2]
+        assert after_retract.items[1].report_id == ids[1]
+    }
+}
+
+test "projection respects favorites and isolates people" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let report = projection_report(
+            "fav-1", "2025-04-01T08:00:00Z", "Lab A",
+            projection_observation("row", "glucose", "5.0", "mmol/L", "Glucose"),
+        )
+        provide { Lab.Sqlite("/favorite-projection.db") } {
+            let _ = Lab.log("a", report)?
+        }
+        let db = core.internal.open_database("/favorite-projection.db") catch { _ => { assert false; return } }
+        let _ = db.exec("INSERT INTO lab_favorites(person_id, biomarker) VALUES('a', 'glucose')") catch { _ => { assert false; return } }
+        bsqlite.Database.close(move db)
+        provide { Lab.Sqlite("/favorite-projection.db") } {
+            let page = Lab.biomarkers("a", .None, 100)?
+            assert page.items.len() == 1
+            assert page.items[0].favorite
+            let trend = Lab.trend("a", "glucose", .None, 100)?
+            assert trend.summary.favorite
+            let other = projection_report(
+                "fav-2", "2025-04-01T08:00:00Z", "Lab A",
+                projection_observation("row", "glucose", "5.0", "mmol/L", "Glucose"),
+            )
+            let _ = Lab.log("b", other)?
+            let b_page = Lab.biomarkers("b", .None, 100)?
+            assert b_page.items.len() == 1
+            assert !b_page.items[0].favorite
+            assert Lab.trend("b", "glucose", .None, 100)?.summary.count == 1
+            assert Lab.trend("a", "glucose", .None, 100)?.summary.count == 1
+        }
+    }
+}
+
+test "biomarker cursor survives edge retraction" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Lab.Sqlite("/cursor-retract-projection.db") } {
+            let alpha = projection_report(
+                "alpha-1", "2025-01-01T08:00:00Z", "Lab A",
+                projection_observation("row", "alpha", "1.0", "U/L", "Alpha"),
+            )
+            let beta = projection_report(
+                "beta-1", "2025-01-02T08:00:00Z", "Lab A",
+                projection_observation("row", "beta", "2.0", "U/L", "Beta"),
+            )
+            let gamma = projection_report(
+                "gamma-1", "2025-01-03T08:00:00Z", "Lab A",
+                projection_observation("row", "gamma", "3.0", "U/L", "Gamma"),
+            )
+            let _ = Lab.log("a", alpha)?
+            let beta_receipt = Lab.log("a", beta)?
+            let _ = Lab.log("a", gamma)?
+            let first = Lab.biomarkers("a", .None, 2)?
+            assert first.items.len() == 2
+            assert first.items[0].biomarker == "alpha"
+            assert first.items[1].biomarker == "beta"
+            assert first.next_cursor is .Some(cursor) && cursor == "beta"
+            assert Lab.retract("a", beta_receipt.report_id, 1, "withdrawn")?.revision == 2
+            let after = Lab.biomarkers("a", first.next_cursor, 2)?
+            assert after.items.len() == 1
+            assert after.items[0].biomarker == "gamma"
+            assert after.next_cursor.is_none()
+            assert (try Lab.biomarkers("a", .Some("missing"), 2)) is .Err(.InvalidCursor)
+        }
+    }
+}
+
+test "summary cache materializes on demand, overlays favorites and invalidates revisions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let initial = projection_report(
+            "cache-1", "2025-01-01T08:00:00Z", "Lab A",
+            projection_observation("g", "glucose", "5.0", "mmol/L", "Glucose"),
+        )
+        provide { Lab.Sqlite("/cache-projection.db") } {
+            let _ = Lab.log("a", initial)?
+            let page = Lab.biomarkers("a", .None, 100)?
+            assert page.items.len() == 1
+            assert projection_amount(page.items[0].latest) == .Some("5.0")
+        }
+        let raw = core.internal.open_database("/cache-projection.db") catch { _ => { assert false; return } }
+        let _ = raw.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"5.0"', '"amount":"99.9"') WHERE person='a' AND biomarker='glucose'"#) catch { _ => { assert false; return } }
+        bsqlite.Database.close(move raw)
+        provide { Lab.Sqlite("/cache-projection.db") } {
+            let cached = Lab.trend("a", "glucose", .None, 100)?
+            assert projection_amount(cached.summary.latest) == .Some("99.9")
+            let _ = Lab.favorite("a", "glucose", true)?
+            let favored = Lab.biomarkers("a", .None, 100)?
+            assert favored.items[0].favorite
+            assert projection_amount(favored.items[0].latest) == .Some("99.9")
+            let _ = Lab.favorite("a", "glucose", false)?
+            let unfavored = Lab.biomarkers("a", .None, 100)?
+            assert !unfavored.items[0].favorite
+            assert projection_amount(unfavored.items[0].latest) == .Some("99.9")
+            let revised = projection_observation("g", "glucose", "6.0", "mmol/L", "Glucose")
+            assert Lab.adjust("a", cached.items[0].report_id, 1, revised, "fix")?.revision == 2
+            let refreshed = Lab.trend("a", "glucose", .None, 100)?
+            assert projection_amount(refreshed.summary.latest) == .Some("6.0")
+            let moved = projection_observation("g", "hba1c", "6.2", "%", "HbA1c")
+            assert Lab.adjust("a", refreshed.items[0].report_id, 2, moved, "key fix")?.revision == 3
+            assert (try Lab.trend("a", "glucose", .None, 100)) is .Err(.NotFound)
+            let new_key = Lab.trend("a", "hba1c", .None, 100)?
+            assert new_key.summary.count == 1
+            assert projection_amount(new_key.summary.latest) == .Some("6.2")
+        }
+        let raw2 = core.internal.open_database("/cache-projection.db") catch { _ => { assert false; return } }
+        let _ = raw2.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"6.2"', '"amount":"88.8"') WHERE person='a' AND biomarker='hba1c'"#) catch { _ => { assert false; return } }
+        let _ = raw2.exec("DROP TABLE lab_projection_meta") catch { _ => { assert false; return } }
+        bsqlite.Database.close(move raw2)
+        provide { Lab.Sqlite("/cache-projection.db") } {
+            let backfilled = Lab.trend("a", "hba1c", .None, 100)?
+            assert projection_amount(backfilled.summary.latest) == .Some("6.2")
+        }
+    }
+}
+
+test "large history pagination uses cached summaries and refreshes after corrections" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Lab.Sqlite("/large-projection.db") } {
+            for i in 0..105u64 {
+                let report = projection_report(
+                    "bulk-$i", "2025-01-01T08:00:00Z", "Lab A",
+                    projection_observation("row", "b12", "${i}.0", "pmol/L", "Vitamin B12"),
+                )
+                let _ = Lab.log("a", report)?
+            }
+            let first = Lab.trend("a", "b12", .None, 100)?
+            assert first.summary.count == 105
+            assert projection_amount(first.summary.latest) == .Some("104.0")
+            assert first.items.len() == 100
+            assert first.next_cursor.is_some()
+            let second = Lab.trend("a", "b12", first.next_cursor, 100)?
+            assert second.items.len() == 5
+            assert second.next_cursor.is_none()
+            assert second.summary.count == 105
+        }
+        let raw = core.internal.open_database("/large-projection.db") catch { _ => { assert false; return } }
+        let _ = raw.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"104.0"', '"amount":"999.0"') WHERE person='a' AND biomarker='b12'"#) catch { _ => { assert false; return } }
+        bsqlite.Database.close(move raw)
+        provide { Lab.Sqlite("/large-projection.db") } {
+            let cached = Lab.trend("a", "b12", .None, 25)?
+            assert cached.summary.count == 105
+            assert projection_amount(cached.summary.latest) == .Some("999.0")
+            assert cached.items.len() == 25
+            assert projection_amount(cached.items[0]) == .Some("104.0")
+            let revised = projection_observation("row", "b12", "150.0", "pmol/L", "Vitamin B12")
+            let receipt = Lab.adjust("a", cached.items[0].report_id, 1, revised, "fix")?
+            assert receipt.revision == 2
+            let refreshed = Lab.trend("a", "b12", .None, 100)?
+            assert refreshed.summary.count == 105
+            assert projection_amount(refreshed.summary.latest) == .Some("150.0")
+            assert projection_amount(refreshed.items[0]) == .Some("150.0")
+        }
+    }
+}
+
+test "summary sparkline strips massive repeated observation payloads" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/bounded-projection.db") } {
+        let huge = std.text.repeat("n", 80000)
+        let first_obs = projection_observation("a", "crp", "2.0", "mg/L", "CRP")
+        first_obs.notes = .Some(huge.clone())
+        first_obs.reference_ranges.push(Lab.Range {
+            kind: "reference", low: .None, high: .Some("5.0"),
+            low_inclusive: .None, high_inclusive: .None,
+            label: .Some("reference"), source_text: .Some(huge.clone()),
+        })
+        let second_obs = projection_observation("b", "crp", "3.0", "mg/L", "CRP")
+        second_obs.notes = .Some(huge.clone())
+        let report = projection_report(
+            "bounded-1", "2025-01-01T08:00:00Z", "Lab A", first_obs,
+        )
+        report.observations.push(second_obs)
+        let _ = Lab.log("a", report)?
+        let page = Lab.biomarkers("a", .None, 100)?
+        assert page.items.len() == 1
+        let summary = page.items[0]
+        assert summary.latest.observation.notes.is_some()
+        assert summary.sparkline.len() == 2
+        assert summary.sparkline[0].observation.notes.is_none()
+        assert summary.sparkline[1].observation.notes.is_none()
+        assert summary.sparkline[0].observation.reference_ranges.is_empty()
+        assert summary.sparkline[1].observation.reference_ranges.is_empty()
+        assert std.json.encode(summary.sparkline).len() < 4096u64
+    }
+}
+
+
+test "trend cursors require exact biomarker observation association through revisions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/trend-cursor-projection.db") } {
+        let older = projection_report(
+            "tc-1", "2025-01-01T08:00:00Z", "Lab A",
+            projection_observation("g", "glucose", "5.0", "mmol/L", "Glucose"),
+        )
+        older.observations.push(projection_observation("h", "hba1c", "5.5", "%", "HbA1c"))
+        let older_receipt = Lab.log("a", older)?
+        let newer = projection_report(
+            "tc-2", "2025-02-01T08:00:00Z", "Lab A",
+            projection_observation("g", "glucose", "7.0", "mmol/L", "Glucose"),
+        )
+        newer.observations.push(projection_observation("h", "hba1c", "6.0", "%", "HbA1c"))
+        let newer_receipt = Lab.log("a", newer)?
+        let glucose = Lab.trend("a", "glucose", .None, 1)?
+        assert glucose.items[0].report_id == newer_receipt.report_id
+        assert glucose.next_cursor.is_some()
+        let hba1c = Lab.trend("a", "hba1c", .None, 1)?
+        assert hba1c.items[0].report_id == newer_receipt.report_id
+        assert hba1c.next_cursor.is_some()
+        assert (try Lab.trend("a", "glucose", .Some("${newer_receipt.report_id}:any"), 1)) is .Err(.InvalidCursor)
+        assert (try Lab.trend("a", "glucose", hba1c.next_cursor, 1)) is .Err(.InvalidCursor)
+        assert (try Lab.trend("a", "hba1c", glucose.next_cursor, 1)) is .Err(.InvalidCursor)
+        let moved = projection_observation("g", "hba1c", "6.5", "%", "HbA1c")
+        assert Lab.adjust("a", newer_receipt.report_id, 1, moved, "move key")?.revision == 2
+        let older_page = Lab.trend("a", "glucose", glucose.next_cursor, 1)?
+        assert older_page.items.len() == 1
+        assert older_page.items[0].report_id == older_receipt.report_id
+        assert older_page.summary.count == 1
+        assert Lab.retract("a", newer_receipt.report_id, 2, "withdrawn")?.revision == 3
+        let after_retract = Lab.trend("a", "glucose", glucose.next_cursor, 1)?
+        assert after_retract.items.len() == 1
+        assert after_retract.items[0].report_id == older_receipt.report_id
+        assert after_retract.summary.count == 1
+        assert (try Lab.trend("a", "glucose", .Some("${older_receipt.report_id}:any"), 1)) is .Err(.InvalidCursor)
+    }
+}

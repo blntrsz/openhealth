@@ -17,6 +17,48 @@ pub fn lab_schema() -> str {
             CHECK ((kind = 'retracted') = (body IS NULL))
         );
         CREATE INDEX IF NOT EXISTS lab_timeline ON lab_events(person, revision, collected_ns, id);
+        CREATE TABLE IF NOT EXISTS lab_observations (
+            person TEXT NOT NULL,
+            report_id INTEGER NOT NULL,
+            collected_ns INTEGER NOT NULL,
+            collected_at TEXT NOT NULL,
+            laboratory TEXT NOT NULL,
+            observation_id TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            observation TEXT NOT NULL,
+            PRIMARY KEY (person, report_id, observation_id)
+        );
+        CREATE INDEX IF NOT EXISTS lab_observation_marker
+            ON lab_observations(person, biomarker, collected_ns DESC, report_id DESC, observation_id DESC);
+        CREATE INDEX IF NOT EXISTS lab_observation_order
+            ON lab_observations(person, collected_ns DESC, report_id DESC, observation_id DESC);
+        CREATE TABLE IF NOT EXISTS lab_projection_meta (
+            person TEXT PRIMARY KEY,
+            through_event INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS lab_projection_keys (
+            person TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            PRIMARY KEY (person, biomarker)
+        );
+        CREATE TABLE IF NOT EXISTS lab_projection_edges (
+            person TEXT NOT NULL,
+            report_id INTEGER NOT NULL,
+            observation_id TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            PRIMARY KEY (person, report_id, observation_id, biomarker)
+        );
+        CREATE TABLE IF NOT EXISTS lab_summary_cache (
+            person TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            PRIMARY KEY (person, biomarker)
+        );
+        CREATE TABLE IF NOT EXISTS lab_favorites (
+            person_id TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            PRIMARY KEY (person_id, biomarker)
+        );
         """
 }
 
@@ -83,6 +125,8 @@ priv fn lab_append(person: str, report: Lab.Report, revision: i64,
     params.push(bsqlite.OwnedVal.text(kind))
     params.push(move note)
     params.push(move body)
+    let previous_meta = lab_projection_meta(person)?
+    let previous_max = lab_projection_max_event(person)?
     let write = Sql.execute("""
         INSERT OR IGNORE INTO lab_events
         (person,laboratory,external_id,revision,collected_ns,recorded_ns,kind,reason,body)
@@ -97,6 +141,8 @@ priv fn lab_append(person: str, report: Lab.Report, revision: i64,
     if write.changed == 0 {
         let .Some(original) = rows.rows[0].vals[1].as_str() else { fail .Storage }
         if original != std.json.encode(report) { fail .Conflict }
+    } else {
+        lab_projection_maintain(person, id, report, kind, write.id, previous_meta, previous_max)?
     }
     Lab.Receipt { report_id: "$id", revision }
 }
@@ -202,6 +248,15 @@ pub layer Lab.Events: Lab needs { Sql } {
     fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error } {
         lab_page(person, filter, cursor, limit)?
     }
+    fn biomarkers(person: str, cursor: Option<str>, limit: u64) -> Lab.Biomarkers fails { Lab.Error } {
+        lab_biomarkers_page(person, cursor, limit)?
+    }
+    fn trend(person: str, biomarker: str, cursor: Option<str>, limit: u64) -> Lab.Trend fails { Lab.Error } {
+        lab_trend_page(person, biomarker, cursor, limit)?
+    }
+    fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error } {
+        lab_favorite_set(person, biomarker, favorite)?
+    }
 }
 
 // One caller holds the session across all SQL calls in a transaction.
@@ -284,6 +339,30 @@ pub layer Lab.Sqlite(path: str): Lab needs { std.sys.Fs, std.sys.Clock } fails {
             provide { NativeSql(connection), Lab.Events } {
                 lab_begin(connection, mut poisoned, false)?
                 lab_finish(connection, mut poisoned, try Lab.list(person, filter, cursor, limit), false)?
+            }
+        }
+    }
+    fn biomarkers(person: str, cursor: Option<str>, limit: u64) -> Lab.Biomarkers fails { Lab.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(connection), Lab.Events } {
+                lab_begin(connection, mut poisoned, true)?
+                lab_finish(connection, mut poisoned, try Lab.biomarkers(person, cursor, limit), true)?
+            }
+        }
+    }
+    fn trend(person: str, biomarker: str, cursor: Option<str>, limit: u64) -> Lab.Trend fails { Lab.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(connection), Lab.Events } {
+                lab_begin(connection, mut poisoned, true)?
+                lab_finish(connection, mut poisoned, try Lab.trend(person, biomarker, cursor, limit), true)?
+            }
+        }
+    }
+    fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(connection), Lab.Events } {
+                lab_begin(connection, mut poisoned, true)?
+                lab_finish(connection, mut poisoned, try Lab.favorite(person, biomarker, favorite), true)?
             }
         }
     }

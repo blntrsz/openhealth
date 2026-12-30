@@ -24,6 +24,9 @@ const paths = {
   down: "M4 6l7 7 3-3 6 7 M14 17h6v-6",
   up: "M4 18l7-7 3 3 6-7 M14 7h6v6",
   report: "M5 3h10l4 4v14H5z M14 3v5h5 M9 12h6 M9 16h4",
+  trends: "M4 19V5 M4 19h16 M7 15l4-5 3 3 5-7",
+  star: "M12 3.5l2.6 5.3 5.9.9-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.9z",
+  search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13 M15.5 15.5L20 20",
   breakfast:
     "M3 8h14v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6z M17 9h2a3 3 0 1 1 0 6h-2 M6 3v2 M10 3v2 M14 3v2 M3 21h16",
   lunch: "M2 12h20q-1 9-10 9T2 12 M5 12q-4-7 4-6 3-5 6 0 7 0 4 6 M9 8l2 4 M16 9l-2 3",
@@ -78,6 +81,19 @@ let day = today(),
   loading = 0,
   data,
   flagsOnly = false
+let currentRoute = null
+const trendState = {
+  query: "",
+  flag: "all",
+  multi: false,
+  sort: "name",
+  detail: new Map(),
+  previewFavorites: new Map(),
+  overviewScroll: 0,
+  restoreOverviewScroll: false,
+  error: "",
+}
+const reportState = { id: "", filter: "", scroll: 0, restore: false, filters: new Map() }
 const dialog = $("dialog"),
   content = $("#content")
 let nativeHost = false
@@ -758,41 +774,398 @@ function page(key, cursor) {
   return api(view, args)
 }
 const reportHref = (id) => `#labs/${encodeURIComponent(id)}`
+const trendHref = (key, from = "") =>
+  `#labs/trends/${encodeURIComponent(key)}${from ? `?from=${encodeURIComponent(from)}` : ""}`
 function readRoute() {
-  const raw = location.hash.slice(1)
+  let raw = location.hash.slice(1)
+  let query = ""
+  const q = raw.indexOf("?")
+  if (q >= 0) {
+    query = raw.slice(q + 1)
+    raw = raw.slice(0, q)
+  }
   const slash = raw.indexOf("/")
   if (slash >= 0) {
-    if (raw.slice(0, slash) !== "labs") return { tab: "overview", reportId: "" }
+    if (raw.slice(0, slash) !== "labs") return { tab: "overview", view: "", reportId: "", biomarker: "", from: "" }
+    const rest = raw.slice(slash + 1)
+    if (rest === "trends" || rest.startsWith("trends/")) {
+      let biomarker = ""
+      if (rest.startsWith("trends/")) {
+        try {
+          biomarker = decodeURIComponent(rest.slice("trends/".length))
+        } catch {
+          return { tab: "labs", view: "trends", reportId: "", biomarker: "", from: "" }
+        }
+      }
+      let from = ""
+      try {
+        from = new URLSearchParams(query).get("from") || ""
+      } catch {}
+      return { tab: "labs", view: biomarker ? "trend" : "trends", reportId: "", biomarker, from }
+    }
     try {
-      return { tab: "labs", reportId: decodeURIComponent(raw.slice(slash + 1)) }
+      return {
+        tab: "labs",
+        view: "reports",
+        reportId: decodeURIComponent(rest),
+        biomarker: "",
+        from: "",
+      }
     } catch {
-      return { tab: "overview", reportId: "" }
+      return { tab: "overview", view: "", reportId: "", biomarker: "", from: "" }
     }
   }
-  return { tab: Object.hasOwn(tabs, raw) ? raw : "overview", reportId: "" }
+  return {
+    tab: Object.hasOwn(tabs, raw) ? raw : "overview",
+    view: "",
+    reportId: "",
+    biomarker: "",
+    from: "",
+  }
 }
+function captureViewState() {
+  if (!currentRoute || session !== "active") return
+  if (currentRoute.tab !== "labs") return
+  if (currentRoute.view === "trends") {
+    trendState.overviewScroll = window.scrollY
+    trendState.restoreOverviewScroll = true
+  } else if (currentRoute.view === "reports" && currentRoute.reportId) {
+    const input = document.getElementById("reportFilter")
+    if (input) reportState.filters.set(currentRoute.reportId, input.value)
+    reportState.id = currentRoute.reportId
+    reportState.filter = input ? input.value : reportState.filters.get(currentRoute.reportId) || ""
+    reportState.scroll = window.scrollY
+    reportState.restore = true
+  }
+}
+function labTabs(active) {
+  const tabLink = (view, href, iconName, label) =>
+    `<a class="labTab" role="tab" data-lab-view="${view}" href="${href}"${view === active ? ' aria-current="page" aria-selected="true"' : ' aria-selected="false"'}>${icon(iconName, 16)}${esc(t(label))}</a>`
+  return `<div class="labTabs" role="tablist" aria-label="${esc(t("Laboratory views"))}">${tabLink("reports", "#labs", "report", "Reports")}${tabLink("trends", "#labs/trends", "trends", "Trends")}</div>`
+}
+function humanizeBiomarker(key) {
+  const text = String(key ?? "")
+    .replace(/[_-]+/g, " ")
+    .trim()
+  return text ? text[0].toUpperCase() + text.slice(1) : ""
+}
+const nonBlankString = (v) => typeof v === "string" && v.trim() !== ""
+const strictDecimalAmount = (v) =>
+  typeof v === "string" &&
+  v.length > 0 &&
+  v.length <= 64 &&
+  /^-?\d+(?:\.\d+)?$/.test(v) &&
+  Number.isFinite(Number(v))
+function measurementInfo(m) {
+  const o = m?.observation || {}
+  const src = o.source || {}
+  const val = o.value || {}
+  const isQuantity = val.type === "quantity"
+  const valueUnit = isQuantity && nonBlankString(val.unit) ? val.unit : ""
+  const rawUnit = nonBlankString(src.unit) ? src.unit : valueUnit
+  const sourceText = src.value != null && String(src.value) !== "" ? String(src.value) : ""
+  const comparator = val.comparator != null ? String(val.comparator) : ""
+  let text = sourceText
+  if (!text) {
+    if (isQuantity) text = `${comparator}${val.amount ?? ""}`
+    else if (val.type === "coded") text = String(val.code ?? "")
+    else if (val.type === "text") text = String(val.text ?? "")
+    else if (val.type === "absent") text = String(val.reason ?? "")
+  }
+  const displayComparator = isQuantity && comparator !== "" && comparator !== "=" ? comparator : ""
+  if (displayComparator && text && !/^[<>≤≥⩽⩾]/.test(text.trim()) && !text.trim().startsWith(displayComparator)) {
+    text = `${displayComparator} ${text}`
+  }
+  const censored = isQuantity && val.comparator != null && val.comparator !== "="
+  const exact = isQuantity && !censored && strictDecimalAmount(val.amount)
+  const exactNumber = exact ? Number(val.amount) : null
+  return {
+    text: text || "—",
+    unit: rawUnit,
+    valueUnit,
+    exactNumber,
+    exact,
+    exactText: exact ? val.amount : null,
+    comparator,
+    censored,
+    isQuantity,
+    qualitative: !isQuantity,
+    rawValue: val,
+  }
+}
+const collectionDay = (s) => String(s ?? "").slice(0, 10)
+function measurementSortNewest(items) {
+  return (Array.isArray(items) ? items : [])
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => {
+      const ta = Date.parse(a.m?.collectedAt) || 0
+      const tb = Date.parse(b.m?.collectedAt) || 0
+      return tb - ta || a.i - b.i
+    })
+    .map((x) => x.m)
+}
+function confirmedSeriesSignature(m, expectedKey = "") {
+  const o = m?.observation || {}
+  const v = o.value
+  if (!v || v.type !== "quantity") return null
+  if (!nonBlankString(o.biomarker)) return null
+  if (expectedKey && o.biomarker !== expectedKey) return null
+  if (!nonBlankString(v.unit)) return null
+  if (!nonBlankString(o.specimen)) return null
+  if (!nonBlankString(o.method)) return null
+  return JSON.stringify([o.biomarker, v.unit, o.specimen, o.method])
+}
+function seriesSignature(m, expectedKey = "") {
+  return confirmedSeriesSignature(m, expectedKey)
+}
+function trendSeries(items, key = "") {
+  const newest = measurementSortNewest(items)
+  const anchor = newest[0] || null
+  const anchorSig = anchor ? confirmedSeriesSignature(anchor, key) : null
+  const primary = anchorSig ? newest.filter((m) => confirmedSeriesSignature(m, key) === anchorSig) : []
+  const primarySet = new Set(primary)
+  const others = newest.filter((m) => !primarySet.has(m))
+  return { newest, anchor, anchorSig, anchorConfirmed: Boolean(anchorSig), primary, primarySet, others, primaryKey: anchorSig || "" }
+}
+function ownSeriesIssues(m, key) {
+  const o = m?.observation || {}
+  const v = o.value
+  const issues = []
+  if (!nonBlankString(o.biomarker)) {
+    issues.push({ code: "missing_key", text: `${t("Key")}: —` })
+  } else if (key && o.biomarker !== key) {
+    issues.push({ code: "wrong_key", text: `${t("Key")}: ${o.biomarker} ≠ ${key}` })
+  }
+  if (!v || v.type !== "quantity") {
+    issues.push({ code: "non_numeric", text: `${t("Non-numeric result")}${v && v.type ? ` (${v.type})` : ""}` })
+  } else {
+    if (!nonBlankString(v.unit)) issues.push({ code: "missing_unit", text: t("Missing unit") })
+    if (!nonBlankString(o.specimen)) issues.push({ code: "missing_specimen", text: t("Missing specimen") })
+    if (!nonBlankString(o.method)) issues.push({ code: "missing_method", text: t("Missing method") })
+  }
+  return issues
+}
+function comparabilityReason(m, series, key) {
+  const primary = series.primarySet.has(m)
+  if (!series.anchorConfirmed) {
+    if (primary) return null
+    const own = ownSeriesIssues(m, key)
+    if (own.length) return { code: own.map((i) => i.code).join(" "), text: own.map((i) => i.text).join(" · ") }
+    const anchorIssues = ownSeriesIssues(series.anchor, key)
+    return {
+      code: "anchor_unconfirmed",
+      text: `${t("Latest result")}: ${anchorIssues.map((i) => i.text).join(" · ") || t("Not comparable")}`,
+    }
+  }
+  if (!primary) {
+    const own = ownSeriesIssues(m, key)
+    const issues = [...own]
+    if (!own.length) {
+      const o = m?.observation || {}
+      const a = series.anchor?.observation || {}
+      const v = o.value || {}
+      const av = a.value || {}
+      if (v.unit !== av.unit) issues.push({ code: "unit_mismatch", text: `${t("Unit")}: ${v.unit} ≠ ${av.unit}` })
+      if (o.specimen !== a.specimen) issues.push({ code: "specimen_mismatch", text: `${t("Specimen")}: ${o.specimen} ≠ ${a.specimen}` })
+      if (o.method !== a.method) issues.push({ code: "method_mismatch", text: `${t("Method")}: ${o.method} ≠ ${a.method}` })
+      if (!issues.length) issues.push({ code: "not_comparable", text: `${t("Key")}: ${o.biomarker ?? "—"} ≠ ${a.biomarker ?? key}` })
+    }
+    return { code: issues.map((i) => i.code).join(" "), text: issues.map((i) => i.text).join(" · ") || t("Not combined") }
+  }
+  if (measurementInfo(m).censored) {
+    return { code: "censored", text: t("Comparator result (not plotted as exact)") }
+  }
+  return null
+}
+function effectiveFavorite(summary) {
+  if (!summary) return false
+  if (!connected && trendState.previewFavorites.has(summary.biomarker)) return Boolean(trendState.previewFavorites.get(summary.biomarker))
+  return Boolean(summary.favorite)
+}
+function normalizeSummary(summary, items) {
+  const s = summary || {}
+  const key = s.biomarker ?? ""
+  const rawItems = Array.isArray(items) ? items : []
+  const sparkline = Array.isArray(s.sparkline) ? s.sparkline : []
+  const latestM =
+    s.latest && typeof s.latest === "object" && s.latest.observation
+      ? s.latest
+      : rawItems.length
+        ? measurementSortNewest(rawItems)[0]
+        : null
+  const latestInfo = latestM ? measurementInfo(latestM) : null
+  const latestObs = latestM?.observation || {}
+  const aliases = Array.isArray(s.aliases) ? s.aliases.filter((a) => typeof a === "string" && a.trim() !== "") : []
+  const name = latestObs.source?.label || aliases[0] || humanizeBiomarker(key)
+  const latestText = latestInfo ? latestInfo.text : ""
+  const unit = latestInfo ? latestInfo.unit : ""
+  const valueUnit = latestInfo ? latestInfo.valueUnit : ""
+  const latestDate = latestM?.collectedAt || ""
+  const latestFlag = latestObs.interpretation != null ? latestObs.interpretation : ""
+  const prevM =
+    s.previous && typeof s.previous === "object" && s.previous.observation ? s.previous : null
+  const prevInfo = prevM ? measurementInfo(prevM) : null
+  const previousText = prevInfo ? prevInfo.text : ""
+  return {
+    biomarker: key,
+    name,
+    aliases,
+    favorite: effectiveFavorite(s),
+    latest: latestText,
+    unit,
+    valueUnit,
+    latestMeasurement: latestM,
+    latestDate,
+    latestDay: collectionDay(latestDate),
+    latestFlag: latestFlag || "",
+    previous: previousText,
+    hasPrevious: Boolean(prevM && previousText),
+    change: s.change != null && String(s.change) !== "" ? String(s.change) : "",
+    percentChange:
+      s.percentChange != null && String(s.percentChange) !== "" ? String(s.percentChange) : "",
+    minimum: s.minimum != null && String(s.minimum) !== "" ? String(s.minimum) : "",
+    maximum: s.maximum != null && String(s.maximum) !== "" ? String(s.maximum) : "",
+    count: Number.isFinite(Number(s.count)) ? Number(s.count) : rawItems.length || sparkline.length || 0,
+    sparkline,
+    specimen: latestObs.specimen || "",
+    method: latestObs.method || "",
+    loinc: latestObs.loinc || "",
+  }
+}
+const flagKeys = new Set(["normal", "high", "low", "abnormal", "critical"])
+function flagLabel(flag) {
+  const key = String(flag ?? "").toLowerCase()
+  return flagKeys.has(key) ? t(key) : String(flag ?? "")
+}
+function flagBadge(flag) {
+  if (!flag) return ""
+  const key = String(flag).toLowerCase()
+  return `<span class="badge ${key !== "normal" ? "flag" : ""}">${esc(flagLabel(flag))}</span>`
+}
+function formatSigned(value) {
+  const text = String(value ?? "").trim()
+  if (!text) return ""
+  const n = Number(text)
+  if (!Number.isFinite(n)) return text
+  if (n > 0 && !text.startsWith("+")) return `+${text}`
+  return text
+}
+function withUnit(text, unit) {
+  if (!text) return ""
+  if (!unit) return text
+  return String(text).includes(unit) ? String(text) : `${text} ${unit}`
+}
+function changeUnit(info) {
+  return (info && info.valueUnit) || (info && info.unit) || ""
+}
+function changeText(info) {
+  if (!info.change) return ""
+  return withUnit(formatSigned(info.change), changeUnit(info))
+}
+function percentChangeText(info) {
+  const unit = changeUnit(info)
+  if (unit === "%") {
+    if (!info.change) return ""
+    return `${formatSigned(info.change)} ${t("pp")}`
+  }
+  if (!info.percentChange) return ""
+  return `${formatSigned(info.percentChange)}%`
+}
+function measurementCountText(count) {
+  const n = Number(count) || 0
+  return t(n === 1 ? "{count} measurement" : "{count} measurements", { count: n })
+}
+function rangeValues(r) {
+  const low = r?.low != null && String(r.low).trim() !== "" && Number.isFinite(Number(r.low)) ? Number(r.low) : null
+  const high = r?.high != null && String(r.high).trim() !== "" && Number.isFinite(Number(r.high)) ? Number(r.high) : null
+  return { low, high }
+}
+function referenceRangeText(r) {
+  if (!r) return ""
+  if (r.sourceText) return String(r.sourceText)
+  const parts = []
+  if (r.low != null && String(r.low).trim() !== "") {
+    const lowCmp = r.lowInclusive === false ? ">" : r.lowInclusive === true ? "≥" : ""
+    parts.push(`${lowCmp}${r.low}`)
+  }
+  if (r.high != null && String(r.high).trim() !== "") {
+    const highCmp = r.highInclusive === false ? "<" : r.highInclusive === true ? "≤" : ""
+    parts.push(`${highCmp}${r.high}`)
+  }
+  if (parts.length === 2) {
+    const lowCmp = r.lowInclusive === false ? ">" : r.lowInclusive === true ? "≥" : ""
+    const highCmp = r.highInclusive === false ? "<" : r.highInclusive === true ? "≤" : ""
+    if (!lowCmp && !highCmp) return `${r.low}–${r.high}`
+    return parts.join(", ")
+  }
+  if (parts.length === 1) {
+    if (r.low != null && r.high == null) return r.lowInclusive === false ? `> ${r.low}` : `≥ ${r.low}`
+    return r.highInclusive === false ? `< ${r.high}` : `≤ ${r.high}`
+  }
+  return r.label ? String(r.label) : ""
+}
+function observationRanges(o) {
+  return Array.isArray(o?.referenceRanges) ? o.referenceRanges : []
+}
+function compactRanges(o) {
+  const ranges = observationRanges(o)
+  if (!ranges.length) return "—"
+  return ranges.map((r) => referenceRangeText(r) || t("Range")).filter(Boolean).join(" · ") || "—"
+}
+function fullRanges(o) {
+  const ranges = observationRanges(o)
+  if (!ranges.length) return ""
+  return ranges.map(rangeHtml).join("")
+}
+const shiftMonthsDay = (dayStr, months) => {
+  const d = parseDay(dayStr)
+  if (Number.isNaN(d.getTime())) return dayStr
+  const y = d.getFullYear()
+  const m = d.getMonth() - months
+  const target = new Date(y, m, 1)
+  const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()
+  return local(new Date(target.getFullYear(), target.getMonth(), Math.min(d.getDate(), last)))
+}
+const validDayString = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(parseDay(s).getTime())
 async function load() {
   if (session !== "active") return
+  if (currentRoute) captureViewState()
   const id = ++loading
   const route = readRoute()
+  trendState.error = ""
+  currentRoute = route
   tab = route.tab
   const reportId = route.reportId
+  const isTrendOverview = tab === "labs" && route.view === "trends"
+  const isTrendDetail = tab === "labs" && route.view === "trend"
   if (tab !== "labs") flagsOnly = false
   dialog.close()
   $("nav").innerHTML = Object.entries(tabs)
     .map(([k, v]) => `<a href="#${k}" ${tab === k ? 'aria-current="page"' : ""}>${icon(k)}${esc(t(v))}</a>`)
     .join("")
-  $("h1").textContent = t(tabs[tab])
-  document.title = t(tabs[tab]) + " · OpenHealth"
-  $("#subtitle").textContent = reportId
-    ? t("Loading report")
-    : {
-        overview: t("Daily nutrition, weight trends and recent lab reports."),
-        weight: t("Measurements over time, in kilograms."),
-        meals: t("Nutrition and meals for the selected day."),
-        labs: t("Reports by collection date and flags from your laboratory."),
-        medications: t("Regimens, daily schedule, intake history and adherence."),
-      }[tab]
+  if (reportId) {
+    $("h1").textContent = t("Lab results")
+    document.title = t("Lab results") + " · OpenHealth"
+    $("#subtitle").textContent = t("Loading report")
+  } else if (isTrendOverview) {
+    $("h1").textContent = t("Trends")
+    document.title = t("Trends") + " · OpenHealth"
+    $("#subtitle").textContent = t("Biomarkers tracked across your laboratory reports.")
+  } else if (isTrendDetail) {
+    $("h1").textContent = t("Trends")
+    document.title = t("Trends") + " · OpenHealth"
+    $("#subtitle").textContent = t("Loading trend")
+  } else {
+    $("h1").textContent = t(tabs[tab])
+    document.title = t(tabs[tab]) + " · OpenHealth"
+    $("#subtitle").textContent = {
+      overview: t("Daily nutrition, weight trends and recent lab reports."),
+      weight: t("Measurements over time, in kilograms."),
+      meals: t("Nutrition and meals for the selected day."),
+      labs: t("Reports by collection date and flags from your laboratory."),
+      medications: t("Regimens, daily schedule, intake history and adherence."),
+    }[tab]
+  }
   $(".dates").style.display = tab === "labs" ? "none" : "flex"
   $("#picker span").textContent = (day === today() ? t("Today") + ", " : "") + date(day, day !== today())
   $("#picker input").value = day
@@ -808,8 +1181,12 @@ async function load() {
   const frame = requestAnimationFrame(() => {
     if (id !== loading) return
     content.innerHTML = reportId
-      ? `${backLink()}<section class="card">${reportSkeleton()}</section>`
-      : dashboardSkeleton(tab)
+      ? `${labTabs("reports")}${backLink()}<section class="card">${reportSkeleton()}</section>`
+      : isTrendOverview
+        ? `${labTabs("trends")}${trendsSkeleton()}`
+        : isTrendDetail
+          ? `${labTabs("trends")}${trendDetailSkeleton()}`
+          : dashboardSkeleton(tab)
   })
   try {
     connected = (await api("settings")).connected
@@ -821,7 +1198,95 @@ async function load() {
         : (await import("./sample.js")).sample(day, shift, t).reports.find((r) => r.reportId === reportId)
       if (id !== loading) return
       if (!report) throw Error()
-      renderReport(report)
+      renderReport(report, reportId)
+      return
+    }
+    if (isTrendOverview) {
+      let items = []
+      if (!connected) {
+        const mod = await import("./sample.js")
+        const sampleData = mod.sample(day, shift, t)
+        const page = sampleData.biomarkers ?? sampleData.labBiomarkers
+        items = Array.isArray(page?.items) ? page.items : []
+        const favorites = Array.isArray(sampleData.favoriteBiomarkers) ? sampleData.favoriteBiomarkers : null
+        items = items.map((s) => ({
+          ...s,
+          favorite: trendState.previewFavorites.has(s.biomarker)
+            ? Boolean(trendState.previewFavorites.get(s.biomarker))
+            : favorites
+              ? favorites.includes(s.biomarker) || Boolean(s.favorite)
+              : Boolean(s.favorite),
+        }))
+      } else {
+        let cursor = null
+        const seen = new Set()
+        do {
+          const args = cursor ? { cursor } : {}
+          const p = await api("biomarkers", args)
+          if (!p || !Array.isArray(p.items)) throw Error()
+          items.push(...p.items)
+          cursor = p.nextCursor ?? null
+          if (cursor) {
+            if (seen.has(cursor)) throw Error()
+            seen.add(cursor)
+          }
+          if (id !== loading) return
+        } while (cursor)
+      }
+      if (id !== loading) return
+      data = { biomarkers: items }
+      render()
+      return
+    }
+    if (isTrendDetail) {
+      let trend
+      if (!connected) {
+        const mod = await import("./sample.js")
+        const sampleData = mod.sample(day, shift, t)
+        trend = sampleData.biomarkerTrends?.[route.biomarker] ?? sampleData.labTrends?.[route.biomarker]
+        if (!trend && typeof mod.sampleBiomarkerTrend === "function") {
+          trend = mod.sampleBiomarkerTrend(route.biomarker, day, shift, t)
+        }
+        if (!trend) throw Error()
+        const favorites = Array.isArray(sampleData.favoriteBiomarkers) ? sampleData.favoriteBiomarkers : null
+        const favorite = trendState.previewFavorites.has(route.biomarker)
+          ? Boolean(trendState.previewFavorites.get(route.biomarker))
+          : favorites
+            ? favorites.includes(route.biomarker) || Boolean(trend.summary?.favorite)
+            : Boolean(trend.summary?.favorite)
+        trend = {
+          ...trend,
+          summary: { ...(trend.summary || {}), biomarker: trend.summary?.biomarker ?? route.biomarker, favorite },
+        }
+      } else {
+        let items = []
+        let cursor = null
+        let summary = null
+        let first = true
+        const seen = new Set()
+        do {
+          const args = { biomarker: route.biomarker }
+          if (cursor) args.cursor = cursor
+          const p = await api("trend", args)
+          if (!p || !Array.isArray(p.items)) throw Error()
+          if (first) {
+            summary = p.summary
+            first = false
+          }
+          items.push(...p.items)
+          cursor = p.nextCursor ?? null
+          if (cursor) {
+            if (seen.has(cursor)) throw Error()
+            seen.add(cursor)
+          }
+          if (id !== loading) return
+        } while (cursor)
+        if (!summary) throw Error()
+        trend = { summary, items, nextCursor: null }
+      }
+      if (id !== loading) return
+      data = { trend }
+      render()
       return
     }
     const result = {}
@@ -869,8 +1334,7 @@ async function load() {
                 if (!next || !Array.isArray(next.items)) throw Error()
                 items.push(...next.items)
                 cursor = next.nextCursor
-              }
-              result.workoutDiary = { status: "ready", items }
+              }              result.workoutDiary = { status: "ready", items }
             } catch {
               result.workoutDiary = { status: "error", items: [] }
             }
@@ -920,7 +1384,19 @@ async function load() {
       $("h1").textContent = t("Lab results")
       document.title = t("Lab results") + " · OpenHealth"
       $("#subtitle").textContent = t("Reports by collection date and flags from your laboratory.")
-      content.innerHTML = `${backLink()}<section class="card">${empty(esc(t("Report unavailable. Refresh to check for changes.")))}</section>`
+      content.innerHTML = `${labTabs("reports")}${backLink()}<section class="card">${empty(esc(t("Report unavailable. Refresh to check for changes.")))}</section>`
+    } else if (isTrendDetail) {
+      $("h1").textContent = t("Trends")
+      document.title = t("Trends") + " · OpenHealth"
+      $("#subtitle").textContent = t("Biomarkers tracked across your laboratory reports.")
+      const back = route.from
+        ? `<a class="back" data-back="report" href="${reportHref(route.from)}">${icon("prev", 16)}${esc(t("Back to report"))}</a>`
+        : `<a class="back" data-back="trends" href="#labs/trends">${icon("prev", 16)}${esc(t("Back to trends"))}</a>`
+      content.innerHTML = `${labTabs("trends")}${back}<section class="card">${empty(`${esc(t("Trend unavailable. Refresh to check for changes."))}<div><button class="action" data-trend-retry>${esc(t("Try again"))}</button></div>`)}</section>`
+    } else if (isTrendOverview) {
+      content.innerHTML = `${labTabs("trends")}${empty(
+        `${esc(t("Unable to load records. Check the connection and database."))}<button class="action" data-retry>${esc(t("Try again"))}</button>`,
+      )}`
     } else
       content.innerHTML = empty(
         `${esc(t("Unable to load records. Check the connection and database."))}<button class="action" data-retry>${esc(t("Try again"))}</button>`,
@@ -960,6 +1436,833 @@ const segments = (choices, active, key) =>
       ([v, label]) => `<button data-${key}="${v}" aria-pressed="${v === String(active)}">${label}</button>`,
     )
     .join("")}</div>`
+function trendView(key) {
+  let view = trendState.detail.get(key)
+  if (!view) {
+    view = { range: "all", from: "", to: "", order: "desc" }
+    trendState.detail.set(key, view)
+  }
+  return view
+}
+function trendsSkeleton() {
+  return `<div class="skeleton" role="status" aria-label="${esc(t("Loading trends"))}" aria-live="polite">
+    <section class="card skeleton skeleton-card" aria-hidden="true">
+      <div class="cardhead"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:120px"></span></span></div>
+      <div class="sk sk-reportInput"></div>
+      <div class="sk" style="height:38px;margin:8px 0 16px"></div>
+      ${Array.from({ length: 5 }, (_, i) => `<div class="row"><span class="sk skel-rowicon"></span><span class="grow skel-rowtext"><span class="sk" style="width:${[42, 34, 48, 38, 44][i]}%"></span><span class="sk" style="width:${[64, 56, 70, 60, 66][i]}%"></span></span><span class="sk sk-amount"></span></div>`).join("")}
+    </section>
+  </div>`
+}
+function trendDetailSkeleton() {
+  return `<div class="skeleton" role="status" aria-label="${esc(t("Loading trend"))}" aria-live="polite">
+    <section class="card skeleton skeleton-card" aria-hidden="true">
+      <div class="cardhead"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:150px"></span></span></div>
+      <div class="sk sk-reportSummary"></div>
+      <div class="trendSkStats">${Array.from({ length: 6 }, () => '<span class="sk"></span>').join("")}</div>
+    </section>
+    <section class="card skeleton skeleton-card" aria-hidden="true">
+      <div class="cardhead"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:90px"></span></span></div>
+      <div class="sk sk-chart"></div>
+    </section>
+    <section class="card skeleton skeleton-card" aria-hidden="true">
+      <div class="cardhead"><span class="skel-head"><span class="sk sk-icon"></span><span class="sk sk-title" style="width:160px"></span></span></div>
+      ${Array.from({ length: 5 }, (_, i) => `<div class="row between"><span class="grow skel-rowtext"><span class="sk" style="width:${[50, 44, 56, 48, 52][i]}%"></span><span class="sk" style="width:42px"></span></span><span class="sk sk-measure"></span></div>`).join("")}
+    </section>
+  </div>`
+}
+function trendModel(key) {
+  const trend = data?.trend
+  if (!trend) return null
+  const items = Array.isArray(trend.items) ? trend.items : []
+  const series = trendSeries(items, key)
+  const view = trendView(key)
+  const info = normalizeSummary(trend.summary, items)
+  const latestDay = series.newest.length ? collectionDay(series.newest[0].collectedAt) : info.latestDay
+  let bounds = { from: "", to: "" }
+  let error = ""
+  if (view.range === "custom") {
+    if (!validDayString(view.from) || !validDayString(view.to) || view.from > view.to) {
+      error = t("Enter a valid date range.")
+    } else {
+      bounds = { from: view.from, to: view.to }
+    }
+  } else if (view.range === "6m" || view.range === "1y" || view.range === "3y") {
+    const months = view.range === "6m" ? 6 : view.range === "1y" ? 12 : 36
+    if (latestDay) bounds = { from: shiftMonthsDay(latestDay, months), to: latestDay }
+  }
+  const inRange = (day) => !error && (!bounds.from || day >= bounds.from) && (!bounds.to || day <= bounds.to)
+  const rangeItems = error ? [] : series.primary.filter((m) => inRange(collectionDay(m.collectedAt)))
+  const exactPoints = rangeItems
+    .map((m) => {
+      const mi = measurementInfo(m)
+      if (!mi.exact || mi.exactNumber == null || !mi.isQuantity) return null
+      const day = collectionDay(m.collectedAt)
+      const time = Date.parse(m.collectedAt) || Date.parse(day + "T12:00:00") || 0
+      return { m, info: mi, day, time, value: mi.exactNumber }
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.time - b.time || String(a.m.collectedAt || "").localeCompare(String(b.m.collectedAt || "")))
+  const hasQuantity = series.primary.length > 0 && series.primary.some((m) => measurementInfo(m).isQuantity)
+  const censored = items.some((m) => measurementInfo(m).censored)
+  const allQualitative = items.length > 0 && items.every((m) => measurementInfo(m).qualitative)
+  return {
+    trend,
+    items,
+    series,
+    view,
+    info,
+    bounds,
+    error,
+    rangeItems,
+    exactPoints,
+    hasQuantity,
+    censored,
+    allQualitative,
+    latestDay,
+  }
+}
+function sparklineSvg(info) {
+  const key = info.biomarker || ""
+  const anchorSig = info.latestMeasurement ? confirmedSeriesSignature(info.latestMeasurement, key) : null
+  const spark = anchorSig
+    ? (Array.isArray(info.sparkline) ? info.sparkline : []).filter(
+        (m) => confirmedSeriesSignature(m, key) === anchorSig,
+      )
+    : []
+  const chronological = spark
+    .map((m, i) => ({ m, i, info: measurementInfo(m) }))
+    .filter((x) => x.info.exact && x.info.exactNumber != null && x.info.isQuantity)
+    .sort(
+      (a, b) =>
+        (Date.parse(a.m.collectedAt) || 0) - (Date.parse(b.m.collectedAt) || 0) || a.i - b.i,
+    )
+  if (!chronological.length) return `<span class="sparkEmpty muted" aria-hidden="true">—</span>`
+  const W = 86,
+    H = 26,
+    P = 4
+  const values = chronological.map((x) => x.info.exactNumber)
+  let low = Math.min(...values)
+  let high = Math.max(...values)
+  if (low === high) {
+    const pad = Math.abs(low) * 0.12 || 1
+    low -= pad
+    high += pad
+  }
+  const times = chronological.map((x) => Date.parse(x.m.collectedAt) || 0)
+  const t0 = Math.min(...times)
+  const t1 = Math.max(...times)
+  const x = (i) => (t1 === t0 ? W / 2 : P + ((times[i] - t0) / (t1 - t0)) * (W - P * 2))
+  const y = (v) => H - P - ((v - low) / (high - low)) * (H - P * 2)
+  const path = chronological
+    .map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.info.exactNumber).toFixed(1)}`)
+    .join(" ")
+  const lastIndex = chronological.length - 1
+  return `<svg class="sparkline" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true" focusable="false"><path d="${path}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"${chronological.length === 1 ? ' opacity="0"' : ""}></path><circle cx="${x(lastIndex).toFixed(1)}" cy="${y(chronological[lastIndex].info.exactNumber).toFixed(1)}" r="2.3" fill="currentColor"></circle></svg>`
+}
+function biomarkerRowHtml(entry) {
+  const { summary, info } = entry
+  const key = summary.biomarker || info.biomarker
+  const fav = info.favorite
+  const name = info.name || humanizeBiomarker(key)
+  const aliasOthers = info.aliases.filter((a) => a !== name).slice(0, 2)
+  const sub = [key, ...aliasOthers].filter(Boolean).join(" · ")
+  const latestUnit = info.unit && !String(info.latest).includes(info.unit) ? ` <span class="unit">${esc(info.unit)}</span>` : ""
+  const latest = info.latest
+    ? `<b>${esc(info.latest)}</b>${latestUnit} ${flagBadge(info.latestFlag)}`
+    : `<span class="muted">—</span>`
+  const previous = info.hasPrevious
+    ? esc(withUnit(info.previous, changeUnit(info)))
+    : `<span class="muted" title="${esc(t("No previous comparable measurement."))}">—</span>`
+  const abs = changeText(info)
+  const pct = percentChangeText(info)
+  const changeHtml =
+    abs || pct
+      ? `${abs ? `<b class="changeAbs">${esc(abs)}</b>` : ""}${pct ? `<span class="changePct">${esc(pct)}</span>` : ""}`
+      : `<span class="muted">—</span>`
+  const latestDayOk = info.latestDay && validDayString(info.latestDay)
+  const dateHtml = latestDayOk
+    ? `<time datetime="${esc(info.latestDate)}">${esc(date(info.latestDay, true))}</time>`
+    : `<span class="muted">—</span>`
+  const label = t(fav ? "Remove {name} from favorites" : "Add {name} to favorites", { name })
+  return `<tr class="biomarker-row" data-biomarker="${esc(key)}" data-favorite="${fav}">
+    <td class="col-fav"><button type="button" class="favorite-toggle" data-biomarker="${esc(key)}" aria-pressed="${fav}" aria-label="${esc(label)}" title="${esc(t(fav ? "Remove from favorites" : "Add to favorites"))}">${icon("star", 17)}</button></td>
+    <td class="col-name" data-label="${esc(t("Biomarkers"))}"><a class="biomarker-link" data-biomarker="${esc(key)}" href="#labs/trends/${encodeURIComponent(key)}"><b>${esc(name)}</b><small>${esc(sub)}</small></a></td>
+    <td class="col-latest" data-label="${esc(t("Latest"))}">${latest}</td>
+    <td class="col-prev" data-label="${esc(t("Previous"))}">${previous}</td>
+    <td class="col-change" data-label="${esc(t("Change"))}">${changeHtml}</td>
+    <td class="col-date" data-label="${esc(t("Collected"))}">${dateHtml}</td>
+    <td class="col-spark" data-label="${esc(t("Trends"))}">${sparklineSvg(info)}</td>
+    <td class="col-count" data-label="${esc(t("Measurement history"))}">${esc(info.count)}</td>
+  </tr>`
+}
+function trendTableHtml(entries, kind) {
+  if (!entries.length) return ""
+  return `<div class="tableScroll"><table class="trendTable" data-trend-table="${kind}">
+    <thead><tr>
+      <th class="col-fav"><span class="sr-only">${esc(t("Favorites"))}</span></th>
+      <th scope="col">${esc(t("Biomarkers"))}</th>
+      <th scope="col">${esc(t("Latest"))}</th>
+      <th scope="col">${esc(t("Previous"))}</th>
+      <th scope="col">${esc(t("Change"))}</th>
+      <th scope="col">${esc(t("Collected"))}</th>
+      <th scope="col">${esc(t("Trends"))}</th>
+      <th scope="col" aria-label="${esc(t("Measurement history"))}"><span aria-hidden="true">#</span></th>
+    </tr></thead>
+    <tbody>${entries.map(biomarkerRowHtml).join("")}</tbody>
+  </table></div>`
+}
+function trendOverviewEntries() {
+  return (Array.isArray(data?.biomarkers) ? data.biomarkers : []).map((summary) => {
+    const info = normalizeSummary(summary)
+    info.favorite = effectiveFavorite(summary)
+    return { summary, info }
+  })
+}
+function trendChangeMagnitude(info) {
+  if (!info.change) return -Infinity
+  const n = Number(String(info.change).replace(",", "."))
+  return Number.isFinite(n) ? Math.abs(n) : -Infinity
+}
+function filterSortTrendEntries(entries) {
+  const q = trendState.query.trim().toLowerCase()
+  const filter = trendState.flag
+  const filtered = entries.filter(({ summary, info }) => {
+    if (q) {
+      const hay = [
+        info.name,
+        summary.biomarker || info.biomarker,
+        ...(info.aliases || []),
+        info.specimen,
+        info.method,
+        info.latest,
+      ]
+        .join(" ")
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    const flag = String(info.latestFlag || "").toLowerCase()
+    if (filter === "flagged" && !(flag && flag !== "normal")) return false
+    if (filter === "normal" && flag !== "normal") return false
+    if (["high", "low", "abnormal", "critical"].includes(filter) && flag !== filter) return false
+    if (trendState.multi && !(Number(info.count) > 1)) return false
+    return true
+  })
+  const byName = (a, b) =>
+    String(a.info.name || a.summary.biomarker).localeCompare(
+      String(b.info.name || b.summary.biomarker),
+      locale || undefined,
+      { sensitivity: "base" },
+    ) || String(a.summary.biomarker).localeCompare(String(b.summary.biomarker))
+  filtered.sort((a, b) => {
+    if (trendState.sort === "latest") {
+      const ta = Date.parse(a.info.latestDate) || 0
+      const tb = Date.parse(b.info.latestDate) || 0
+      return tb - ta || byName(a, b)
+    }
+    if (trendState.sort === "change") {
+      const ma = trendChangeMagnitude(a.info)
+      const mb = trendChangeMagnitude(b.info)
+      if (ma !== mb) return mb - ma
+      return byName(a, b)
+    }
+    return byName(a, b)
+  })
+  return filtered
+}
+function refreshTrendRows() {
+  const root = document.getElementById("trendsOverview")
+  if (!root) return
+  const entries = trendOverviewEntries()
+  const favorites = filterSortTrendEntries(entries.filter((e) => e.info.favorite))
+  const rest = filterSortTrendEntries(entries.filter((e) => !e.info.favorite))
+  const favTotal = entries.filter((e) => e.info.favorite).length
+  const favList = root.querySelector('[data-trend-list="favorites"]')
+  if (favList) {
+    if (!entries.length) favList.innerHTML = empty(esc(t("No biomarkers recorded yet.")))
+    else if (!favTotal) favList.innerHTML = empty(esc(t("Mark frequently monitored biomarkers to see them here.")))
+    else if (!favorites.length) favList.innerHTML = empty(esc(t("No matching biomarkers.")))
+    else favList.innerHTML = trendTableHtml(favorites, "favorites")
+  }
+  const allList = root.querySelector('[data-trend-list="all"]')
+  if (allList) {
+    if (!entries.length) allList.innerHTML = empty(esc(t("No biomarkers recorded yet.")))
+    else if (!rest.length) allList.innerHTML = empty(esc(t("No matching biomarkers.")))
+    else allList.innerHTML = trendTableHtml(rest, "all")
+  }
+  const err = root.querySelector("[data-trend-error]")
+  if (err) {
+    err.textContent = trendState.error
+    err.hidden = !trendState.error
+  }
+}
+function bindTrendsOverview() {
+  const root = document.getElementById("trendsOverview")
+  if (!root) return
+  const search = document.getElementById("trendSearch")
+  if (search) {
+    search.oninput = () => {
+      trendState.query = search.value
+      trendState.error = ""
+      refreshTrendRows()
+    }
+  }
+  const flag = document.getElementById("trendFlag")
+  if (flag) {
+    flag.onchange = () => {
+      trendState.flag = flag.value
+      trendState.error = ""
+      refreshTrendRows()
+    }
+  }
+  const multi = document.getElementById("trendMulti")
+  if (multi) {
+    multi.onchange = () => {
+      trendState.multi = multi.checked
+      trendState.error = ""
+      refreshTrendRows()
+    }
+  }
+  const sort = document.getElementById("trendSort")
+  if (sort) {
+    sort.onchange = () => {
+      trendState.sort = sort.value
+      trendState.error = ""
+      refreshTrendRows()
+    }
+  }
+  refreshTrendRows()
+  if (trendState.restoreOverviewScroll) {
+    const y = trendState.overviewScroll
+    trendState.restoreOverviewScroll = false
+    window.scrollTo(0, y)
+  }
+}
+function trendsOverview() {
+  const flagOptions = [
+    ["all", t("All flags")],
+    ["flagged", t("Any flag")],
+    ["normal", t("Normal")],
+    ["high", t("High")],
+    ["low", t("Low")],
+    ["abnormal", t("abnormal")],
+    ["critical", t("critical")],
+  ]
+  const sortOptions = [
+    ["name", t("Name")],
+    ["latest", t("Latest measurement")],
+    ["change", t("Change magnitude")],
+  ]
+  return `${labTabs("trends")}<div id="trendsOverview" class="trendsOverview">
+    <section class="card trendToolbar" aria-label="${esc(t("Filter results"))}">
+      <div class="trendFilters">
+        <label class="field trendSearchField" for="trendSearch"><span>${esc(t("Search biomarkers"))}</span><span class="searchInput">${icon("search", 16)}<input id="trendSearch" type="search" autocomplete="off" spellcheck="false" placeholder="${esc(t("Search by name, key or alias"))}" value="${esc(trendState.query)}" aria-label="${esc(t("Search biomarkers"))}"></span></label>
+        <label class="field" for="trendFlag"><span>${esc(t("Filter by lab flag"))}</span><select id="trendFlag">${flagOptions.map(([value, label]) => `<option value="${value}"${value === trendState.flag ? " selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+        <label class="field" for="trendSort"><span>${esc(t("Sort by"))}</span><select id="trendSort">${sortOptions.map(([value, label]) => `<option value="${value}"${value === trendState.sort ? " selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+        <label class="checkField" for="trendMulti"><input id="trendMulti" type="checkbox"${trendState.multi ? " checked" : ""}><span>${esc(t("Multiple measurements"))}</span></label>
+      </div>
+    </section>
+    <p class="trendError" role="alert" data-trend-error${trendState.error ? "" : " hidden"}>${esc(trendState.error)}</p>
+    <section class="card" id="trendFavorites" aria-labelledby="trendFavoritesTitle">
+      <div class="cardhead"><h2 id="trendFavoritesTitle">${tile("star", "gold")}${esc(t("Favorites"))}</h2></div>
+      <div data-trend-list="favorites"></div>
+    </section>
+    <section class="card" id="trendAll" aria-labelledby="trendAllTitle">
+      <div class="cardhead"><h2 id="trendAllTitle">${tile("trends", "")}${esc(t("All biomarkers"))}</h2></div>
+      <div data-trend-list="all"></div>
+    </section>
+  </div>`
+}
+function trendChartTableHtml(model) {
+  const chronological = model.rangeItems
+    .map((m, i) => ({ m, i }))
+    .sort(
+      (a, b) =>
+        (Date.parse(a.m.collectedAt) || 0) - (Date.parse(b.m.collectedAt) || 0) || a.i - b.i,
+    )
+    .map((x) => x.m)
+  if (!chronological.length) return ""
+  const rows = chronological
+    .map((m) => {
+      const mi = measurementInfo(m)
+      const day = collectionDay(m.collectedAt)
+      const flag = m.observation?.interpretation || ""
+      const ranges = observationRanges(m.observation)
+      return `<tr data-report-id="${esc(m.reportId || "")}">
+        <td>${day && validDayString(day) ? `<time datetime="${esc(m.collectedAt || "")}">${esc(date(day, true))}</time>` : esc(m.collectedAt || "—")}</td>
+        <td>${esc(mi.text)}</td>
+        <td>${esc(mi.unit || "—")}</td>
+        <td>${esc(m.laboratory || "—")}</td>
+        <td>${ranges.length ? esc(ranges.map((r) => referenceRangeText(r)).filter(Boolean).join(" · ")) : "—"}</td>
+        <td>${flag ? esc(flagLabel(flag)) : "—"}</td>
+      </tr>`
+    })
+    .join("")
+  return `<details class="chartDetails"><summary>${esc(t("Show chart as table"))}</summary>
+    <div class="tableScroll"><table class="chart-table">
+      <caption class="sr-only">${esc(t("Chart data table"))}</caption>
+      <thead><tr><th scope="col">${esc(t("Collected"))}</th><th scope="col">${esc(t("Result"))}</th><th scope="col">${esc(t("Unit"))}</th><th scope="col">${esc(t("Laboratory"))}</th><th scope="col">${esc(t("Reference range"))}</th><th scope="col">${esc(t("Lab flag"))}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </details>`
+}
+function trendDetail() {
+  const route = currentRoute || readRoute()
+  const key = route.biomarker
+  const model = trendModel(key)
+  if (!model) {
+    const back = route.from ? reportHref(route.from) : "#labs/trends"
+    return `${labTabs("trends")}<a class="back" data-back="${route.from ? "report" : "trends"}" href="${back}">${icon("prev", 16)}${esc(t(route.from ? "Back to report" : "Back to trends"))}</a>${empty(esc(t("Trend unavailable. Refresh to check for changes.")))} `
+  }
+  const { info, series, view, error, rangeItems, exactPoints, hasQuantity, censored, allQualitative, latestDay } = model
+  const backHref = route.from ? reportHref(route.from) : "#labs/trends"
+  const backKind = route.from ? "report" : "trends"
+  const backLabel = t(route.from ? "Back to report" : "Back to trends")
+  const fav = info.favorite
+  const favLabel = t(fav ? "Remove {name} from favorites" : "Add {name} to favorites", { name: info.name })
+  const aliasOthers = info.aliases.filter((a) => a !== info.name)
+  const ident = [
+    `<span><b>${esc(t("Key"))}:</b> ${esc(key)}</span>`,
+    info.specimen ? `<span><b>${esc(t("Specimen"))}:</b> ${esc(info.specimen)}</span>` : "",
+    info.method ? `<span><b>${esc(t("Method"))}:</b> ${esc(info.method)}</span>` : "",
+    info.loinc ? `<span><b>LOINC:</b> ${esc(info.loinc)}</span>` : "",
+    aliasOthers.length
+      ? `<span><b>${esc(t("Also known as"))}:</b> ${esc(aliasOthers.join(", "))}</span>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("")
+  const latestUnit =
+    info.unit && !String(info.latest).includes(info.unit)
+      ? ` <span class="statUnit">${esc(info.unit)}</span>`
+      : ""
+  const latestValue = info.latest ? `<b class="statBig">${esc(info.latest)}</b>${latestUnit}` : "—"
+  const latestDate =
+    info.latestDay && validDayString(info.latestDay)
+      ? `<time datetime="${esc(info.latestDate)}">${esc(date(info.latestDay, true))}</time>`
+      : ""
+  const latestMeta = `<span class="statMeta">${latestDate}${info.latestFlag ? ` ${flagBadge(info.latestFlag)}` : ""}</span>`
+  const summaryUnit = changeUnit(info)
+  const prevText = info.hasPrevious
+    ? `${esc(withUnit(info.previous, summaryUnit))}`
+    : `<span class="statMuted">${esc(t("No previous comparable measurement."))}</span>`
+  const abs = changeText(info)
+  const pct = percentChangeText(info)
+  const changeVal = abs ? esc(abs) : `<span class="statMuted">${esc(info.hasPrevious ? t("Not available") : "—")}</span>`
+  const pctVal = pct ? esc(pct) : `<span class="statMuted">${esc(info.hasPrevious ? t("Not available") : "—")}</span>`
+  const unitSpan = summaryUnit ? ` <span class="statUnit">${esc(summaryUnit)}</span>` : ""
+  const minVal = info.minimum ? `${esc(info.minimum)}${unitSpan}` : "—"
+  const maxVal = info.maximum ? `${esc(info.maximum)}${unitSpan}` : "—"
+  const notes = [
+    `<p class="trend-note" data-note="comparability">${esc(t("Only results with the same biomarker key, unit, specimen and method are compared. Units are never converted and censored results are kept as recorded."))}</p>`,
+  ]
+  if (series.others.length && (series.anchorConfirmed || !allQualitative)) {
+    notes.push(
+      `<p class="trend-note" data-note="incompatible">${esc(t("Some results could not be compared. They are shown in the full history but not combined in the chart."))}</p>`,
+    )
+  }
+  if (allQualitative) {
+    notes.push(
+      `<p class="trend-note" data-note="qualitative">${esc(t("This biomarker has non-numeric results. Its chronological history is shown instead of a chart."))}</p>`,
+    )
+  }
+  if (censored) {
+    notes.push(
+      `<p class="trend-note" data-note="censored">${esc(t("Comparator result (not plotted as exact)"))}</p>`,
+    )
+  }
+  const rangeLabels = [
+    ["6m", t("6 months")],
+    ["1y", t("1 year")],
+    ["3y", t("3 years")],
+    ["all", t("All time")],
+    ["custom", t("Custom")],
+  ]
+  const rangeButtons = `<div class="segments rangeSegments" role="group" aria-label="${esc(t("Chart range"))}">${rangeLabels.map(([value, label]) => `<button type="button" data-range="${value}" aria-pressed="${view.range === value}">${esc(label)}</button>`).join("")}</div>`
+  const customRange = `<div class="customRange"${view.range === "custom" ? "" : " hidden"}>
+    <label class="field" for="customFrom"><span>${esc(t("From"))}</span><input id="customFrom" type="date" value="${esc(view.from)}"></label>
+    <label class="field" for="customTo"><span>${esc(t("To"))}</span><input id="customTo" type="date" value="${esc(view.to)}"></label>
+    <button type="button" class="action rangeApply" data-apply-custom>${esc(t("Apply"))}</button>
+  </div>`
+  let chartBody
+  if (error) chartBody = `<div class="chart-empty" data-chart-empty>${esc(error)}</div>`
+  else if (!series.anchorConfirmed || !hasQuantity) {
+    chartBody = allQualitative
+      ? `<div class="chart-empty" data-chart-empty>${esc(t("This biomarker has non-numeric results. Its chronological history is shown instead of a chart."))}</div>`
+      : `<div class="chart-empty" data-chart-empty>${esc(t("Only results with the same biomarker key, unit, specimen and method are compared. Units are never converted and censored results are kept as recorded."))}</div>`
+  } else if (!exactPoints.length) {
+    const rangeHasCensored = rangeItems.some((m) => measurementInfo(m).censored)
+    chartBody = `<div class="chart-empty" data-chart-empty>${esc(rangeHasCensored ? t("Comparator result (not plotted as exact)") : t("No measurements in this range."))}</div>`
+  } else {
+    chartBody = `<div class="chart-wrap" id="trendChartWrap"><svg class="trend-chart" data-trend-chart tabindex="0" role="img" aria-label="${esc(t("History chart for {name}", { name: info.name }))}" aria-describedby="trendChartHelp"></svg><div class="chart-tooltip" data-chart-tooltip hidden></div><div class="sr-only" data-chart-live aria-live="polite"></div></div><p class="sr-only" id="trendChartHelp">${esc(t("Use the left and right arrow keys to inspect measurements."))}</p>`
+  }
+  const chartTable = exactPoints.length && hasQuantity && !error ? trendChartTableHtml(model) : ""
+  const order = view.order === "asc" ? "asc" : "desc"
+  const historyItems = series.newest
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => {
+      const ta = Date.parse(a.m.collectedAt) || 0
+      const tb = Date.parse(b.m.collectedAt) || 0
+      if (ta === tb) return a.i - b.i
+      return order === "asc" ? ta - tb : tb - ta
+    })
+    .map((x) => x.m)
+  const historyRows = historyItems
+    .map((m) => {
+      const mi = measurementInfo(m)
+      const primary = series.primarySet.has(m)
+      const reason = comparabilityReason(m, series, key)
+      const day = collectionDay(m.collectedAt)
+      const flag = m.observation?.interpretation || ""
+      const ranges = fullRanges(m.observation)
+      const titleAttr = !primary || reason ? ` title="${esc(reason ? reason.text : t("Some results could not be compared. They are shown in the full history but not combined in the chart."))}"` : ""
+      return `<tr class="history-row${primary ? "" : " secondary"}" data-report-id="${esc(m.reportId || "")}" data-biomarker="${esc(key)}"${reason ? ` data-reason="${esc(reason.code)}"` : ""}${titleAttr}>
+        <td data-label="${esc(t("Collected"))}">${day && validDayString(day) ? `<time datetime="${esc(m.collectedAt || "")}">${esc(date(day, true))}</time>` : esc(m.collectedAt || "—")}</td>
+        <td data-label="${esc(t("Result"))}"><b>${esc(mi.text)}</b>${mi.unit ? ` <span class="unit">${esc(mi.unit)}</span>` : ""}${primary ? "" : ` <span class="badge">${esc(t("Not combined"))}</span>`}${reason ? `<small class="historyReason">${esc(reason.text)}</small>` : ""}</td>
+        <td data-label="${esc(t("Reference range"))}">${ranges ? `<div class="rangeCell">${ranges}</div>` : `<span class="muted">—</span>`}</td>
+        <td data-label="${esc(t("Lab flag"))}">${flag ? flagBadge(flag) : `<span class="muted">${esc(t("None"))}</span>`}</td>
+        <td data-label="${esc(t("Laboratory"))}">${esc(m.laboratory || "—")}</td>
+        <td data-label="${esc(t("Reports"))}"><a class="report-link" href="#labs/${encodeURIComponent(m.reportId || "")}">${esc(t("View report"))}${icon("next", 14)}</a></td>
+      </tr>`
+    })
+    .join("")
+  const historyTable = historyRows
+    ? `<div class="tableScroll"><table class="historyTable" id="trendHistory">
+        <thead><tr><th scope="col">${esc(t("Collected"))}</th><th scope="col">${esc(t("Result"))}</th><th scope="col">${esc(t("Reference range"))}</th><th scope="col">${esc(t("Lab flag"))}</th><th scope="col">${esc(t("Laboratory"))}</th><th scope="col">${esc(t("Reports"))}</th></tr></thead>
+        <tbody>${historyRows}</tbody>
+      </table></div>`
+    : empty(esc(t("No measurements recorded.")))
+  return `${labTabs("trends")}<div id="trendDetail" class="trendDetail" data-biomarker="${esc(key)}">
+    <div class="trendDetailBar">
+      <a class="back" data-back="${backKind}" href="${backHref}">${icon("prev", 16)}${esc(backLabel)}</a>
+      <button type="button" class="favorite-toggle detailFav" data-biomarker="${esc(key)}" aria-pressed="${fav}" aria-label="${esc(favLabel)}" title="${esc(t(fav ? "Remove from favorites" : "Add to favorites"))}">${icon("star", 18)}</button>
+    </div>
+    <p class="trendError" role="alert" data-trend-error${trendState.error ? "" : " hidden"}>${esc(trendState.error)}</p>
+    <section class="card trendSummaryCard">
+      <div class="cardhead"><h2>${tile("trends", "")}${esc(info.name)}</h2></div>
+      <div class="trendIdent">${ident}</div>
+      <dl class="trend-stats">
+        <div class="trend-stat statLatest"><dt>${esc(t("Latest result"))}</dt><dd data-stat="latest">${latestValue}<br>${latestMeta}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Previous comparable result"))}</dt><dd data-stat="previous">${prevText}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Absolute change"))}</dt><dd data-stat="change">${changeVal}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Percentage change"))}</dt><dd data-stat="percent">${pctVal}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Minimum observed"))}</dt><dd data-stat="min">${minVal}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Maximum observed"))}</dt><dd data-stat="max">${maxVal}</dd></div>
+        <div class="trend-stat"><dt>${esc(t("Measurement history"))}</dt><dd data-stat="count">${esc(info.count)}</dd></div>
+      </dl>
+      <div class="trendNotes">${notes.join("")}</div>
+    </section>
+    <section class="card trendChartCard">
+      <div class="cardhead"><h2>${tile("trends", "")}${esc(t("Trends"))}</h2></div>
+      <div class="rangeControls">
+        <span class="rangeLabel">${esc(t("Chart range"))}</span>
+        ${rangeButtons}
+      </div>
+      ${customRange}
+      <p class="trendError" role="alert" data-range-error${error ? "" : " hidden"}>${esc(error)}</p>
+      ${chartBody}
+      ${chartTable}
+    </section>
+    <section class="card trendHistoryCard">
+      <div class="cardhead">
+        <h2>${tile("report", "purple")}${esc(t("Measurement history"))}</h2>
+        <label class="field historyOrder" for="historyOrder"><span>${esc(t("History order"))}</span><select id="historyOrder"><option value="desc"${order === "desc" ? " selected" : ""}>${esc(t("Newest first"))}</option><option value="asc"${order === "asc" ? " selected" : ""}>${esc(t("Oldest first"))}</option></select></label>
+      </div>
+      ${historyTable}
+    </section>
+  </div>`
+}
+function paintTrendDetailHeader(info) {
+  if (!info) return
+  $("h1").textContent = info.name
+  document.title = info.name + " · OpenHealth"
+  const parts = [`${t("Key")}: ${info.biomarker}`, measurementCountText(info.count)]
+  if (info.specimen) parts.push(`${t("Specimen")}: ${info.specimen}`)
+  if (info.method) parts.push(`${t("Method")}: ${info.method}`)
+  $("#subtitle").textContent = parts.join(" · ")
+}
+function bindTrendDetail() {
+  if (!currentRoute || currentRoute.view !== "trend") return
+  const model = trendModel(currentRoute.biomarker)
+  if (!model) return
+  paintTrendDetailHeader(model.info)
+  const order = document.getElementById("historyOrder")
+  if (order) {
+    order.onchange = () => {
+      const view = trendView(currentRoute.biomarker)
+      view.order = order.value === "asc" ? "asc" : "desc"
+      repaintTrendDetail()
+    }
+  }
+  drawTrendChart()
+}
+function repaintTrendDetail() {
+  if (!currentRoute || currentRoute.view !== "trend") return
+  const model = trendModel(currentRoute.biomarker)
+  if (!model) return
+  content.innerHTML = trendDetail()
+  bindTrendDetail()
+}
+function niceYScale(values) {
+  let min = Math.min(...values)
+  let max = Math.max(...values)
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { low: 0, high: 1, step: 0.25, decimals: 2 }
+  if (min === max) {
+    const pad = Math.abs(min) * 0.12 || 1
+    min -= pad
+    max += pad
+  } else {
+    const pad = (max - min) * 0.08
+    min -= pad
+    max += pad
+  }
+  const rawStep = (max - min) / 4
+  const mag = 10 ** Math.floor(Math.log10(rawStep || 1))
+  const norm = rawStep / mag
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag
+  const low = Math.floor(min / step) * step
+  let high = Math.ceil(max / step) * step
+  if (low === high) high = low + step
+  let decimals = 0
+  for (let d = 0; d <= 6; d++) {
+    if (Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-8) {
+      decimals = d
+      break
+    }
+  }
+  return { low, high, step, decimals }
+}
+function drawTrendChart() {
+  const wrap = document.getElementById("trendChartWrap")
+  if (!wrap || !currentRoute || currentRoute.view !== "trend") return
+  const model = trendModel(currentRoute.biomarker)
+  if (!model || !model.exactPoints.length) return
+  const svg = wrap.querySelector("[data-trend-chart]")
+  const tooltip = wrap.querySelector("[data-chart-tooltip]")
+  const live = wrap.querySelector("[data-chart-live]")
+  if (!svg || !tooltip) return
+  const points = model.exactPoints
+  const width = Math.max(280, Math.round(wrap.getBoundingClientRect().width || wrap.clientWidth || 720))
+  const height = width < 560 ? 242 : 300
+  const left = width < 420 ? 44 : 54
+  const right = width - 16
+  const top = 18
+  const base = height - 34
+  const view = model.view
+  const bounds = model.bounds
+  let xMin
+  let xMax
+  if (view.range === "all" || (!bounds.from && !bounds.to)) {
+    xMin = points[0].time
+    xMax = points[points.length - 1].time
+  } else {
+    xMin = Date.parse((bounds.from || collectionDay(points[0].m.collectedAt)) + "T00:00:00")
+    xMax = Date.parse((bounds.to || collectionDay(points[points.length - 1].m.collectedAt)) + "T23:59:59")
+  }
+  if (!Number.isFinite(xMin) || !Number.isFinite(xMax)) {
+    xMin = points[0].time
+    xMax = points[points.length - 1].time
+  }
+  if (xMin === xMax) {
+    xMin -= 43200000
+    xMax += 43200000
+  }
+  if (xMax < xMin) {
+    const tmp = xMin
+    xMin = xMax
+    xMax = tmp
+  }
+  const scaleVals = []
+  for (const p of points) {
+    scaleVals.push(p.value)
+    for (const r of observationRanges(p.m.observation)) {
+      if (r.kind && r.kind !== "reference") continue
+      const { low, high } = rangeValues(r)
+      if (low != null) scaleVals.push(low)
+      if (high != null) scaleVals.push(high)
+    }
+  }
+  const scale = niceYScale(scaleVals)
+  const x = (time) => left + ((right - left) * (time - xMin)) / (xMax - xMin)
+  const y = (value) => base - ((value - scale.low) / (scale.high - scale.low)) * (base - top)
+  const clampY = (v) => Math.max(top, Math.min(base, v))
+  const formatTick = (value) =>
+    Number(value.toFixed(scale.decimals)).toLocaleString(locale, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: scale.decimals,
+    })
+  let svgParts = ""
+  for (const p of points) {
+    const xc = x(p.time)
+    for (const r of observationRanges(p.m.observation)) {
+      if (r.kind && r.kind !== "reference") continue
+      const { low, high } = rangeValues(r)
+      if (low == null && high == null) continue
+      const yTop = clampY(y(high != null ? high : scale.high))
+      const yBot = clampY(y(low != null ? low : scale.low))
+      if (yBot - yTop < 1) continue
+      const idx = points.indexOf(p)
+      let x0 = idx === 0 ? left : (x(points[idx - 1].time) + xc) / 2
+      let x1 = idx === points.length - 1 ? right : (xc + x(points[idx + 1].time)) / 2
+      if (x1 - x0 < 2) {
+        x0 = Math.max(left, xc - 3)
+        x1 = Math.min(right, xc + 3)
+      }
+      svgParts += `<rect class="chart-band" x="${x0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${(yBot - yTop).toFixed(1)}"></rect>`
+    }
+  }
+  const ticks = Math.round((scale.high - scale.low) / scale.step)
+  for (let i = 0; i <= ticks; i++) {
+    const val = scale.low + i * scale.step
+    const py = clampY(y(val))
+    svgParts += `<path d="M${left} ${py.toFixed(1)}H${right}" stroke="#dce7e1" stroke-dasharray="3 4" stroke-width="1"></path><text x="${left - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" class="axisLabel">${esc(formatTick(val))}</text>`
+  }
+  const xSpanDays = (xMax - xMin) / 86400000
+  const axisDate = (ms) => {
+    const d = new Date(ms)
+    if (Number.isNaN(d.getTime())) return ""
+    if (xSpanDays <= 120) return d.toLocaleDateString(locale, { month: "short", day: "numeric" })
+    if (xSpanDays <= 730) return d.toLocaleDateString(locale, { month: "short", year: "2-digit" })
+    return d.toLocaleDateString(locale, { month: "short", year: "numeric" })
+  }
+  const xTicks = width < 430 ? 2 : 4
+  for (let i = 0; i <= xTicks; i++) {
+    const ratio = i / xTicks
+    const tx = left + (right - left) * ratio
+    const ms = xMin + (xMax - xMin) * ratio
+    const anchor = i === 0 ? "start" : i === xTicks ? "end" : "middle"
+    svgParts += `<text x="${tx.toFixed(1)}" y="${height - 10}" text-anchor="${anchor}" class="axisLabel">${esc(axisDate(ms))}</text>`
+  }
+  const line = points
+    .map((p, i) => `${i ? "L" : "M"}${x(p.time).toFixed(1)},${y(p.value).toFixed(1)}`)
+    .join(" ")
+  svgParts += `<path class="chart-line" d="${line}" fill="none" stroke="#15936f" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"></path>`
+  svgParts += points
+    .map(
+      (p, i) =>
+        `<circle class="chart-point" cx="${x(p.time).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="4.6" fill="#138966" stroke="#ffffff" stroke-width="2" data-point-index="${i}" data-report-id="${esc(p.m.reportId || "")}" data-laboratory="${esc(p.m.laboratory || "")}"></circle>`,
+    )
+    .join("")
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`)
+  svg.setAttribute("width", String(width))
+  svg.setAttribute("height", String(height))
+  svg.innerHTML = svgParts
+  const pointEls = [...svg.querySelectorAll(".chart-point")]
+  let active = -1
+  const hide = () => {
+    active = -1
+    for (const el of pointEls) {
+      el.classList.remove("active")
+      el.setAttribute("r", "4.6")
+    }
+    tooltip.hidden = true
+    if (live) live.textContent = ""
+  }
+  const select = (index, announce) => {
+    if (index < 0 || index >= points.length) return
+    active = index
+    for (let i = 0; i < pointEls.length; i++) {
+      pointEls[i].classList.toggle("active", i === index)
+      pointEls[i].setAttribute("r", i === index ? "6.4" : "4.6")
+    }
+    const p = points[index]
+    const mi = p.info
+    const m = p.m
+    const flag = m.observation?.interpretation || ""
+    const ranges = observationRanges(m.observation)
+    const rangeText = ranges.length
+      ? ranges
+          .map((r) => {
+            const kind = r.kind && r.kind !== "reference" ? `${t(rangeKinds[r.kind] || r.kind)}: ` : ""
+            return `${kind}${referenceRangeText(r) || t("Range")}`
+          })
+          .join(" · ")
+      : "—"
+    const dayLabel = p.day && validDayString(p.day) ? date(p.day, true) : String(m.collectedAt || "")
+    tooltip.innerHTML = `<div class="tooltip-value">${esc(mi.text)}${mi.unit ? ` <span>${esc(mi.unit)}</span>` : ""}</div><div class="tooltip-date">${esc(dayLabel)}</div><div class="tooltip-lab">${esc(m.laboratory || "")}</div><div class="tooltip-range">${esc(t("Reference range"))}: ${esc(rangeText)}</div>${flag ? `<div class="tooltip-flag">${flagBadge(flag)}</div>` : ""}`
+    const cx = x(p.time)
+    const cy = y(p.value)
+    const clampLeft = Math.max(74, Math.min(width - 74, cx))
+    tooltip.style.left = `${clampLeft.toFixed(1)}px`
+    tooltip.style.top = `${cy.toFixed(1)}px`
+    tooltip.classList.toggle("below", cy < 118)
+    tooltip.hidden = false
+    if (announce && live) {
+      const value = mi.text
+      const unit = mi.unit || ""
+      const label = flag
+        ? t("{value} {unit} on {date}, {laboratory}, flagged {flag}", {
+            value,
+            unit,
+            date: dayLabel,
+            laboratory: m.laboratory || "",
+            flag: flagLabel(flag),
+          })
+        : t("{value} {unit} on {date}, {laboratory}", {
+            value,
+            unit,
+            date: dayLabel,
+            laboratory: m.laboratory || "",
+          })
+      live.textContent = label
+    }
+  }
+  const localPoint = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect()
+    if (!rect.width || !rect.height) return { x: 0, y: 0 }
+    return {
+      x: ((clientX - rect.left) / rect.width) * width,
+      y: ((clientY - rect.top) / rect.height) * height,
+    }
+  }
+  const nearest = (px, py, limit) => {
+    let best = -1
+    let bestDist = limit
+    for (let i = 0; i < points.length; i++) {
+      const dx = x(points[i].time) - px
+      const dy = y(points[i].value) - py
+      const dist = Math.hypot(dx, dy)
+      if (dist <= bestDist) {
+        bestDist = dist
+        best = i
+      }
+    }
+    return best
+  }
+  svg.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return
+    const pt = localPoint(e.clientX, e.clientY)
+    const idx = nearest(pt.x, pt.y, width < 500 ? 28 : 36)
+    if (idx >= 0) select(idx, false)
+    else if (document.activeElement !== svg) hide()
+  })
+  svg.addEventListener("pointerleave", () => {
+    if (document.activeElement !== svg) hide()
+  })
+  svg.addEventListener("click", (e) => {
+    const pt = localPoint(e.clientX, e.clientY)
+    const idx = nearest(pt.x, pt.y, 48)
+    if (idx >= 0) select(idx, true)
+  })
+  svg.addEventListener("focus", () => {
+    if (active < 0) select(points.length - 1, true)
+  })
+  svg.addEventListener("blur", hide)
+  svg.addEventListener("keydown", (e) => {
+    const last = points.length - 1
+    let next = active
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = active < 0 ? 0 : Math.min(last, active + 1)
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = active < 0 ? last : Math.max(0, active - 1)
+    else if (e.key === "Home") next = 0
+    else if (e.key === "End") next = last
+    else if (e.key === "Escape") {
+      hide()
+      return
+    } else return
+    e.preventDefault()
+    select(next, true)
+  })
+}
 function weight() {
   const rows = data.weights.filter((r) => local(new Date(r.loggedAtMs)) <= day)
   const points = rows.filter((r) => local(new Date(r.loggedAtMs)) >= shift(1 - period)).reverse()
@@ -1463,11 +2766,17 @@ function render() {
           .join("") || empty(esc(t("No measurements by this date.")))
       }${more("weights")}</section>`
   if (tab === "meals") body = nutrition() + meals()
-  if (tab === "labs") body = labs()
+  if (tab === "labs") {
+    if (currentRoute?.view === "trends") body = trendsOverview()
+    else if (currentRoute?.view === "trend") body = trendDetail()
+    else body = labTabs("reports") + labs()
+  }
   if (tab === "medications") body = medications()
   content.className = tab === "overview" ? "grid" : "stack"
   content.innerHTML = body
-  chart()
+  if (tab === "labs" && currentRoute?.view === "trends") bindTrendsOverview()
+  else if (tab === "labs" && currentRoute?.view === "trend") bindTrendDetail()
+  else chart()
 }
 function dashboardSkeleton(tab) {
   const header = (width, right = "") =>
@@ -1583,7 +2892,8 @@ function mealDetail(r) {
     .join("")}`,
   )
 }
-function renderReport(report) {
+function renderReport(report, routeReportId = "") {
+  const reportKey = routeReportId || report.reportId || ""
   const observations = report.observations || []
   const count =
     observations.length === 1
@@ -1593,9 +2903,11 @@ function renderReport(report) {
   document.title = report.laboratory + " · OpenHealth"
   $("#subtitle").textContent = `${date(report.collectedAt.slice(0, 10))} · ${count} · ${flagCount(observations)}`
   content.className = "stack"
-  content.innerHTML = `${backLink()}<section class="card reportPage"><input type="search" id="reportFilter" aria-label="${esc(t("Filter results"))}" placeholder="${esc(t("Filter results"))}"><div id="results"></div></section>`
+  content.innerHTML = `${labTabs("reports")}${backLink()}<section class="card reportPage"><input type="search" id="reportFilter" aria-label="${esc(t("Filter results"))}" placeholder="${esc(t("Filter results"))}"><div id="results"></div></section>`
   const filter = $("#reportFilter")
   const results = $("#results")
+  const savedFilter = reportState.filters.get(reportKey) ?? (reportState.id === reportKey ? reportState.filter : "")
+  filter.value = savedFilter || ""
   const draw = () => {
     const q = filter.value.trim().toLowerCase()
     results.innerHTML =
@@ -1605,17 +2917,116 @@ function renderReport(report) {
         )
         .map((o) => {
           const ranges = (o.referenceRanges || []).map(rangeHtml).join("")
-          return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(t(o.interpretation))}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}</div>`
+          const trendLink = o.biomarker
+            ? `<div class="obsLinks"><a class="link obsTrendLink" data-biomarker="${esc(o.biomarker)}" data-trend-from-report="${esc(reportKey)}" href="${trendHref(o.biomarker, reportKey)}">${esc(t("View trend"))}${icon("arrow", 14)}</a></div>`
+            : ""
+          return `<div class="row"><span class="grow"><b>${esc(o.source.label)}</b><small>${esc(o.source.section)}</small></span><b>${esc(o.source.value)} ${esc(o.source.unit ?? o.value?.unit)}</b>${o.interpretation ? `<span class="badge ${flagged(o) ? "flag" : ""}">${esc(t(o.interpretation))}</span>` : ""}${ranges ? `<div class="range">${ranges}</div>` : ""}${o.notes ? `<div class="range">${esc(o.notes)}</div>` : ""}${trendLink}</div>`
         })
         .join("") || empty(esc(t("No matching results.")))
   }
-  filter.oninput = draw
+  filter.oninput = () => {
+    reportState.filters.set(reportKey, filter.value)
+    draw()
+  }
   draw()
+  if (reportState.id === reportKey && reportState.restore) {
+    const y = reportState.scroll
+    reportState.restore = false
+    window.scrollTo(0, y)
+  }
+}
+async function toggleFavorite(button) {
+  const biomarker = button?.dataset?.biomarker
+  if (!biomarker) return
+  const current = button.getAttribute("aria-pressed") === "true"
+  const favorite = !current
+  const origin = currentRoute
+    ? {
+        tab: currentRoute.tab,
+        view: currentRoute.view,
+        reportId: currentRoute.reportId,
+        biomarker: currentRoute.biomarker,
+      }
+    : null
+  const stillSameRoute = () => {
+    if (!origin || !currentRoute) return false
+    if (currentRoute.tab !== origin.tab || currentRoute.view !== origin.view) return false
+    if (origin.tab === "labs" && origin.view === "trends") return true
+    if (origin.tab === "labs" && origin.view === "trend") {
+      return origin.biomarker === biomarker && currentRoute.biomarker === origin.biomarker
+    }
+    return currentRoute.reportId === origin.reportId
+  }
+  trendState.error = ""
+  const apply = (value, error) => {
+    if (!stillSameRoute()) return
+    if (currentRoute.tab === "labs" && currentRoute.view === "trends") {
+      for (const s of data?.biomarkers || []) {
+        if (s.biomarker === biomarker) s.favorite = value
+      }
+      if (!connected) trendState.previewFavorites.set(biomarker, value)
+      trendState.error = error || ""
+      refreshTrendRows()
+    } else if (currentRoute.tab === "labs" && currentRoute.view === "trend" && currentRoute.biomarker === biomarker) {
+      if (data?.trend?.summary) data.trend.summary.favorite = value
+      if (!connected) trendState.previewFavorites.set(biomarker, value)
+      trendState.error = error || ""
+      repaintTrendDetail()
+    }
+  }
+  button.disabled = true
+  if (!connected) {
+    apply(favorite, "")
+    return
+  }
+  try {
+    const res = await fetch("/api/lab-favorite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenHealth": "write" },
+      body: JSON.stringify({ biomarker, favorite }),
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "manual",
+    })
+    if (!nativeHost && authExpired(res)) {
+      showScreen("expired")
+      return
+    }
+    if (!res.ok) throw Error()
+    let body = null
+    try {
+      body = await res.json()
+    } catch {}
+    const value = typeof body?.favorite === "boolean" ? body.favorite : favorite
+    clearQueries()
+    apply(value, "")
+  } catch {
+    if (!stillSameRoute()) return
+    apply(current, t("Could not update favorites. Try again."))
+  }
 }
 content.onclick = async (e) => {
   const button = e.target.closest("button")
   if (!button) return
   const a = button.dataset
+  if (button.classList.contains("favorite-toggle")) return toggleFavorite(button)
+  if (a.range && currentRoute?.tab === "labs" && currentRoute.view === "trend") {
+    const view = trendView(currentRoute.biomarker)
+    view.range = a.range
+    view.error = ""
+    trendState.error = ""
+    return repaintTrendDetail()
+  }
+  if ("applyCustom" in a && currentRoute?.tab === "labs" && currentRoute.view === "trend") {
+    const view = trendView(currentRoute.biomarker)
+    view.range = "custom"
+    view.from = document.getElementById("customFrom")?.value || ""
+    view.to = document.getElementById("customTo")?.value || ""
+    view.error = ""
+    trendState.error = ""
+    return repaintTrendDetail()
+  }
+  if ("trendRetry" in a) return load()
   if (a.period) {
     period = Number(a.period)
     return load()
@@ -1700,10 +3111,15 @@ $(".dialogHead button").innerHTML = icon("close")
 $(".dialogHead button").onclick = () => dialog.close()
 window.onhashchange = () => {
   if (session !== "active") return
+  captureViewState()
+  currentRoute = null
   window.scrollTo(0, 0)
   load()
 }
-window.onresize = chart
+window.onresize = () => {
+  chart()
+  drawTrendChart()
+}
 auth.addEventListener("submit", (event) => {
   const form = event.target
   if (!form.matches("form[data-auth-form]")) return

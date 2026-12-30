@@ -8,6 +8,19 @@ test "English provider exposes all typed labels" {
         assert labels.web_sign_out == "Sign out"
         assert labels.cloud_tool_error_invalid_date == "Use valid YYYY-MM-DD dates within supported bounds, with start not after end."
         assert labels.medication_record_intake == "Record a taken intake for an existing scheduled occurrence or as a standalone intake. Supply exactly one of occurrenceId or standalone; dose may override the planned dose only with occurrenceId. Identical requestId retries return the original receipt."
+        assert labels.web_trends == "Trends"
+        assert labels.web_lab_thyroid_stimulating_hormone == "Thyroid stimulating hormone"
+        assert labels.web_sample_central_laboratory == "Sample Central Laboratory"
+        assert labels.web_lab_optimal == "Optimal"
+        assert labels.web_sample_correction_note == "Sample correction: result updated after laboratory review."
+        assert labels.web_lab_iron_studies == "Iron studies"
+        assert labels.web_view_trend == "View trend"
+        assert labels.web_not_combined == "Not combined"
+        assert labels.web_favorite_failed == "Could not update favorites. Try again."
+        assert labels.web_not_comparable == "Not comparable"
+        assert labels.web_chart_label == "History chart for {name}"
+        assert labels.lab_biomarkers == "List recorded biomarkers with latest and previous comparable values, changes, flags, favorites, sparkline points and measurement counts. Pass nextCursor as cursor."
+        assert labels.lab_trend == "List all measurements for an exact biomarker key across active reports, newest first, with a biomarker summary. Pass nextCursor as cursor."
     }
 }
 
@@ -19,6 +32,19 @@ test "Hungarian provider exposes all typed labels" {
         assert labels.web_sign_out == "Kijelentkezés"
         assert labels.cloud_tool_error_invalid_date == "Adj meg érvényes dátumokat YYYY-MM-DD formátumban a támogatott tartományon belül. A kezdőnap nem lehet későbbi a zárónapnál."
         assert labels.medication_record_intake == "Bevétel rögzítése ütemezett adaghoz vagy önállóan. Az occurrenceId és a standalone közül pontosan egyet adj meg. A dose csak occurrenceId mellett írhatja felül a tervezett adagot. Azonos requestId esetén az eredeti visszaigazolást kapod."
+        assert labels.web_trends == "Trendek"
+        assert labels.web_lab_thyroid_stimulating_hormone == "Pajzsmirigy-stimuláló hormon"
+        assert labels.web_sample_central_laboratory == "Minta Központi Laboratórium"
+        assert labels.web_lab_optimal == "Optimális"
+        assert labels.web_sample_correction_note == "Minta javítás: az eredmény a laboratóriumi ellenőrzés után frissült."
+        assert labels.web_lab_iron_studies == "Vasvizsgálatok"
+        assert labels.web_view_trend == "Trend megtekintése"
+        assert labels.web_not_combined == "Nem összevonva"
+        assert labels.web_favorite_failed == "Nem sikerült frissíteni a kedvenceket. Próbáld újra."
+        assert labels.web_not_comparable == "Nem összehasonlítható"
+        assert labels.web_chart_label == "Előzménydiagram: {name}"
+        assert labels.lab_biomarkers == "Listázd a rögzített biomarkereket a legutóbbi és az előző összehasonlítható értékkel, változásokkal, jelölésekkel, kedvencekkel, sparkline-pontokkal és mérésszámmal. A nextCursor értékét add át cursor paraméterként."
+        assert labels.lab_trend == "Listázd egy pontos biomarkerkulcs összes mérését az aktív laborleletekből, a legfrissebbel kezdve, biomarkeres összefoglalóval együtt. A nextCursor értékét add át cursor paraméterként."
     }
 }
 

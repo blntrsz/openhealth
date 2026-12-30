@@ -6,6 +6,12 @@ priv struct LatestLabReply {
     priv item: Option<core.Lab.Entry>
 }
 
+@derive(std.Json)
+priv struct FavoriteLabReply {
+    priv biomarker: str
+    priv favorite: bool
+}
+
 test "lab tool decodes imports reads corrections and retractions into typed payloads" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Lab.Sqlite("/lab-tools.db") } {
         let report = r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"high"},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}"#
@@ -219,6 +225,278 @@ test "lab tool reports malformed JSON and rejects unknown actions before decodin
         }
         assert try {
             let _ = lab("plan", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+    }
+}
+
+priv fn trend_quantity(id: str, biomarker: str, label: str, amount: str, unit: str, method: str, flag: str) -> str {
+    let s = r#"{"id":"__ID__","biomarker":"__BIOMARKER__","source":{"label":"__LABEL__","value":"__AMOUNT__"},"value":{"type":"quantity","amount":"__AMOUNT__","unit":"__UNIT__"},"specimen":"serum","method":"__METHOD__","interpretation":"__FLAG__"}"#
+    s = s.replace("__ID__", id)
+    s = s.replace("__BIOMARKER__", biomarker)
+    s = s.replace("__LABEL__", label)
+    s = s.replace("__AMOUNT__", amount)
+    s = s.replace("__UNIT__", unit)
+    s = s.replace("__METHOD__", method)
+    s.replace("__FLAG__", flag)
+}
+
+priv fn trend_pair(a: str, b: str) -> str {
+    "$a,$b"
+}
+
+priv fn trend_report(laboratory: str, external_id: str, collected_at: str, observations: str) -> str {
+    let s = r#"{"laboratory":"__LAB__","externalId":"__EXT__","collectedAt":"__AT__","observations":[__OBS__]}"#
+    s = s.replace("__LAB__", laboratory)
+    s = s.replace("__EXT__", external_id)
+    s = s.replace("__AT__", collected_at)
+    s.replace("__OBS__", observations)
+}
+
+priv fn log_trend_report(person: str, report: str) -> core.Lab.Receipt needs { core.Lab } fails { core.Lab.Error, std.json.Bad } {
+    std.json.decode<core.Lab.Receipt>(lab("lab.log", r#"{"personId":"__PERSON__","report":__REPORT__}"#.replace("__PERSON__", person).replace("__REPORT__", report))?)?
+}
+
+test "lab biomarker tools summarize comparable series with pagination corrections retractions and favorites" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Lab.Sqlite("/lab-trends-tools.db") } {
+        let protein_json = r#"{"id":"p","biomarker":"protein","source":{"label":"Urine protein","value":"Negative"},"value":{"type":"coded","code":"negative"},"specimen":"urine","method":"dipstick","interpretation":"normal"}"#
+        let hba1c_old = r#"{"id":"h","biomarker":"hba1c","source":{"label":"HbA1c","value":"5.4"},"value":{"type":"quantity","amount":"5.4","unit":"%"},"specimen":"whole blood","method":"HPLC","interpretation":"normal"}"#
+        let hba1c_new = r#"{"id":"h","biomarker":"hba1c","source":{"label":"HbA1c","value":"5.9"},"value":{"type":"quantity","amount":"5.9","unit":"%"},"specimen":"whole blood","method":"HPLC","interpretation":"high"}"#
+        let r1 = trend_report("Lab A", "r1", "2023-01-10T08:00:00Z",
+            trend_quantity("g", "glucose", "Glucose", "5.00", "mmol/L", "hexokinase", "normal"))
+        let extra = trend_report("Lab A", "extra", "2023-01-01T08:00:00Z",
+            trend_pair(
+                trend_quantity("a", "alt", "ALT", "22.0", "U/L", "photometry", "normal"),
+                protein_json))
+        let r2 = trend_report("Lab B", "r2", "2023-06-10T08:00:00Z",
+            trend_pair(
+                trend_quantity("g", "glucose", "Blood glucose", "6.00", "mmol/L", "hexokinase", "high"),
+                hba1c_old))
+        let r3 = trend_report("Lab A", "r3", "2024-01-10T08:00:00Z",
+            trend_pair(
+                trend_quantity("g", "glucose", "Glucose", "7.50", "mmol/L", "hexokinase", "high"),
+                hba1c_new))
+        let r4 = trend_report("Lab C", "r4", "2024-06-10T08:00:00Z",
+            trend_quantity("g", "glucose", "Blood glucose", "8.00", "mmol/L", "hexokinase", "high"))
+        let first = log_trend_report("p", r1)?
+        let _ = log_trend_report("p", extra)?
+        let second = log_trend_report("p", r2)?
+        let third = log_trend_report("p", r3)?
+        let fourth = log_trend_report("p", r4)?
+        let other_report = trend_report("Other Lab", "other", "2024-06-10T08:00:00Z",
+            trend_quantity("g", "glucose", "Glucose", "9.00", "mmol/L", "hexokinase", "high"))
+        let _ = log_trend_report("other", other_report)?
+
+        let initial = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p"}"#)?)?
+        assert initial.items.len() == 4
+        assert initial.items[1].biomarker == "glucose"
+        assert initial.items[1].count == 4
+        assert initial.items[1].latest.report_id == fourth.report_id
+        let .Quantity { amount, .. } = initial.items[1].latest.observation.value.clone() else {
+            assert false
+            return
+        }
+        assert amount == "8.00"
+        assert initial.items[1].change == .Some("0.50")
+        assert initial.items[1].percent_change == .Some("6.67")
+
+        let replacement = std.json.decode<core.Lab.Observation>(trend_quantity("g", "glucose", "Blood glucose", "6.50", "mmol/L", "hexokinase", "normal"))?
+        let _ = core.Lab.adjust("p", fourth.report_id, 1, replacement, "correction")?
+        let _ = core.Lab.retract("p", first.report_id, 1, "duplicate")?
+        let overview = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p"}"#)?)?
+        assert overview.next_cursor.is_none()
+        assert overview.items.len() == 4
+        assert overview.items[0].biomarker == "alt"
+        assert overview.items[1].biomarker == "glucose"
+        assert overview.items[2].biomarker == "hba1c"
+        assert overview.items[3].biomarker == "protein"
+
+        let glucose = overview.items[1].clone()
+        assert glucose.count == 3
+        assert !glucose.favorite
+        assert glucose.aliases.len() == 2
+        assert glucose.aliases[0] == "Blood glucose"
+        assert glucose.aliases[1] == "Glucose"
+        let .Quantity { amount: corrected_amount, unit, .. } = glucose.latest.observation.value.clone() else {
+            assert false
+            return
+        }
+        assert corrected_amount == "6.50"
+        assert unit == .Some("mmol/L")
+        assert glucose.latest.collected_at == "2024-06-10T08:00:00Z"
+        assert glucose.latest.laboratory == "Lab C"
+        assert glucose.latest.observation.interpretation == .Some("normal")
+        let .Some(previous) = glucose.previous.clone() else {
+            assert false
+            return
+        }
+        assert previous.report_id == third.report_id
+        assert glucose.change == .Some("-1.00")
+        assert glucose.percent_change == .Some("-13.33")
+        assert glucose.minimum == .Some("6.00")
+        assert glucose.maximum == .Some("7.50")
+        assert glucose.sparkline.len() == 3
+        assert glucose.sparkline[0].report_id != first.report_id
+        assert glucose.sparkline[1].report_id == third.report_id
+        assert glucose.sparkline[2].report_id == fourth.report_id
+
+        let hba1c = overview.items[2].clone()
+        assert hba1c.change == .Some("0.50")
+        assert hba1c.percent_change.is_none()
+        assert hba1c.minimum == .Some("5.4")
+        assert hba1c.maximum == .Some("5.9")
+        let protein_summary = overview.items[3].clone()
+        assert protein_summary.latest.observation.value is .Coded { .. }
+        assert protein_summary.change.is_none()
+        assert protein_summary.minimum.is_none()
+        assert protein_summary.sparkline.is_empty()
+        assert overview.items[0].count == 1
+        assert overview.items[0].minimum == .Some("22.0")
+
+        let first_markers = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p","limit":2}"#)?)?
+        assert first_markers.items.len() == 2
+        assert first_markers.items[0].biomarker == "alt"
+        assert first_markers.items[1].biomarker == "glucose"
+        let .Some(marker_cursor) = first_markers.next_cursor else {
+            assert false
+            return
+        }
+        let next_markers = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p","limit":2,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", marker_cursor))?)?
+        assert next_markers.items.len() == 2
+        assert next_markers.items[0].biomarker == "hba1c"
+        assert next_markers.items[1].biomarker == "protein"
+        assert next_markers.next_cursor.is_none()
+
+        let trend = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose"}"#)?)?
+        assert trend.summary.count == 3
+        assert trend.items.len() == 3
+        assert trend.items[0].report_id == fourth.report_id
+        assert trend.items[1].report_id == third.report_id
+        assert std.json.encode(trend.summary) == std.json.encode(glucose)
+
+        let page1 = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","limit":1}"#)?)?
+        assert page1.items.len() == 1
+        assert page1.summary.count == 3
+        assert page1.items[0].report_id == fourth.report_id
+        let .Some(trend_cursor) = page1.next_cursor else {
+            assert false
+            return
+        }
+        let page2 = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", trend_cursor))?)?
+        assert page2.items.len() == 1
+        assert page2.summary.count == 3
+        assert page2.items[0].report_id == third.report_id
+        let .Some(trend_cursor2) = page2.next_cursor else {
+            assert false
+            return
+        }
+        let page3 = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", trend_cursor2))?)?
+        assert page3.items.len() == 1
+        assert page3.summary.count == 3
+        assert page3.items[0].report_id == second.report_id
+        assert page3.next_cursor.is_none()
+
+        let favored = std.json.decode<FavoriteLabReply>(lab("lab.favorite", r#"{"personId":"p","biomarker":"glucose","favorite":true}"#)?)?
+        assert favored.biomarker == "glucose"
+        assert favored.favorite
+        assert lab("lab.favorite", r#"{"personId":"p","biomarker":"glucose","favorite":true}"#)? == r#"{"biomarker":"glucose","favorite":true}"#
+        let favored_overview = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p"}"#)?)?
+        assert favored_overview.items[1].favorite
+        let favored_trend = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose"}"#)?)?
+        assert favored_trend.summary.favorite
+        let other_overview = std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"other"}"#)?)?
+        assert other_overview.items.len() == 1
+        assert other_overview.items[0].biomarker == "glucose"
+        assert !other_overview.items[0].favorite
+        let other_trend = std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"other","biomarker":"glucose"}"#)?)?
+        assert other_trend.summary.count == 1
+        assert !other_trend.summary.favorite
+        let _ = std.json.decode<FavoriteLabReply>(lab("lab.favorite", r#"{"personId":"p","biomarker":"glucose","favorite":false}"#)?)?
+        assert !std.json.decode<core.Lab.Biomarkers>(lab("lab.biomarkers", r#"{"personId":"p"}"#)?)?.items[1].favorite
+        assert !std.json.decode<core.Lab.Trend>(lab("lab.trend", r#"{"personId":"p","biomarker":"glucose"}"#)?)?.summary.favorite
+
+        assert try {
+            let _ = lab("lab.biomarkers", r#"{"personId":"p","biomarker":"glucose"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.biomarkers", r#"{"personId":"p","limit":0}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.biomarkers", r#"{"personId":"p","limit":101}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.biomarkers", r#"{"personId":"p","cursor":"missing"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p","biomarker":""}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","query":"x"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","limit":0}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p","biomarker":"glucose","cursor":"bogus"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"p","biomarker":"missing"}"#)?
+            false
+        } catch {
+            core.Lab.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.trend", r#"{"personId":"other","biomarker":"ferritin"}"#)?
+            false
+        } catch {
+            core.Lab.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.favorite", r#"{"personId":"p","biomarker":"","favorite":true}"#)?
             false
         } catch {
             core.Lab.Error.InvalidInput => true,

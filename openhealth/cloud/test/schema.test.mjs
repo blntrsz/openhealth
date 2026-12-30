@@ -116,6 +116,18 @@ test("actual tool schemas accept decimal strings where permitted", () => {
   );
   assert.equal(validateToolInput("weight.log", {}), false);
   assert.equal(validateToolInput("missing.tool", {}), false);
+
+  assert.equal(validateToolInput("lab.biomarkers", {}), true);
+  assert.equal(validateToolInput("lab.biomarkers", { cursor: "glucose", limit: 2 }), true);
+  assert.equal(validateToolInput("lab.biomarkers", { limit: 0 }), false);
+  assert.equal(validateToolInput("lab.biomarkers", { limit: 101 }), false);
+  assert.equal(validateToolInput("lab.biomarkers", { biomarker: "glucose" }), false);
+  assert.equal(validateToolInput("lab.trend", { biomarker: "glucose" }), true);
+  assert.equal(validateToolInput("lab.trend", { biomarker: "glucose", cursor: "1:g", limit: 100 }), true);
+  assert.equal(validateToolInput("lab.trend", {}), false);
+  assert.equal(validateToolInput("lab.trend", { biomarker: "" }), false);
+  assert.equal(validateToolInput("lab.trend", { biomarker: "glucose", limit: 0 }), false);
+  assert.equal(validateToolInput("lab.trend", { biomarker: "glucose", query: "x" }), false);
 });
 
 test("decimal precision survives JSON-RPC parsing, validation and dispatch", async () => {

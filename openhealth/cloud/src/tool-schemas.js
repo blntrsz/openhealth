@@ -713,6 +713,49 @@ export const toolSchemas = [
     }
   },
   {
+    "name": "lab.biomarkers",
+    "description": "List recorded biomarkers with latest and previous comparable values, changes, flags, favorites, sparkline points and measurement counts. Pass nextCursor as cursor.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "lab.trend",
+    "description": "List all measurements for an exact biomarker key across active reports, newest first, with a biomarker summary. Pass nextCursor as cursor.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "biomarker"
+      ],
+      "properties": {
+        "biomarker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  },
+  {
     "name": "ingredient.create",
     "description": "Create a reusable ingredient with nutrients per 100 g, provenance, optional portions and density. Identical requestId retries replay the original receipt.",
     "inputSchema": {

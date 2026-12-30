@@ -48,6 +48,7 @@ priv fn add_lab_tools(t: i18n.Labels, mut tools: Vec<mcp.Tool>) fails { mcp.Erro
     let change = r#","reportId":{"type":"string"},"revision":{"type":"integer","minimum":1},"reason":{"type":"string"}"#
     let page = r#","cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}"#
     let marker = r#","biomarker":{"type":"string"}"#
+    let trend_marker = r#","biomarker":{"type":"string","minLength":1}"#
     tools.push(mcp.Tool.new(
         "lab.log",
         t.log_lab.clone(),
@@ -93,9 +94,24 @@ priv fn add_lab_tools(t: i18n.Labels, mut tools: Vec<mcp.Tool>) fails { mcp.Erro
         t.search_labs.clone(),
         lab_schema(r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?,
     ))
+    tools.push(mcp.Tool.new(
+        "lab.biomarkers",
+        t.lab_biomarkers.clone(),
+        lab_schema("", page)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "lab.trend",
+        t.lab_trend.clone(),
+        lab_schema(r#","biomarker""#, "$trend_marker$page")?,
+    ))
 }
 
 priv fn handle_lab(call: mcp.Tool.Call, t: i18n.Labels) -> mcp.Tool.Result needs { core.Lab } {
+    // Favorites are written only through the CSRF-protected dashboard endpoint.
+    // Keep this internal tool unroutable even if a caller bypasses the catalog.
+    if call.name == "lab.favorite" {
+        return mcp.Tool.Result.error(t.lab_invalid_arguments.clone())
+    }
     try { structured(tools.lab(call.name, call.arguments_raw)?)? } catch {
         std.json.Bad { .. } => mcp.Tool.Result.error(t.lab_invalid_arguments.clone())
         mcp.Error { .. } => mcp.Tool.Result.error(t.lab_encode_error.clone())

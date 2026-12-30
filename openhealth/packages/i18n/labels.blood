@@ -177,6 +177,27 @@ pub struct Labels {
     pub web_lab_glucose: str
     pub web_lab_sodium: str
     pub web_lab_potassium: str
+    pub web_lab_hba1c: str
+    pub web_lab_thyroid_stimulating_hormone: str
+    pub web_lab_urine_protein: str
+    pub web_lab_vitamin_d_25_oh: str
+    pub web_lab_c_reactive_protein: str
+    pub web_lab_ferritin: str
+    pub web_lab_endocrine_panel: str
+    pub web_lab_urinalysis: str
+    pub web_lab_inflammation: str
+    pub web_lab_iron_studies: str
+    pub web_lab_haemoglobin_alias: str
+    pub web_lab_hgb_alias: str
+    pub web_lab_ldl_c_alias: str
+    pub web_lab_blood_glucose_alias: str
+    pub web_lab_tsh_alias: str
+    pub web_lab_crp_alias: str
+    pub web_lab_optimal: str
+    pub web_sample_central_laboratory: str
+    pub web_sample_riverside_laboratory: str
+    pub web_sample_north_laboratory: str
+    pub web_sample_correction_note: str
     pub web_result_normal: str
     pub web_result_high: str
     pub web_result_low: str
@@ -267,6 +288,108 @@ pub struct Labels {
     pub web_save_language_failed: str
     pub web_choose_language: str
     pub web_language_picker_help: str
+    pub web_trends: str
+    pub web_trends_subtitle: str
+    pub web_loading_trends: str
+    pub web_loading_trend: str
+    pub web_trend_unavailable: str
+    pub web_lab_views: str
+    pub web_back_to_trends: str
+    pub web_back_to_report: str
+    pub web_biomarkers: str
+    pub web_biomarker_details: str
+    pub web_search_biomarkers: str
+    pub web_search_biomarkers_placeholder: str
+    pub web_filter_by_flag: str
+    pub web_flag_filter_all: str
+    pub web_flag_filter_flagged: str
+    pub web_flag_filter_normal: str
+    pub web_only_multiple: str
+    pub web_sort_by: str
+    pub web_sort_name: str
+    pub web_sort_latest: str
+    pub web_sort_change: str
+    pub web_favorites: str
+    pub web_favorites_empty: str
+    pub web_all_biomarkers: str
+    pub web_no_biomarkers: str
+    pub web_no_matching_biomarkers: str
+    pub web_favorite_add: str
+    pub web_favorite_remove: str
+    pub web_favorite_add_named: str
+    pub web_favorite_remove_named: str
+    pub web_latest_short: str
+    pub web_previous_short: str
+    pub web_change_short: str
+    pub web_measurement_singular: str
+    pub web_measurement_plural: str
+    pub web_latest_result: str
+    pub web_previous_comparable: str
+    pub web_absolute_change: str
+    pub web_percentage_change: str
+    pub web_minimum_observed: str
+    pub web_maximum_observed: str
+    pub web_change_unavailable: str
+    pub web_no_previous_comparable: str
+    pub web_percentage_points: str
+    pub web_key: str
+    pub web_aliases: str
+    pub web_specimen: str
+    pub web_method: str
+    pub web_laboratory: str
+    pub web_unit: str
+    pub web_collected: str
+    pub web_result: str
+    pub web_reference_range: str
+    pub web_flag: str
+    pub web_no_flag: str
+    pub web_measurement_details: str
+    pub web_comparability_help: str
+    pub web_incompatible_series: str
+    pub web_qualitative_history: str
+    pub web_chart_range: str
+    pub web_range_6m: str
+    pub web_range_1y: str
+    pub web_range_3y: str
+    pub web_range_all: str
+    pub web_range_custom: str
+    pub web_custom_from: str
+    pub web_custom_to: str
+    pub web_apply_range: str
+    pub web_invalid_date_range: str
+    pub web_chart_label: str
+    pub web_chart_instructions: str
+    pub web_chart_no_points: str
+    pub web_chart_table: str
+    pub web_chart_show_table: str
+    pub web_history_order: str
+    pub web_newest_first: str
+    pub web_oldest_first: str
+    pub web_measurement_history_count: str
+    pub web_view_report: str
+    pub web_report_link: str
+    pub web_history_no_rows: str
+    pub web_chart_measurement: str
+    pub web_chart_measurement_flagged: str
+    pub web_chart_range_band: str
+    pub web_chart_censored: str
+    pub web_loading_more: str
+    pub web_selected: str
+    pub web_range_band_reference: str
+    pub web_tooltip_reference: str
+    pub web_display_precision: str
+    pub web_value_censored_note: str
+    pub web_aliases_separator: str
+    pub web_biomarker: str
+    pub web_view_trend: str
+    pub web_measurements: str
+    pub web_not_combined: str
+    pub web_favorite_failed: str
+    pub web_non_numeric_result: str
+    pub web_missing_unit: str
+    pub web_missing_specimen: str
+    pub web_missing_method: str
+    pub web_not_comparable: str
     pub cloud_tool_error_invalid_input: str
     pub cloud_tool_error_invalid_time: str
     pub cloud_tool_error_too_large: str
@@ -303,6 +426,8 @@ pub struct Labels {
     pub get_latest_lab: str
     pub list_flagged_labs: str
     pub search_labs: str
+    pub lab_biomarkers: str
+    pub lab_trend: str
     pub lab_invalid_arguments: str
     pub lab_encode_error: str
     pub lab_invalid_input: str

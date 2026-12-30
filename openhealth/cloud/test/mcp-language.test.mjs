@@ -166,13 +166,13 @@ test("tools/list localizes descriptions in Hungarian without changing protocol d
 
   const englishTools = english.json.result.tools;
   const hungarianTools = hungarian.json.result.tools;
-  assert.equal(hungarianTools.length, 44);
+  assert.equal(hungarianTools.length, 46);
   assert.deepEqual(withoutDescriptions(hungarianTools), withoutDescriptions(englishTools));
 
   const englishDescriptions = descriptions(englishTools);
   const hungarianDescriptions = descriptions(hungarianTools);
   const localizedDescriptions = descriptions(localizeToolSchemas(toolSchemas, "hu"));
-  assert.equal(englishDescriptions.length, 343);
+  assert.equal(englishDescriptions.length, 345);
   assert.equal(hungarianDescriptions.length, englishDescriptions.length);
   const englishLabels = new Set(Object.values(labels.en));
   const hungarianLabels = new Set(Object.values(labels.hu));
