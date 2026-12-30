@@ -65,9 +65,9 @@ pub struct Meal.Summary {
 pub service Meal {
     /// The same request id and command return the original result, even after later edits.
     fn write(person: str, request: str, change: Meal.Change) -> Meal.Record fails { Meal.Error }
-    fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64>) -> Meal.Record fails { Meal.Error }
+    fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64> = .None) -> Meal.Record fails { Meal.Error }
     fn preview(person: str, entry: Meal.Entry) -> Meal.Details fails { Meal.Error }
     fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error }
     /// Half-open local calendar interval, using each meal's own recorded offset.
-    fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error }
+    fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy> = .None) -> Meal.Summary fails { Meal.Error }
 }

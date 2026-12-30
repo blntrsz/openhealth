@@ -15,7 +15,7 @@ pub service Medication {
     fn record_intake(person: str, request: str, occurrence_id: Option<str>, dose: Option<Medication.Dose>, occurred_at: str, standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error }
     fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error }
     fn correct_record(person: str, request: str, record_id: str, revision: i64, reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error }
-    fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error }
+    fn schedule(person: str, from: str, to: str, regimen_id: Option<str> = .None) -> Medication.OccurrenceList fails { Medication.Error }
     fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error }
-    fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error }
+    fn adherence(person: str, from: str, to: str, regimen_id: Option<str> = .None) -> Medication.Adherence fails { Medication.Error }
 }

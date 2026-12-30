@@ -82,8 +82,7 @@ priv fn resolve_meal(person: str, input: Meal.Entry)
     -> Meal.Details needs { Sql } fails { Meal.Error } {
     meal_key(person)?
     let _ = meal_time(input)?
-    let entry = input.clone()
-    entry.items.clear()
+    let entry = Meal.Entry { kind: input.kind, eaten_at: input.eaten_at.clone(), items: [] }
     let lines: Vec<Meal.Line> = []
     for item in input.items {
         match item {

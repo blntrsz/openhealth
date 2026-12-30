@@ -1,9 +1,9 @@
 Package {
     name: "core"
     version: "0.1.0"
-    caps: [.Fs, .Clock, .Stdio]
+    caps: [.Fs, .Clock, .Stdio, .Random]
     deps: [
         Dep { name: "decimal", source: .Blood }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio, .Random] }
     ]
 }

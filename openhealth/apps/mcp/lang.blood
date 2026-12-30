@@ -16,3 +16,10 @@ pub fn Lang.from_code(code: str) -> Lang {
 pub fn Lang.pick(lang: Lang, en: str, hu: str) -> str {
     if lang is .Hu { hu.clone() } else { en.clone() }
 }
+
+/// Escapes text for direct insertion between quotes in a JSON string literal.
+priv fn json_text(s: str) -> str {
+    let encoded = std.json.encode(s)
+    let end = encoded.len() - 1
+    encoded[1..end].clone()
+}

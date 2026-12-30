@@ -84,11 +84,7 @@ function matchesType(type, value) {
     case "number":
       return typeof value === "number" && Number.isFinite(value);
     case "integer":
-      return (
-        typeof value === "number" &&
-        Number.isFinite(value) &&
-        Number.isInteger(value)
-      );
+      return typeof value === "number" && Number.isSafeInteger(value);
     case "null":
       return value === null;
     default:

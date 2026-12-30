@@ -57,7 +57,7 @@ test "sqlite course schedule yields fourteen occurrences and no day eight" {
         assert record.id == "1"
         assert record.revision == 1i64
         assert record.ends_on == .Some("2026-01-07")
-        let list = Medication.schedule("p", "2026-01-01", "2026-01-10", .None)?
+        let list = Medication.schedule("p", "2026-01-01", "2026-01-10")?
         assert list.items.len() == 14u64
         assert list.items[0].occurrence_id == "1:2026-01-01:08:00"
         assert list.items[0].scheduled_at == "2026-01-01T08:00:00+01:00"
@@ -78,7 +78,7 @@ test "sqlite MWF schedule omits other weekdays" {
         med_clock_at("2026-01-01T00:00:00Z")?
         let regimen = med_test_weekday("Weekday", [.Mon, .Wed, .Fri], ["09:00"], "2026-01-01", .Some("2026-01-11"), "UTC")
         let _ = Medication.set_regimen("p", "create", .None, .None, regimen)?
-        let list = Medication.schedule("p", "2026-01-01", "2026-01-11", .None)?
+        let list = Medication.schedule("p", "2026-01-01", "2026-01-11")?
         assert list.items.len() == 4u64
         assert list.items[0].local_date == "2026-01-02"
         assert list.items[1].local_date == "2026-01-05"
@@ -97,7 +97,7 @@ test "sqlite DST transitions preserve wall time and shift UTC instants" {
         med_clock_at("2026-01-01T00:00:00Z")?
         let berlin = med_test_regimen("Berlin", ["08:00"], "2026-03-28", .Some("2026-03-30"), "Europe/Berlin")
         let _ = Medication.set_regimen("p", "berlin", .None, .None, berlin)?
-        let list = Medication.schedule("p", "2026-03-28", "2026-03-30", .None)?
+        let list = Medication.schedule("p", "2026-03-28", "2026-03-30")?
         assert list.items.len() == 3u64
         assert list.items[0].scheduled_at == "2026-03-28T08:00:00+01:00"
         assert list.items[1].scheduled_at == "2026-03-29T08:00:00+02:00"
@@ -135,13 +135,13 @@ test "revisions preserve past expectations and reject stale updates" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/rev.db") } {
         med_clock_at("2026-01-05T12:00:00Z")?
         let old = med_test_regimen("Old", ["08:00"], "2026-01-01", .None, "Europe/Berlin")
-        let first = Medication.set_regimen("p", "create", .None, .None, old.clone())?
+        let first = Medication.set_regimen("p", "create", .None, .None, old)?
         assert first.revision == 1i64
         let edited = med_test_regimen("New", ["09:00"], "2026-01-01", .None, "Europe/Berlin")
-        let second = Medication.set_regimen("p", "edit", .Some("1"), .Some(1), edited.clone())?
+        let second = Medication.set_regimen("p", "edit", .Some("1"), .Some(1), edited)?
         assert second.revision == 2i64
-        assert (try Medication.set_regimen("p", "stale", .Some("1"), .Some(1), edited.clone())) is .Err(.Conflict)
-        let list = Medication.schedule("p", "2026-01-01", "2026-01-07", .None)?
+        assert (try Medication.set_regimen("p", "stale", .Some("1"), .Some(1), edited)) is .Err(.Conflict)
+        let list = Medication.schedule("p", "2026-01-01", "2026-01-07")?
         assert list.items.len() == 7u64
         for i in 0..4u64 {
             assert list.items[i].name == "Old"
@@ -153,7 +153,7 @@ test "revisions preserve past expectations and reject stale updates" {
             assert list.items[i].regimen_revision == 2i64
             assert list.items[i].local_time == "09:00"
         }
-        let retry = Medication.set_regimen("p", "create", .None, .None, old.clone())?
+        let retry = Medication.set_regimen("p", "create", .None, .None, old)?
         assert retry.revision == 1i64
         assert retry.name == "Old"
         assert (try Medication.set_regimen("p", "create", .None, .None, edited)) is .Err(.Conflict)
@@ -168,7 +168,7 @@ test "retroactive end keeps earlier expectations and stops later ones" {
         let ended = Medication.end_regimen("p", "end", "1", 1, .Some("2026-01-04"))?
         assert ended.revision == 2i64
         assert ended.ends_on == .Some("2026-01-04")
-        let list = Medication.schedule("p", "2026-01-01", "2026-01-06", .None)?
+        let list = Medication.schedule("p", "2026-01-01", "2026-01-06")?
         assert list.items.len() == 4u64
         assert list.items[0].local_date == "2026-01-01"
         assert list.items[3].local_date == "2026-01-04"
@@ -190,7 +190,7 @@ test "end regimen defaults to local today in regimen timezone" {
         let _ = Medication.set_regimen("p", "create", .None, .None, regimen)?
         let ended = Medication.end_regimen("p", "end", "1", 1, .None)?
         assert ended.ends_on == .Some("2026-01-11")
-        let list = Medication.schedule("p", "2026-01-10", "2026-01-12", .None)?
+        let list = Medication.schedule("p", "2026-01-10", "2026-01-12")?
         assert list.items.len() == 2u64
         assert list.items[0].local_date == "2026-01-10"
         assert list.items[1].local_date == "2026-01-11"
@@ -221,7 +221,7 @@ test "intakes skips corrections retractions and retries preserve history" {
         let override = Medication.record_intake("p", "intake2", .Some(occ2.clone()),
             .Some(med_test_dose(2, "tablet")), "2026-01-02T09:00:00Z", .None)?
         assert override.dose.amount == decimal.Decimal.from_i64(2)
-        let after_override = Medication.schedule("p", "2026-01-02", "2026-01-02", .None)?
+        let after_override = Medication.schedule("p", "2026-01-02", "2026-01-02")?
         assert after_override.items[0].state == "taken"
         if after_override.items[0].actual_dose is .Some(value) {
             assert value.amount == decimal.Decimal.from_i64(2)
@@ -243,38 +243,38 @@ test "intakes skips corrections retractions and retries preserve history" {
         assert skipped.dose.amount == decimal.Decimal.from_i64(1)
         assert skipped.occurred_at.is_none()
         assert skipped.scheduled_at == .Some("2026-01-03T08:00:00+00:00")
-        let jan3 = Medication.schedule("p", "2026-01-03", "2026-01-03", .None)?
+        let jan3 = Medication.schedule("p", "2026-01-03", "2026-01-03")?
         assert jan3.items[0].state == "skipped"
-        assert (try Medication.skip_dose("p", "skip2", occ3.clone())) is .Err(.Conflict)
+        assert (try Medication.skip_dose("p", "skip2", occ3)) is .Err(.Conflict)
         assert (try Medication.record_intake("p", "intake_after_skip", .Some(occ3.clone()), .None,
             "2026-01-03T08:00:00Z", .None)) is .Err(.Conflict)
 
-        let corrected = Medication.correct_record("p", "corrB1", override.id.clone(), 1, .None,
+        let corrected = Medication.correct_record("p", "corrB1", override.id, 1, .None,
             .Some(Medication.Replacement { state: "taken", occurred_at: .Some("2026-01-02T09:10:00Z"), dose: .None }))?
         assert corrected.revision == 2i64
         assert corrected.state == "taken"
         assert corrected.dose.amount == decimal.Decimal.from_i64(1)
-        assert (try Medication.correct_record("p", "corrB_stale", override.id.clone(), 1, .None,
+        assert (try Medication.correct_record("p", "corrB_stale", override.id, 1, .None,
             .Some(Medication.Replacement { state: "taken", occurred_at: .Some("2026-01-02T09:15:00Z"), dose: .None }))) is .Err(.Conflict)
-        let reskipped = Medication.correct_record("p", "corrB2", override.id.clone(), 2, .None,
+        let reskipped = Medication.correct_record("p", "corrB2", override.id, 2, .None,
             .Some(Medication.Replacement { state: "skipped", occurred_at: .None, dose: .None }))?
         assert reskipped.revision == 3i64
         assert reskipped.state == "skipped"
         assert reskipped.occurred_at.is_none()
         assert reskipped.dose.amount == decimal.Decimal.from_i64(1)
-        let retracted = Medication.correct_record("p", "corrB3", override.id.clone(), 3, .Some("entered in error"), .None)?
+        let retracted = Medication.correct_record("p", "corrB3", override.id, 3, .Some("entered in error"), .None)?
         assert retracted.revision == 4i64
         assert retracted.retracted
         assert retracted.reason == .Some("entered in error")
-        assert (try Medication.correct_record("p", "corrB4", override.id.clone(), 4, .None, .None)) is .Err(.NotFound)
-        let retry_correction = Medication.correct_record("p", "corrB1", override.id.clone(), 1, .None,
+        assert (try Medication.correct_record("p", "corrB4", override.id, 4, .None, .None)) is .Err(.NotFound)
+        let retry_correction = Medication.correct_record("p", "corrB1", override.id, 1, .None,
             .Some(Medication.Replacement { state: "taken", occurred_at: .Some("2026-01-02T09:10:00Z"), dose: .None }))?
         assert retry_correction.revision == 2i64
         assert retry_correction.retracted == false
-        assert (try Medication.correct_record("p", "corrB1", override.id.clone(), 1, .None,
+        assert (try Medication.correct_record("p", "corrB1", override.id, 1, .None,
             .Some(Medication.Replacement { state: "skipped", occurred_at: .None, dose: .None }))) is .Err(.Conflict)
 
-        let jan2_after_retract = Medication.schedule("p", "2026-01-02", "2026-01-02", .None)?
+        let jan2_after_retract = Medication.schedule("p", "2026-01-02", "2026-01-02")?
         assert jan2_after_retract.items[0].state == "unlogged"
         assert jan2_after_retract.items[0].record_id.is_none()
 
@@ -282,7 +282,7 @@ test "intakes skips corrections retractions and retries preserve history" {
             "2026-01-02T09:20:00Z", .None)?
         assert replacement.id != override.id
         assert replacement.occurrence_id == .Some("1:2026-01-02:08:00")
-        let jan2_final = Medication.schedule("p", "2026-01-02", "2026-01-02", .None)?
+        let jan2_final = Medication.schedule("p", "2026-01-02", "2026-01-02")?
         assert jan2_final.items[0].state == "taken"
         assert jan2_final.items[0].record_id == .Some(replacement.id.clone())
 
@@ -314,9 +314,9 @@ test "intakes skips corrections retractions and retries preserve history" {
         assert (try Medication.record_intake("p", "intake1", .Some(occ1.clone()), .Some(med_test_dose(2, "tablet")),
             "2026-01-01T08:05:00+00:00", .None)) is .Err(.Conflict)
 
-        assert (try Medication.correct_record("p", "standalone_skip", standalone.id.clone(), 1, .None,
+        assert (try Medication.correct_record("p", "standalone_skip", standalone.id, 1, .None,
             .Some(Medication.Replacement { state: "skipped", occurred_at: .None, dose: .None }))) is .Err(.InvalidInput)
-        let standalone_corrected = Medication.correct_record("p", "standalone_time", standalone.id.clone(), 1, .None,
+        let standalone_corrected = Medication.correct_record("p", "standalone_time", standalone.id, 1, .None,
             .Some(Medication.Replacement { state: "taken", occurred_at: .Some("2026-01-02T10:30:00+01:00"), dose: .None }))?
         assert standalone_corrected.revision == 2i64
         assert standalone_corrected.dose.unit == "drop"
@@ -328,9 +328,9 @@ test "validation errors cover person request schedule dates time and occurrence"
     provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/errors.db") } {
         med_clock_at("2026-01-02T12:00:00Z")?
         let base = med_test_regimen("Base", ["08:00"], "2026-01-01", .Some("2026-01-05"), "UTC")
-        assert (try Medication.set_regimen("", "r", .None, .None, base.clone())) is .Err(.InvalidInput)
-        assert (try Medication.set_regimen(" p", "r", .None, .None, base.clone())) is .Err(.InvalidInput)
-        assert (try Medication.set_regimen("p", "", .None, .None, base.clone())) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen("", "r", .None, .None, base)) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen(" p", "r", .None, .None, base)) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen("p", "", .None, .None, base)) is .Err(.InvalidInput)
         let bad_name = med_test_regimen(" ", ["08:00"], "2026-01-01", .None, "UTC")
         assert (try Medication.set_regimen("p", "r", .None, .None, bad_name)) is .Err(.InvalidInput)
         let mut_bad = base.clone()
@@ -371,19 +371,19 @@ test "validation errors cover person request schedule dates time and occurrence"
         assert (try Medication.set_regimen("p", "r", .None, .None, bad_zone)) is .Err(.InvalidTimeZone)
 
         let _ = Medication.set_regimen("p", "ok", .None, .None, base)?
-        assert (try Medication.set_regimen("p", "pair1", .Some("1"), .None, base.clone())) is .Err(.InvalidInput)
-        assert (try Medication.set_regimen("p", "pair2", .None, .Some(1), base.clone())) is .Err(.InvalidInput)
-        assert (try Medication.set_regimen("p", "rev0", .Some("1"), .Some(0), base.clone())) is .Err(.InvalidInput)
-        assert (try Medication.set_regimen("p", "missing", .Some("99"), .Some(1), base.clone())) is .Err(.NotFound)
+        assert (try Medication.set_regimen("p", "pair1", .Some("1"), .None, base)) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen("p", "pair2", .None, .Some(1), base)) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen("p", "rev0", .Some("1"), .Some(0), base)) is .Err(.InvalidInput)
+        assert (try Medication.set_regimen("p", "missing", .Some("99"), .Some(1), base)) is .Err(.NotFound)
         assert (try Medication.end_regimen("p", "endmissing", "99", 1, .None)) is .Err(.NotFound)
         assert (try Medication.end_regimen("p", "endbefore", "1", 1, .Some("2025-12-31"))) is .Err(.InvalidDate)
 
-        assert (try Medication.schedule("p", "2026-01-03", "2026-01-01", .None)) is .Err(.InvalidDate)
-        assert (try Medication.schedule("p", "2026-01-01", "2027-01-02", .None)) is .Err(.TooLarge)
+        assert (try Medication.schedule("p", "2026-01-03", "2026-01-01")) is .Err(.InvalidDate)
+        assert (try Medication.schedule("p", "2026-01-01", "2027-01-02")) is .Err(.TooLarge)
         assert (try Medication.schedule("p", "2026-01-01", "2026-01-02", .Some(" bad"))) is .Err(.InvalidInput)
         assert (try Medication.schedule("p", "2026-01-01", "2026-01-02", .Some("99"))) is .Err(.NotFound)
-        assert (try Medication.adherence("p", "2026-01-03", "2026-01-01", .None)) is .Err(.InvalidDate)
-        assert (try Medication.adherence("p", "2007-01-01", "2017-05-01", .None)) is .Err(.TooLarge)
+        assert (try Medication.adherence("p", "2026-01-03", "2026-01-01")) is .Err(.InvalidDate)
+        assert (try Medication.adherence("p", "2007-01-01", "2017-05-01")) is .Err(.TooLarge)
         assert (try Medication.history("p", .Some("2026-01-03"), .Some("2026-01-01"), .None, false, .None, 10)) is .Err(.InvalidDate)
         assert (try Medication.history("p", .None, .None, .None, false, .None, 0)) is .Err(.InvalidInput)
         assert (try Medication.history("p", .None, .None, .None, false, .None, 101)) is .Err(.InvalidInput)
@@ -414,12 +414,12 @@ test "people are isolated across regimens records schedules and history" {
         assert Medication.regimens("bob", "all")?.items.is_empty()
         assert (try Medication.record_intake("bob", "b1", .Some(occ.clone()), .None, "2026-01-01T08:05:00Z", .None)) is .Err(.NotFound)
         let record = Medication.record_intake("alice", "a1", .Some(occ), .None, "2026-01-01T08:05:00Z", .None)?
-        assert (try Medication.correct_record("bob", "b2", record.id.clone(), 1, .None, .None)) is .Err(.NotFound)
+        assert (try Medication.correct_record("bob", "b2", record.id, 1, .None, .None)) is .Err(.NotFound)
         assert (try Medication.skip_dose("bob", "b3", "1:2026-01-02:08:00")) is .Err(.NotFound)
-        assert Medication.schedule("bob", "2026-01-01", "2026-01-03", .None)?.items.is_empty()
+        assert Medication.schedule("bob", "2026-01-01", "2026-01-03")?.items.is_empty()
         assert (try Medication.schedule("bob", "2026-01-01", "2026-01-03", .Some("1"))) is .Err(.NotFound)
         assert Medication.history("bob", .None, .None, .None, true, .None, 100)?.items.is_empty()
-        let adherence = Medication.adherence("bob", "2026-01-01", "2026-01-03", .None)?
+        let adherence = Medication.adherence("bob", "2026-01-01", "2026-01-03")?
         assert adherence.expected == 0u64
         assert adherence.last_intake.is_none()
         assert Medication.regimens("alice", "all")?.items.len() == 1u64
@@ -437,7 +437,7 @@ test "adherence example counts elapsed outcomes and excludes standalone and futu
         let _ = Medication.skip_dose("p", "d3", "1:2026-01-03:08:00")?
         let standalone = Medication.record_intake("p", "d4", .None, .None, "2026-01-04T09:00:00Z",
             .Some(med_test_standalone("Vitamin D", med_test_dose(1, "drop"))))?
-        let result = Medication.adherence("p", "2026-01-01", "2026-01-10", .None)?
+        let result = Medication.adherence("p", "2026-01-01", "2026-01-10")?
         assert result.expected == 4u64
         assert result.taken == 2u64
         assert result.skipped == 1u64
@@ -469,7 +469,7 @@ test "adherence example counts elapsed outcomes and excludes standalone and futu
         } else {
             assert false
         }
-        let empty = Medication.adherence("p", "2026-01-20", "2026-01-21", .None)?
+        let empty = Medication.adherence("p", "2026-01-20", "2026-01-21")?
         assert empty.expected == 0u64
         assert empty.recorded_adherence_percent.is_none()
 
@@ -494,7 +494,7 @@ test "sqlite streaks and last intake follow recorded chronology" {
         let _ = Medication.skip_dose("p", "s12", "1:2026-01-12:08:00")?
         let _ = Medication.record_intake("p", "r14", .Some("1:2026-01-14:08:00"), .None, "2026-01-14T08:05:00Z", .None)?
         let _ = Medication.record_intake("p", "r16", .Some("1:2026-01-16:08:00"), .None, "2026-01-16T08:05:00Z", .None)?
-        let result = Medication.adherence("p", "2026-01-05", "2026-01-21", .None)?
+        let result = Medication.adherence("p", "2026-01-05", "2026-01-21")?
         assert result.expected == 8u64
         assert result.taken == 6u64
         assert result.skipped == 1u64
@@ -527,7 +527,7 @@ test "history pagination orders by sort time and validates cursor ownership" {
         assert page1.items.len() == 2u64
         assert page1.items[0].id == skip.id
         assert page1.next_cursor.is_some()
-        let page2 = Medication.history("p", .None, .None, .None, false, page1.next_cursor.clone(), 2)?
+        let page2 = Medication.history("p", .None, .None, .None, false, page1.next_cursor, 2)?
         assert page2.items.len() == 2u64
         assert page2.items[0].local_date == "2026-01-03"
         assert page2.next_cursor.is_some()
@@ -549,7 +549,7 @@ test "history pagination orders by sort time and validates cursor ownership" {
         let by_regimen = Medication.history("p", .None, .None, .Some("1"), false, .None, 100)?
         assert by_regimen.items.len() == 2u64
 
-        let _ = Medication.correct_record("p", "retract", first.id.clone(), 1, .Some("duplicate"), .None)?
+        let _ = Medication.correct_record("p", "retract", first.id, 1, .Some("duplicate"), .None)?
         let active_only = Medication.history("p", .None, .None, .None, false, .None, 100)?
         assert active_only.items.len() == 4u64
         let with_retracted = Medication.history("p", .None, .None, .None, true, .None, 100)?
@@ -600,7 +600,7 @@ test "course progress keeps past expectations when a revision moves startsOn" {
         let _ = Medication.record_intake("p", "course-take", .Some("1:2026-01-01:08:00"), .None, "2026-01-01T08:05:00Z", .None)?
         let moved = med_test_regimen("Moved", ["09:00"], "2026-01-05", .Some("2026-01-10"), "UTC")
         let _ = Medication.set_regimen("p", "course-2", .Some("1"), .Some(1), moved)?
-        let schedule = Medication.schedule("p", "2026-01-01", "2026-01-10", .None)?
+        let schedule = Medication.schedule("p", "2026-01-01", "2026-01-10")?
         assert schedule.items.len() == 10u64
         assert schedule.items[0].local_date == "2026-01-01"
         assert schedule.items[0].local_time == "08:00"
@@ -611,7 +611,7 @@ test "course progress keeps past expectations when a revision moves startsOn" {
         assert views.items[0].progress.total_expected == .Some(10u64)
         assert views.items[0].progress.elapsed_expected == 5u64
         assert views.items[0].progress.taken == 1u64
-        let adherence = Medication.adherence("p", "2026-01-01", "2026-01-10", .None)?
+        let adherence = Medication.adherence("p", "2026-01-01", "2026-01-10")?
         assert adherence.courses.len() == 1u64
         assert adherence.courses[0].starts_on == "2026-01-01"
         assert adherence.courses[0].total_expected == 10u64
@@ -627,14 +627,14 @@ test "orphan outcomes remain in schedule and adherence after a same-day revision
         let rec = Medication.record_intake("p", "orphan-take", .Some("1:2026-01-05:08:00"), .None, "2026-01-05T08:05:00Z", .None)?
         let edited = med_test_regimen("Edited", ["09:00"], "2026-01-01", .Some("2026-01-10"), "UTC")
         let _ = Medication.set_regimen("p", "orphan-2", .Some("1"), .Some(1), edited)?
-        let schedule = Medication.schedule("p", "2026-01-05", "2026-01-05", .None)?
+        let schedule = Medication.schedule("p", "2026-01-05", "2026-01-05")?
         assert schedule.items.len() == 2u64
         assert schedule.items[0].occurrence_id == "1:2026-01-05:08:00"
         assert schedule.items[0].state == "taken"
         assert schedule.items[0].record_id == .Some(rec.id.clone())
         assert schedule.items[1].occurrence_id == "1:2026-01-05:09:00"
         assert schedule.items[1].state == "unlogged"
-        let adherence = Medication.adherence("p", "2026-01-05", "2026-01-05", .None)?
+        let adherence = Medication.adherence("p", "2026-01-05", "2026-01-05")?
         assert adherence.expected == 2u64
         assert adherence.taken == 1u64
         assert adherence.unlogged == 1u64
@@ -647,7 +647,7 @@ test "history range, result size and timestamp bounds are enforced" {
         med_clock_at("2026-01-01T00:00:00Z")?
         let wide = med_test_regimen("Many", ["01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"], "2026-01-01", .Some("2026-12-31"), "UTC")
         let _ = Medication.set_regimen("p", "wide", .None, .None, wide)?
-        assert (try Medication.schedule("p", "2026-01-01", "2026-12-31", .None)) is .Err(.TooLarge)
+        assert (try Medication.schedule("p", "2026-01-01", "2026-12-31")) is .Err(.TooLarge)
         assert (try Medication.history("p", .Some("2026-01-01"), .Some("2027-01-02"), .None, false, .None, 100)) is .Err(.TooLarge)
         let old = med_test_standalone("Old", med_test_dose(1, "drop"))
         assert (try Medication.record_intake("p", "old-intake", .None, .None, "2006-12-31T23:00:00Z", .Some(old))) is .Err(.InvalidDate)
@@ -660,16 +660,142 @@ test "replay mismatches conflict before input validation" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/replays.db") } {
         med_clock_at("2026-01-02T12:00:00Z")?
         let regimen = med_test_regimen("Replay", ["08:00"], "2026-01-01", .Some("2026-01-05"), "UTC")
-        let created = Medication.set_regimen("p", "reg-req", .None, .None, regimen.clone())?
-        assert (try Medication.set_regimen("p", "reg-req", .Some(created.id.clone()), .None, regimen.clone())) is .Err(.Conflict)
+        let created = Medication.set_regimen("p", "reg-req", .None, .None, regimen)?
+        assert (try Medication.set_regimen("p", "reg-req", .Some(created.id.clone()), .None, regimen)) is .Err(.Conflict)
         let intake = Medication.record_intake("p", "intake-req", .Some("1:2026-01-01:08:00"), .None, "2026-01-01T08:05:00Z", .None)?
         let standalone = med_test_standalone("X", med_test_dose(1, "drop"))
         assert (try Medication.record_intake("p", "intake-req", .Some("1:2026-01-01:08:00"), .None, "2026-01-01T08:05:00Z", .Some(standalone))) is .Err(.Conflict)
         let _ = Medication.skip_dose("p", "skip-req", "1:2026-01-02:08:00")?
         assert (try Medication.skip_dose("p", "skip-req", "bad")) is .Err(.Conflict)
-        let _ = Medication.correct_record("p", "correct-req", intake.id.clone(), 1, .Some("fix"), .None)?
-        assert (try Medication.correct_record("p", "correct-req", intake.id.clone(), 0, .None, .None)) is .Err(.Conflict)
-        let _ = Medication.end_regimen("p", "end-req", created.id.clone(), 1, .Some("2026-01-03"))?
-        assert (try Medication.end_regimen("p", "end-req", created.id.clone(), 1, .Some("bad-date"))) is .Err(.Conflict)
+        let _ = Medication.correct_record("p", "correct-req", intake.id, 1, .Some("fix"), .None)?
+        assert (try Medication.correct_record("p", "correct-req", intake.id, 0, .None, .None)) is .Err(.Conflict)
+        let _ = Medication.end_regimen("p", "end-req", created.id, 1, .Some("2026-01-03"))?
+        assert (try Medication.end_regimen("p", "end-req", created.id, 1, .Some("bad-date"))) is .Err(.Conflict)
+    }
+}
+
+test "sqlite aggregates reject oversized open ended and long course work" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/oversized.db") } {
+        med_clock_at("2026-12-30T12:00:00Z")?
+        let times: Vec<str> = ["01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"]
+        let open = med_test_regimen("Open", times, "2007-01-01", .None, "UTC")
+        let _ = Medication.set_regimen("p", "open", .None, .None, open)?
+        assert (try Medication.regimens("p", "all")) is .Err(.TooLarge)
+        assert (try Medication.schedule("p", "2026-01-01", "2026-12-31")) is .Err(.TooLarge)
+
+        let long = med_test_regimen("Long", times, "2007-01-01", .Some("2016-12-31"), "UTC")
+        let _ = Medication.set_regimen("q", "long", .None, .None, long)?
+        assert (try Medication.adherence("q", "2026-12-30", "2026-12-30")) is .Err(.TooLarge)
+        assert (try Medication.regimens("q", "ended")) is .Err(.TooLarge)
+    }
+}
+
+test "service filter defaults match all and explicit regimen filters narrow" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/defaults.db") } {
+        med_clock_at("2026-01-02T12:00:00Z")?
+        let first = med_test_regimen("First", ["08:00"], "2026-01-01", .Some("2026-01-02"), "UTC")
+        let second = med_test_regimen("Second", ["09:00"], "2026-01-01", .Some("2026-01-02"), "UTC")
+        let _ = Medication.set_regimen("p", "first", .None, .None, first)?
+        let _ = Medication.set_regimen("p", "second", .None, .None, second)?
+        let all = Medication.schedule("p", "2026-01-01", "2026-01-02")?
+        assert all.items.len() == 4u64
+        let only_first = Medication.schedule("p", "2026-01-01", "2026-01-02", .Some("1"))?
+        assert only_first.items.len() == 2u64
+        for item in only_first.items { assert item.regimen_id == "1" }
+        let only_second = Medication.schedule("p", "2026-01-01", "2026-01-02", .Some("2"))?
+        assert only_second.items.len() == 2u64
+        for item in only_second.items { assert item.regimen_id == "2" }
+        let _ = Medication.record_intake("p", "take1", .Some("1:2026-01-01:08:00"), .None,
+            "2026-01-01T08:05:00Z", .None)?
+        let _ = Medication.skip_dose("p", "skip2", "2:2026-01-01:09:00")?
+        let all_adherence = Medication.adherence("p", "2026-01-01", "2026-01-02")?
+        assert all_adherence.expected == 4u64
+        assert all_adherence.taken == 1u64
+        assert all_adherence.skipped == 1u64
+        assert all_adherence.unlogged == 2u64
+        let first_adherence = Medication.adherence("p", "2026-01-01", "2026-01-02", .Some("1"))?
+        assert first_adherence.expected == 2u64
+        assert first_adherence.taken == 1u64
+        assert first_adherence.unlogged == 1u64
+        let second_adherence = Medication.adherence("p", "2026-01-01", "2026-01-02", .Some("2"))?
+        assert second_adherence.expected == 2u64
+        assert second_adherence.taken == 0u64
+        assert second_adherence.skipped == 1u64
+        assert second_adherence.unlogged == 1u64
+    }
+}
+
+test "medication transaction faults poison session while preserving primary errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let cleanup_db = open_medications("/medication-cleanup.db")?
+        let cleanup_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        cleanup_session.with { mut poisoned =>
+            assert (try med_begin(cleanup_db, mut poisoned, true)) is .Ok(_)
+            assert (try med_transaction(cleanup_db, "COMMIT")) is .Ok(_)
+            let failed: Result<str, Medication.Error> = .Err(.InvalidInput)
+            assert (try med_finish(cleanup_db, mut poisoned, failed, true)) is .Err(.InvalidInput)
+            assert poisoned
+            assert (try med_begin(cleanup_db, mut poisoned, true)) is .Err(.Storage)
+            assert (try med_begin(cleanup_db, mut poisoned, false)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move cleanup_session)
+        close_medications(move cleanup_db)
+
+        let commit_db = open_medications("/medication-commit.db")?
+        let commit_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        commit_session.with { mut poisoned =>
+            assert (try med_begin(commit_db, mut poisoned, true)) is .Ok(_)
+            assert (try med_transaction(commit_db, "ROLLBACK")) is .Ok(_)
+            let succeeded: Result<str, Medication.Error> = .Ok("result")
+            assert (try med_finish(commit_db, mut poisoned, succeeded, true)) is .Err(.Storage)
+            assert poisoned
+            assert (try med_begin(commit_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move commit_session)
+        close_medications(move commit_db)
+
+        let healthy_db = open_medications("/medication-healthy.db")?
+        let healthy_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        healthy_session.with { mut poisoned =>
+            assert (try med_begin(healthy_db, mut poisoned, true)) is .Ok(_)
+            let failed: Result<str, Medication.Error> = .Err(.Conflict)
+            assert (try med_finish(healthy_db, mut poisoned, failed, true)) is .Err(.Conflict)
+            assert !poisoned
+            assert (try med_begin(healthy_db, mut poisoned, true)) is .Ok(_)
+            let succeeded: Result<str, Medication.Error> = .Ok("ok")
+            assert (try med_finish(healthy_db, mut poisoned, succeeded, true)) is .Ok("ok")
+            assert !poisoned
+        }
+        assert !std.sync.Mutex.into_inner(move healthy_session)
+        close_medications(move healthy_db)
+    }
+}
+
+test "sqlite regimen status filters match all and preserve id order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/status.db") } {
+        med_clock_at("2026-01-05T12:00:00Z")?
+        let ended = med_test_regimen("Ended", ["08:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+        let active = med_test_regimen("Active", ["08:00"], "2026-01-01", .Some("2026-01-10"), "UTC")
+        let upcoming = med_test_regimen("Upcoming", ["08:00"], "2026-01-06", .None, "UTC")
+        let _ = Medication.set_regimen("p", "ended", .None, .None, ended)?
+        let _ = Medication.set_regimen("p", "active", .None, .None, active)?
+        let _ = Medication.set_regimen("p", "upcoming", .None, .None, upcoming)?
+        let all = Medication.regimens("p", "all")?
+        assert all.items.len() == 3u64
+        assert all.items[0].id == "1"
+        assert all.items[0].status == "ended"
+        assert all.items[1].id == "2"
+        assert all.items[1].status == "active"
+        assert all.items[2].id == "3"
+        assert all.items[2].status == "upcoming"
+        let only_ended = Medication.regimens("p", "ended")?
+        assert only_ended.items.len() == 1u64
+        assert only_ended.items[0].id == "1"
+        let only_active = Medication.regimens("p", "active")?
+        assert only_active.items.len() == 1u64
+        assert only_active.items[0].id == "2"
+        let only_upcoming = Medication.regimens("p", "upcoming")?
+        assert only_upcoming.items.len() == 1u64
+        assert only_upcoming.items[0].id == "3"
     }
 }

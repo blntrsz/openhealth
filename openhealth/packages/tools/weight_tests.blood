@@ -1,5 +1,11 @@
 namespace tools
 
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct LatestReply {
+    priv measurement: Option<core.weight.Measurement>
+}
+
 test "native tool decoding preserves owner boundaries and measurement receipts" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/tools.db") } {
         let logged = weight("weight.log", r#"{"personId":"a","kg":68.125}"#)?
@@ -14,5 +20,114 @@ test "native tool decoding preserves owner boundaries and measurement receipts" 
         let page = std.json.decode<core.weight.Page>(list)?
         assert page.items.len() == 1
         assert page.items[0].kg == 70.25
+    }
+}
+
+test "weight tool decodes omitted options and typed latest payloads" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weight-typed.db") } {
+        let empty = std.json.decode<LatestReply>(weight("weight.getLatest", r#"{"personId":"p"}"#)?)?
+        assert empty.measurement.is_none()
+        let logged = std.json.decode<core.weight.Measurement>(weight("weight.log", r#"{"personId":"p","kg":70.5}"#)?)?
+        assert logged.id == 1
+        let latest_raw = weight("weight.getLatest", r#"{"personId":"p"}"#)?
+        assert latest_raw.starts_with(r#"{"measurement":{"id":1,"kg":70.5,"#)
+        let latest = std.json.decode<LatestReply>(latest_raw)?
+        let .Some(measurement) = latest.measurement else {
+            assert false
+            return
+        }
+        assert measurement.id == logged.id
+        assert measurement.kg == 70.5
+        assert measurement.logged_at_ms == logged.logged_at_ms
+        let listed = std.json.decode<core.weight.Page>(weight("weight.list", r#"{"personId":"p"}"#)?)?
+        assert listed.items.len() == 1
+        assert listed.next_cursor.is_none()
+        let explicit_null = std.json.decode<core.weight.Page>(weight("weight.list", r#"{"personId":"p","cursor":null}"#)?)?
+        assert explicit_null.items.len() == 1
+    }
+}
+
+test "weight tool preserves person isolation and reports validation and decode errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weight-errors.db") } {
+        let logged = std.json.decode<core.weight.Measurement>(weight("weight.log", r#"{"personId":"p","kg":70.5}"#)?)?
+        assert std.json.decode<LatestReply>(weight("weight.getLatest", r#"{"personId":"other"}"#)?)?.measurement.is_none()
+        assert std.json.decode<core.weight.Page>(weight("weight.list", r#"{"personId":"other"}"#)?)?.items.is_empty()
+        assert try {
+            let _ = weight("weight.adjust", r#"{"personId":"other","id":1,"kg":71.0}"#)?
+            false
+        } catch {
+            core.weight.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.list", r#"{"personId":"p","cursor":99}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.list", r#"{"personId":"p","cursor":0}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.list", r#"{"personId":"other","cursor":1}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.log", r#"{"personId":" p","kg":70.5}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidPerson => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.log", r#"{"personId":"p","kg":0}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidWeight => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.adjust", r#"{"personId":"p","id":1,"kg":-1}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidWeight => true,
+            other => fail other
+        }
+        let cases: [(str, str); 9] = [
+            ("weight.log", r#"{"personId":"p"}"#),
+            ("weight.log", r#"{"personId":"p","kg":"heavy"}"#),
+            ("weight.log", r#"{"personId":"p","kg":70.5,"extra":true}"#),
+            ("weight.adjust", r#"{"personId":"p","kg":70.5}"#),
+            ("weight.adjust", r#"{"personId":"p","id":"1","kg":70.5}"#),
+            ("weight.getLatest", r#"{"personId":"p","extra":true}"#),
+            ("weight.getLatest", r#"{"kg":70.5}"#),
+            ("weight.list", r#"{"personId":"p","cursor":"abc"}"#),
+            ("weight.list", r#"{"personId":"p","extra":true}"#),
+        ]
+        for case in cases {
+            assert try {
+                let _ = weight(case.0, case.1)?
+                false
+            } catch {
+                std.json.Bad { .. } => true,
+                other => fail other
+            }
+        }
+        assert try {
+            let _ = weight("weight.unknown", "{")?
+            false
+        } catch {
+            core.weight.Error.NotFound => true,
+            other => fail other
+        }
+        assert logged.kg == 70.5
     }
 }

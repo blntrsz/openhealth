@@ -11,6 +11,7 @@ test "meal catalog survives restarts and replays the original request" {
         provide { Meal.Sqlite("/meal.db") } {
             let first = Meal.write("p", "one", create)?
             assert first is .Ingredient { .. }
+            assert Meal.get("p", .Ingredient, "1")? is .Ingredient { .. }
             assert Meal.list("p", .Ingredients("sweet"), .None, 1)?.items.len() == 1
             assert (try Meal.get("other", .Ingredient, "1", .None)) is .Err(.NotFound)
             let previous = Meal.Version { id: "1", revision: 1 }
@@ -23,6 +24,7 @@ test "meal catalog survives restarts and replays the original request" {
             assert Meal.list("p", .Ingredients(""), .None, 10)?.items.is_empty()
             assert Meal.get("p", .Ingredient, "1", .Some(1))? is .Ingredient { .. }
             assert (try Meal.get("p", .Ingredient, "1", .None)) is .Err(.NotFound)
+            assert (try Meal.get("p", .Ingredient, "1")) is .Err(.NotFound)
         }
     }
 }
@@ -53,11 +55,17 @@ test "recipe pins ingredients and meal pins recipe across edits and local midnig
         let _ = Meal.write("p", "new", change)?
         assert Meal.preview("p", entry)?.total.nutrition.kcal == decimal.Decimal.parse_exact("40")?
         assert std.json.encode(Meal.write("p", "break", log)?) == std.json.encode(first)
+        let latest = Meal.summary("p", "2026-03-01", "2026-03-02")?
+        assert latest.meal_count == 1
+        let .Some(latest_total) = latest.total else { assert false; return }
+        assert latest_total.nutrition.kcal == expected
+        assert latest.groups.is_empty()
         let summary = Meal.summary("p", "2026-03-01", "2026-03-02", .Some(.Day))?
         assert summary.meal_count == 1
         assert summary.groups[0].key == "2026-03-01"
         assert summary.groups[0].total.nutrition.kcal == expected
         assert Meal.summary("p", "2026-02-28", "2026-03-01", .None)?.meal_count == 0
+        assert Meal.summary("p", "2026-02-28", "2026-03-01")?.meal_count == 0
         let _ = Meal.write("p", "twice", log)?
         let filter = Meal.Filter.Diary { start: .None, end: .None, kind: .Some(.Snack) }
         let page = Meal.list("p", filter, .None, 1)?
@@ -89,6 +97,86 @@ test "meal catalog cursor crosses SQL windows and skips archived and stale revis
         assert Meal.list("p", .Ingredients("Food 4"), .None, 1)?.items.is_empty()
         assert Meal.list("p", .Ingredients("Food 1"), .None, 100)?.items.len() == 11
     }
+}
+
+test "meal transaction faults poison session while preserving primary errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let cleanup_db = open_meals("/meal-cleanup.db")?
+        defer close_meals(move cleanup_db)
+        let cleanup_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        cleanup_session.with { mut poisoned =>
+            assert (try meal_begin(cleanup_db, mut poisoned, true)) is .Ok(_)
+            assert (try transaction(cleanup_db, "COMMIT")) is .Ok(_)
+            let failed: Result<str, Meal.Error> = .Err(.Conflict)
+            assert (try finish(cleanup_db, mut poisoned, failed, true)) is .Err(.Conflict)
+            assert poisoned
+            assert (try meal_begin(cleanup_db, mut poisoned, true)) is .Err(.Storage)
+            assert (try meal_begin(cleanup_db, mut poisoned, false)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move cleanup_session)
+
+        let commit_db = open_meals("/meal-commit.db")?
+        defer close_meals(move commit_db)
+        let commit_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        commit_session.with { mut poisoned =>
+            assert (try meal_begin(commit_db, mut poisoned, true)) is .Ok(_)
+            assert (try transaction(commit_db, "ROLLBACK")) is .Ok(_)
+            let succeeded: Result<str, Meal.Error> = .Ok("result")
+            assert (try finish(commit_db, mut poisoned, succeeded, true)) is .Err(.Storage)
+            assert poisoned
+            assert (try meal_begin(commit_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move commit_session)
+
+        let healthy_db = open_meals("/meal-healthy.db")?
+        defer close_meals(move healthy_db)
+        let healthy_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        healthy_session.with { mut poisoned =>
+            assert (try meal_begin(healthy_db, mut poisoned, true)) is .Ok(_)
+            let failed: Result<str, Meal.Error> = .Err(.Conflict)
+            assert (try finish(healthy_db, mut poisoned, failed, true)) is .Err(.Conflict)
+            assert !poisoned
+            assert (try meal_begin(healthy_db, mut poisoned, true)) is .Ok(_)
+            let succeeded: Result<str, Meal.Error> = .Ok("ok")
+            assert (try finish(healthy_db, mut poisoned, succeeded, true)) is .Ok("ok")
+            assert !poisoned
+        }
+        assert !std.sync.Mutex.into_inner(move healthy_session)
+    }
+}
+
+test "legacy Worker commands replay for every meal change variant" {
+    let ingredient = sample_food()?
+    let legacy_ingredient = r#"{"kind":"ingredient","stream":"ingredient","previous":null,"ingredient":__BODY__}"#.replace("__BODY__", std.json.encode(ingredient))
+    let ingredient_change = Meal.Change.Ingredient { previous: .None, ingredient }
+    assert prior_cloud_command(legacy_ingredient, std.json.encode(ingredient_change))
+
+    let recipe = std.json.decode<Meal.Recipe>(r#"{"name":"Legacy","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":10}}],"yield":{}}"#)?
+    let legacy_recipe = r#"{"kind":"recipe","stream":"recipe","previous":null,"recipe":__BODY__}"#.replace("__BODY__", std.json.encode(recipe))
+    let wrong_stream = r#"{"kind":"recipe","stream":"meal","previous":null,"recipe":__BODY__}"#.replace("__BODY__", std.json.encode(recipe))
+    let recipe_change = Meal.Change.Recipe { previous: .None, recipe }
+    assert prior_cloud_command(legacy_recipe, std.json.encode(recipe_change))
+
+    let entry = std.json.decode<Meal.Entry>(r#"{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":10}}]}"#)?
+    let legacy_log = r#"{"kind":"log","stream":"meal","previous":null,"entry":__BODY__}"#.replace("__BODY__", std.json.encode(entry))
+    let log_change = Meal.Change.Log { previous: .None, entry }
+    assert prior_cloud_command(legacy_log, std.json.encode(log_change))
+
+    let archive_change = Meal.Change.Archive { stream: .Diary, previous: Meal.Version { id: "3", revision: 1 } }
+    let legacy_archive = r#"{"kind":"archive","stream":"meal","previous":{"id":"3","revision":1}}"#
+    assert prior_cloud_command(legacy_archive, std.json.encode(archive_change))
+
+    assert !prior_cloud_command(wrong_stream, std.json.encode(recipe_change))
+    let missing_field = legacy_recipe.replace("\"stream\":\"recipe\",", "")
+    assert !prior_cloud_command(missing_field, std.json.encode(recipe_change))
+    let extra_field = legacy_recipe.replace("\"stream\":\"recipe\"", "\"stream\":\"recipe\",\"extra\":1")
+    assert !prior_cloud_command(extra_field, std.json.encode(recipe_change))
+    let unknown_kind = r#"{"kind":"unknown","stream":"ingredient","previous":null}"#
+    assert !prior_cloud_command(unknown_kind, std.json.encode(ingredient_change))
+    let unknown_archive = r#"{"kind":"archive","stream":"other","previous":{"id":"3","revision":1}}"#
+    assert !prior_cloud_command(unknown_archive, std.json.encode(archive_change))
+    let malformed = "{"
+    assert !prior_cloud_command(malformed, std.json.encode(ingredient_change))
 }
 
 test "pancakes use cooked yield, density and unrounded batch totals" {

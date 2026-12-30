@@ -7,6 +7,20 @@ priv fn meal_key(s: str) fails { Meal.Error } {
     if s.trim().is_empty() { fail .InvalidInput }
 }
 
+priv fn validate_quantity(quantity: Meal.Quantity) fails { Meal.Error } {
+    match quantity {
+        .Grams { amount } => if !amount.is_positive() { fail .InvalidQuantity }
+        .Kilograms { amount } => if !amount.is_positive() { fail .InvalidQuantity }
+        .Milliliters { amount } => if !amount.is_positive() { fail .InvalidQuantity }
+        .Liters { amount } => if !amount.is_positive() { fail .InvalidQuantity }
+        .Portion { portion_id, count } => {
+            meal_key(portion_id)?
+            if !count.is_positive() { fail .InvalidQuantity }
+        }
+        .Batch { .. } => fail .InvalidQuantity
+    }
+}
+
 pub fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
     meal_key(food.name)?
     if food.brand is .Some(b) { meal_key(b)? }
@@ -46,12 +60,11 @@ pub fn validate_ingredient(food: Meal.Ingredient) fails { Meal.Error } {
         if density.le(zero) || density.gt(hundred) { fail .InvalidQuantity }
     }
 
-    let portion_ids: Vec<str> = []
+    let portion_ids: std.BTreeSet<str> = std.BTreeSet.new()
     for portion in food.portions {
         meal_key(portion.id)?
         meal_key(portion.name)?
-        if portion_ids.contains(portion.id) { fail .InvalidInput }
-        portion_ids.push(portion.id.clone())
+        if !portion_ids.insert(portion.id.clone()) { fail .InvalidInput }
         if portion.grams.le(zero) || portion.grams.gt(max_portion_grams) {
             fail .InvalidQuantity
         }
@@ -68,6 +81,7 @@ pub fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
         if component.revision is .Some(revision) {
             if revision <= 0 { fail .InvalidInput }
         }
+        validate_quantity(component.quantity)?
     }
 
     let zero = decimal.Decimal.ZERO
@@ -76,12 +90,11 @@ pub fn validate_recipe(recipe: Meal.Recipe) fails { Meal.Error } {
         if grams.le(zero) || grams.gt(max_yield_grams) { fail .InvalidQuantity }
     }
 
-    let serving_ids: Vec<str> = []
+    let serving_ids: std.BTreeSet<str> = std.BTreeSet.new()
     for serving in recipe.output.portions {
         meal_key(serving.id)?
         meal_key(serving.name)?
-        if serving_ids.contains(serving.id) { fail .InvalidInput }
-        serving_ids.push(serving.id.clone())
+        if !serving_ids.insert(serving.id.clone()) { fail .InvalidInput }
         if serving.count.le(zero) { fail .InvalidQuantity }
     }
 }

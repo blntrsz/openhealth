@@ -2,7 +2,10 @@ namespace preferences
 
 // Native stdio serves multiple records. The preference belongs to the OS user.
 pub fn directory() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("OPENHEALTH_CONFIG_DIR") is .Some(path) { return path.clone() }
+    match move std.sys.Env.var("OPENHEALTH_CONFIG_DIR") {
+        .Some(path) => return path
+        .None => ()
+    }
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(path) {
         if path.starts_with("/") { return std.path.join(path, "openhealth") }
     }

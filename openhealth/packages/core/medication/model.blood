@@ -99,7 +99,7 @@ pub struct Medication.RegimenList {
 }
 
 @derive(std.Json)
-@std.Json(rename_all: "camelCase")
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
 pub struct Medication.StandaloneIntake {
     pub name: str
     pub category: Medication.Category

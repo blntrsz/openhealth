@@ -25,10 +25,11 @@ priv struct Latest {
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 priv struct List {
     priv person_id: str
-    priv cursor: Option<i64> = .None
+    priv cursor: Option<i64>
 }
 
 @derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
 priv struct LatestResult {
     priv measurement: Option<core.weight.Measurement>
 }

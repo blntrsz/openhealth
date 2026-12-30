@@ -1,4 +1,5 @@
 import { sqlImport } from "./sql.js";
+import { shouldRetryExport } from "./wasm-retry.js";
 import wasmModule from "./openhealth.wasm";
 
 const encoder = new TextEncoder();
@@ -55,7 +56,7 @@ export function createWasmRuntime(createInstance) {
 
       let result = storageError();
       for (let attempt = 0; attempt < MAX_OUTPUT_ATTEMPTS; attempt++) {
-        // Dispatch can write events. Never repeat it to grow the output.
+        // Only allowlisted read-only exports may repeat; dispatch writes events.
         const effectful = name === "openhealth_dispatch";
         const size = effectful ? 4194304 : INITIAL_OUTPUT_BYTES * 2 ** attempt;
         const outPtr = wasm.blood_alloc(size, 16) >>> 0;
@@ -69,13 +70,15 @@ export function createWasmRuntime(createInstance) {
           }
         }
         wasm.blood_free(outPtr, size);
-        if (effectful || written !== -2) break;
+        if (!shouldRetryExport(name, written)) break;
       }
       wasm.blood_free(inPtr, bytes.length);
       return result;
     } catch {
-      // A trap may leave the allocator inconsistent. Discard its entire
-      // instance, including outstanding buffers, without calling it again.
+      // Blood 0.0.27+ retires wasm32 instances after a trap or escaping host
+      // exception and rejects re-entry into exports and blood_alloc/blood_free.
+      // Leave outstanding buffers unfreed instead of retrapping in cleanup
+      // (which would mask the original failure), and recreate on next call.
       wasm = undefined;
       return storageError();
     }

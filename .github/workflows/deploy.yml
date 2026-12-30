@@ -48,8 +48,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y clang-18 lld-18
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o blood.tar.gz
-          echo 'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz' | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
           mkdir blood
           tar -xzf blood.tar.gz -C blood
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

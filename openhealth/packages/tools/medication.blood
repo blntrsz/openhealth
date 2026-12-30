@@ -6,8 +6,8 @@ priv struct SetRegimen {
     priv person_id: str
     priv request_id: str
     priv regimen: core.Medication.Regimen
-    priv id: Option<str> = .None
-    priv revision: Option<i64> = .None
+    priv id: Option<str>
+    priv revision: Option<i64>
 }
 
 @derive(std.Json)
@@ -17,24 +17,14 @@ priv struct EndRegimen {
     priv request_id: str
     priv id: str
     priv revision: i64
-    priv ends_on: Option<str> = .None
+    priv ends_on: Option<str>
 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 priv struct Regimens {
     priv person_id: str
-    priv status: Option<str> = .None
-}
-
-@derive(std.Json)
-@std.Json(rename_all: "camelCase", deny_unknown_fields)
-priv struct StandaloneInput {
-    priv name: str
-    priv category: core.Medication.Category
-    priv strength: Option<str> = .None
-    priv source: core.Medication.Source
-    priv dose: core.Medication.Dose
+    priv status: Option<str>
 }
 
 @derive(std.Json)
@@ -43,9 +33,9 @@ priv struct RecordIntake {
     priv person_id: str
     priv request_id: str
     priv occurred_at: str
-    priv occurrence_id: Option<str> = .None
-    priv standalone: Option<StandaloneInput> = .None
-    priv dose: Option<core.Medication.Dose> = .None
+    priv occurrence_id: Option<str>
+    priv standalone: Option<core.Medication.StandaloneIntake>
+    priv dose: Option<core.Medication.Dose>
 }
 
 @derive(std.Json)
@@ -63,8 +53,8 @@ priv struct CorrectRecord {
     priv request_id: str
     priv record_id: str
     priv revision: i64
-    priv reason: Option<str> = .None
-    priv replacement: Option<core.Medication.Replacement> = .None
+    priv reason: Option<str>
+    priv replacement: Option<core.Medication.Replacement>
 }
 
 @derive(std.Json)
@@ -75,7 +65,7 @@ priv struct ScheduleQuery {
     priv start: str
     @std.Json(rename: "to")
     priv end: str
-    priv regimen_id: Option<str> = .None
+    priv regimen_id: Option<str>
 }
 
 @derive(std.Json)
@@ -83,13 +73,13 @@ priv struct ScheduleQuery {
 priv struct HistoryQuery {
     priv person_id: str
     @std.Json(rename: "from")
-    priv start: Option<str> = .None
+    priv start: Option<str>
     @std.Json(rename: "to")
-    priv end: Option<str> = .None
-    priv regimen_id: Option<str> = .None
-    priv include_retracted: Option<bool> = .None
-    priv cursor: Option<str> = .None
-    priv limit: Option<u64> = .None
+    priv end: Option<str>
+    priv regimen_id: Option<str>
+    priv include_retracted: Option<bool>
+    priv cursor: Option<str>
+    priv limit: Option<u64>
 }
 
 @derive(std.Json)
@@ -100,7 +90,7 @@ priv struct AdherenceQuery {
     priv start: str
     @std.Json(rename: "to")
     priv end: str
-    priv regimen_id: Option<str> = .None
+    priv regimen_id: Option<str>
 }
 
 pub fn medication(name: str, raw: str) -> str
@@ -120,17 +110,7 @@ pub fn medication(name: str, raw: str) -> str
         }
         "medication_record_intake" => {
             let args = std.json.decode<RecordIntake>(raw)?
-            let standalone: Option<core.Medication.StandaloneIntake> = .None
-            if args.standalone is .Some(s) {
-                standalone = .Some(core.Medication.StandaloneIntake {
-                    name: s.name.clone(),
-                    category: s.category,
-                    strength: s.strength.clone(),
-                    source: s.source,
-                    dose: s.dose.clone(),
-                })
-            }
-            std.json.encode(core.Medication.record_intake(args.person_id, args.request_id, args.occurrence_id, args.dose, args.occurred_at, standalone)?)
+            std.json.encode(core.Medication.record_intake(args.person_id, args.request_id, args.occurrence_id, args.dose, args.occurred_at, args.standalone)?)
         }
         "medication_skip_dose" => {
             let args = std.json.decode<SkipDose>(raw)?

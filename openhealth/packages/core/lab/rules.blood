@@ -1,7 +1,9 @@
 namespace core
 
+priv const LAB_KEY_MAX: u64 = 256
+
 priv fn lab_key(s: str) fails { Lab.Error } {
-    if s.is_empty() || s.len() > 256 || s.trim() != s || s.contains("\0") { fail .InvalidInput }
+    if s.is_empty() || s.len() > LAB_KEY_MAX || s.trim() != s || s.contains("\0") { fail .InvalidInput }
 }
 
 priv fn lab_number(s: str) -> decimal.Decimal fails { Lab.Error } {
@@ -65,11 +67,10 @@ pub fn validate_lab_report(report: Lab.Report) -> i64 fails { Lab.Error } {
     }
     if report.observations.is_empty() { fail .InvalidObservation }
     if report.observations.len() > 500 || std.json.encode(report).len() > 524288 { fail .TooLarge }
-    let ids: Vec<str> = []
+    let ids: Set<str> = Set.new()
     for item in report.observations {
         lab_key(item.id)?
-        if ids.contains(item.id) { fail .InvalidObservation }
-        ids.push(item.id.clone())
+        if !ids.insert(item.id.clone()) { fail .InvalidObservation }
         lab_key(item.source.label)?
         if item.source.page is .Some(0) { fail .InvalidObservation }
         if item.biomarker is .Some(key) { lab_key(key)? }
@@ -91,7 +92,7 @@ pub fn validate_lab_report(report: Lab.Report) -> i64 fails { Lab.Error } {
     taken
 }
 
-priv fn lab_matches(item: Lab.Observation, filter: Lab.Filter) -> bool {
+priv fn lab_matches(item: Lab.Observation, filter: Lab.Filter, needle: str) -> bool {
     match filter {
         .Reports => false
         .Flagged => match item.interpretation {
@@ -99,8 +100,7 @@ priv fn lab_matches(item: Lab.Observation, filter: Lab.Filter) -> bool {
             .None => false
         }
         .Biomarker(key) => (item.biomarker ?? "") == key
-        .Search(query) => {
-            let needle = std.text.lower(query)
+        .Search(_) => {
             std.text.lower(item.source.label).contains(needle) ||
                 std.text.lower(item.biomarker ?? "").contains(needle) ||
                 (item.loinc ?? "").contains(needle)

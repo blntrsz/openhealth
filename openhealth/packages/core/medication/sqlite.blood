@@ -57,6 +57,16 @@ priv struct MedRecordState {
     sort_ns: i64
 }
 
+@derive(Copy)
+priv enum MedStream { Regimen, Record }
+
+priv fn stream_text(stream: MedStream) -> str {
+    match stream {
+        .Regimen => "regimen"
+        .Record => "record"
+    }
+}
+
 priv fn med_rows(shape: str, sql: str, move params: Vec<bsqlite.OwnedVal>) -> SqlRows
     needs { Sql } fails { Medication.Error } {
     Sql.query(sql, params, shape) catch { _ => fail .Storage }
@@ -99,6 +109,17 @@ priv fn decode_regimen_raw(raw: str) -> Medication.RegimenRecord fails { Medicat
     std.json.decode<Medication.RegimenRecord>(raw) catch { _ => fail .Storage }
 }
 
+priv fn decode_regimen_snapshot(effective_from: str, cell: bsqlite.OwnedVal) -> Medication.RegimenSnapshot fails { Medication.Error } {
+    let record = decode_regimen_cell(cell)?
+    let regimen = Medication.regimen_from_record(record)
+    Medication.RegimenSnapshot {
+        id: record.id.clone(),
+        revision: record.revision,
+        effective_from: effective_from.clone(),
+        regimen,
+    }
+}
+
 priv fn next_entity_id() -> str needs { Sql } fails { Medication.Error } {
     let rows = med_rows("i", "SELECT COALESCE(MAX(seq),0)+1 FROM medication_events", [])?
     let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
@@ -116,7 +137,7 @@ priv fn replay_raw(person: str, request: str, command: str) -> Option<str>
     .Some(body)
 }
 
-priv fn insert_event(person: str, request: str, command: str, stream: str, entity: str,
+priv fn insert_event(person: str, request: str, command: str, stream: MedStream, entity: str,
     revision: i64, recorded_ns: i64, effective_from: Option<str>, local_date: Option<str>,
     sort_ns: i64, occurrence_id: Option<str>, regimen_id: Option<str>, state: Option<str>,
     retracted: bool, context: Option<str>, body: str) needs { Sql } fails { Medication.Error } {
@@ -124,7 +145,7 @@ priv fn insert_event(person: str, request: str, command: str, stream: str, entit
         bsqlite.OwnedVal.text(person),
         bsqlite.OwnedVal.text(request),
         bsqlite.OwnedVal.text(command),
-        bsqlite.OwnedVal.text(stream),
+        bsqlite.OwnedVal.text(stream_text(stream)),
         bsqlite.OwnedVal.text(entity),
         .Int(revision),
         .Int(recorded_ns),
@@ -155,14 +176,7 @@ priv fn load_latest_regimen_snapshot(person: str, id: str) -> Option<Medication.
         """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(id)])?
     if rows.is_empty() { return .None }
     let .Some(effective_from) = rows.rows[0].vals[0].as_str() else { fail .Storage }
-    let record = decode_regimen_cell(rows.rows[0].vals[1])?
-    let regimen = Medication.regimen_from_record(record.clone())
-    .Some(Medication.RegimenSnapshot {
-        id: record.id.clone(),
-        revision: record.revision,
-        effective_from,
-        regimen,
-    })
+    .Some(decode_regimen_snapshot(effective_from, rows.rows[0].vals[1])?)
 }
 
 priv fn load_latest_regimens(person: str) -> Vec<Medication.RegimenRecord>
@@ -191,14 +205,7 @@ priv fn load_timeline(person: str, id: str) -> Vec<Medication.RegimenSnapshot>
     let out: Vec<Medication.RegimenSnapshot> = []
     for row in rows.rows {
         let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
-        let record = decode_regimen_cell(row.vals[1])?
-        let regimen = Medication.regimen_from_record(record.clone())
-        out.push(Medication.RegimenSnapshot {
-            id: record.id.clone(),
-            revision: record.revision,
-            effective_from,
-            regimen,
-        })
+        out.push(decode_regimen_snapshot(effective_from, row.vals[1])?)
     }
     out
 }
@@ -212,14 +219,7 @@ priv fn load_all_snapshots(person: str) -> Vec<Medication.RegimenSnapshot>
     let out: Vec<Medication.RegimenSnapshot> = []
     for row in rows.rows {
         let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
-        let record = decode_regimen_cell(row.vals[1])?
-        let regimen = Medication.regimen_from_record(record.clone())
-        out.push(Medication.RegimenSnapshot {
-            id: record.id.clone(),
-            revision: record.revision,
-            effective_from,
-            regimen,
-        })
+        out.push(decode_regimen_snapshot(effective_from, row.vals[1])?)
     }
     out
 }
@@ -284,7 +284,39 @@ priv fn ensure_regimen_exists(person: str, id: str) needs { Sql } fails { Medica
     if rows.is_empty() { fail .NotFound }
 }
 
+priv fn regimen_record_status(record: Medication.RegimenRecord, now_ns: i64) -> str fails { Medication.Error } {
+    let today = Medication.local_date_of_epoch_ns(record.time_zone, now_ns)?
+    if std.text.cmp(today, record.starts_on) is .Less { return "upcoming" }
+    if record.ends_on is .Some(end_text) {
+        if std.text.cmp(today, end_text) is .Greater { return "ended" }
+    }
+    "active"
+}
 
+priv fn regimen_view(record: Medication.RegimenRecord, status: str, move progress: Medication.CourseProgress) -> Medication.RegimenView {
+    Medication.RegimenView {
+        id: record.id.clone(),
+        revision: record.revision,
+        name: record.name.clone(),
+        category: record.category,
+        strength: record.strength.clone(),
+        source: record.source,
+        dose: record.dose.clone(),
+        schedule: record.schedule.clone(),
+        starts_on: record.starts_on.clone(),
+        ends_on: record.ends_on.clone(),
+        time_zone: record.time_zone.clone(),
+        status: status.clone(),
+        progress: progress,
+    }
+}
+
+
+// Serialization contract: every Events operation runs several SQL statements
+// (replay/revision checks, ID allocation and append). A host providing Events
+// must serialize calls per database/person and wrap each operation in one
+// transaction so concurrent retries or edits cannot interleave; hosted adapters
+// rely on their outer transaction (for example Cloud Durable Object transactionSync).
 pub layer Medication.Events: Medication needs { Sql } {
 
     fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>,
@@ -308,23 +340,23 @@ pub layer Medication.Events: Medication needs { Sql } {
             Medication.validate_regimen(regimen)?
             let now = Sql.now_ns()
             let today = Medication.local_date_of_epoch_ns(regimen.time_zone, now)?
-            let effective = Medication.effective_from(.Some(current.effective_from.clone()),
-                regimen.time_zone, regimen.ends_on.clone(), today)?
+            let effective = Medication.effective_from(.Some(current.effective_from),
+                regimen.time_zone, regimen.ends_on, today)?
             let new_revision = current.revision + 1i64
-            let record = Medication.record_from_regimen(id_value.clone(), new_revision, regimen.clone())
-            insert_event(person, request, command, "regimen", id_value, new_revision, now,
+            let record = Medication.record_from_regimen(id_value, new_revision, regimen)
+            insert_event(person, request, command, .Regimen, id_value, new_revision, now,
                 .Some(effective), .None, now, .None, .Some(id_value.clone()), .None, false, .None,
-                std.json.encode(record.clone()))?
+                std.json.encode(record))?
             return record
         }
         if revision is .Some(_) { fail .InvalidInput }
         Medication.validate_regimen(regimen)?
         let now = Sql.now_ns()
         let new_id = next_entity_id()?
-        let record = Medication.record_from_regimen(new_id.clone(), 1i64, regimen.clone())
-        insert_event(person, request, command, "regimen", new_id, 1i64, now,
+        let record = Medication.record_from_regimen(new_id, 1i64, regimen)
+        insert_event(person, request, command, .Regimen, new_id, 1i64, now,
             .Some(regimen.starts_on.clone()), .None, now, .None, .Some(new_id.clone()), .None, false, .None,
-            std.json.encode(record.clone()))?
+            std.json.encode(record))?
         record
     }
 
@@ -354,13 +386,13 @@ pub layer Medication.Events: Medication needs { Sql } {
         let candidate = current.regimen.clone()
         candidate.ends_on = .Some(chosen.clone())
         Medication.validate_regimen(candidate)?
-        let effective = Medication.effective_from(.Some(current.effective_from.clone()),
-            candidate.time_zone, candidate.ends_on.clone(), today)?
+        let effective = Medication.effective_from(.Some(current.effective_from),
+            candidate.time_zone, candidate.ends_on, today)?
         let new_revision = current.revision + 1i64
-        let record = Medication.record_from_regimen(id.clone(), new_revision, candidate.clone())
-        insert_event(person, request, command, "regimen", id, new_revision, now,
+        let record = Medication.record_from_regimen(id, new_revision, candidate)
+        insert_event(person, request, command, .Regimen, id, new_revision, now,
             .Some(effective), .None, now, .None, .Some(id.clone()), .None, false, .None,
-            std.json.encode(record.clone()))?
+            std.json.encode(record))?
         record
     }
 
@@ -368,30 +400,36 @@ pub layer Medication.Events: Medication needs { Sql } {
         Medication.validate_person(person)?
         if status != "active" && status != "ended" && status != "upcoming" && status != "all" { fail .InvalidInput }
         let latest = load_latest_regimens(person)?
-        let active = load_active_records(person)?
         let now = Sql.now_ns()
-        let items: Vec<Medication.RegimenView> = []
-        for record in latest {
-            let regimen = Medication.regimen_from_record(record.clone())
-            let current_status = Medication.regimen_status(regimen.clone(), now)?
+        let matched: Vec<Medication.RegimenRecord> = []
+        for record in move latest {
+            let current_status = regimen_record_status(record, now)?
             if status != "all" && status != current_status { continue }
-            let timeline = load_timeline(person, record.id)?
-            let progress = Medication.course_progress(timeline, active, now)?
-            items.push(Medication.RegimenView {
-                id: record.id.clone(),
-                revision: record.revision,
-                name: record.name.clone(),
-                category: record.category,
-                strength: record.strength.clone(),
-                source: record.source,
-                dose: record.dose.clone(),
-                schedule: record.schedule.clone(),
-                starts_on: record.starts_on.clone(),
-                ends_on: record.ends_on.clone(),
-                time_zone: record.time_zone.clone(),
-                status: current_status,
-                progress,
-            })
+            matched.push(record)
+        }
+        if matched.is_empty() { return Medication.RegimenList { items: [] } }
+        let active = load_active_records(person)?
+        let items: Vec<Medication.RegimenView> = []
+        let remaining = occurrence_limit()
+        if status == "all" {
+            let groups = group_timelines_owned(load_all_snapshots(person)?)
+            let group_index: Map<str, u64> = Map.new()
+            for i in 0..groups.len() { group_index.insert(groups[i].id.clone(), i) }
+            for record in matched {
+                let .Some(index) = group_index.get_cloned(record.id) else { fail .Storage }
+                let (progress, used) = course_progress_with_budget(groups[index].snapshots, active, now, remaining)?
+                remaining -= used
+                let current_status = regimen_record_status(record, now)?
+                items.push(regimen_view(record, current_status, move progress))
+            }
+        } else {
+            for record in matched {
+                let timeline = load_timeline(person, record.id)?
+                let (progress, used) = course_progress_with_budget(timeline, active, now, remaining)?
+                remaining -= used
+                let current_status = regimen_record_status(record, now)?
+                items.push(regimen_view(record, current_status, move progress))
+            }
         }
         Medication.RegimenList { items }
     }
@@ -440,9 +478,9 @@ pub layer Medication.Events: Medication needs { Sql } {
                 retracted: false,
                 reason: .None,
             }
-            insert_event(person, request, command, "record", id, 1i64, now,
+            insert_event(person, request, command, .Record, id, 1i64, now,
                 .None, .Some(local_date), occurred_ns, .None, .None, .Some("taken"), false, .None,
-                std.json.encode(record.clone()))?
+                std.json.encode(record))?
             return record
         }
         let occ_text = match occurrence_id { .Some(value) => value.clone(), .None => fail .InvalidInput }
@@ -472,11 +510,11 @@ pub layer Medication.Events: Medication needs { Sql } {
             retracted: false,
             reason: .None,
         }
-        let context = std.json.encode(occurrence.clone())
-        insert_event(person, request, command, "record", id, 1i64, now,
+        let context = std.json.encode(occurrence)
+        insert_event(person, request, command, .Record, id, 1i64, now,
             .None, .Some(occurrence.local_date.clone()), occurred_ns,
             .Some(occ_text.clone()), .Some(occurrence.regimen_id.clone()), .Some("taken"), false,
-            .Some(context), std.json.encode(record.clone()))?
+            .Some(context), std.json.encode(record))?
         record
     }
 
@@ -514,11 +552,11 @@ pub layer Medication.Events: Medication needs { Sql } {
             retracted: false,
             reason: .None,
         }
-        let context = std.json.encode(occurrence.clone())
-        insert_event(person, request, command, "record", id, 1i64, now,
+        let context = std.json.encode(occurrence)
+        insert_event(person, request, command, .Record, id, 1i64, now,
             .None, .Some(occurrence.local_date.clone()), scheduled_ns,
             .Some(occurrence_id.clone()), .Some(occurrence.regimen_id.clone()), .Some("skipped"), false,
-            .Some(context), std.json.encode(record.clone()))?
+            .Some(context), std.json.encode(record))?
         record
     }
 
@@ -615,11 +653,11 @@ pub layer Medication.Events: Medication needs { Sql } {
             retracted: next_retracted,
             reason: reason.clone(),
         }
-        insert_event(person, request, command, "record", record_id, next_revision, now,
+        insert_event(person, request, command, .Record, record_id, next_revision, now,
             .None, .Some(next_local_date.clone()), next_sort,
-            next_record.occurrence_id.clone(), next_record.regimen_id.clone(),
-            .Some(next_state.clone()), next_retracted, current_state.context_raw.clone(),
-            std.json.encode(next_record.clone()))?
+            next_record.occurrence_id, next_record.regimen_id,
+            .Some(next_state), next_retracted, current_state.context_raw,
+            std.json.encode(next_record))?
         next_record
     }
 
@@ -630,7 +668,7 @@ pub layer Medication.Events: Medication needs { Sql } {
         let snapshots = load_all_snapshots(person)?
         let active = load_active_records(person)?
         let now = Sql.now_ns()
-        let items = Medication.schedule_occurrences(snapshots, active, from, to, regimen_id.clone(), now)?
+        let items = Medication.schedule_occurrences(snapshots, active, from, to, regimen_id, now)?
         Medication.OccurrenceList { items }
     }
 
@@ -638,7 +676,7 @@ pub layer Medication.Events: Medication needs { Sql } {
         include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error } {
         Medication.validate_person(person)?
         if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
-        Medication.validate_optional_date_range(from.clone(), to.clone(), 366u64)?
+        Medication.validate_optional_date_range(from, to, 366u64)?
         if regimen_id is .Some(id) {
             let _ = Medication.validate_id(id)?
             ensure_regimen_exists(person, id)?
@@ -660,9 +698,9 @@ pub layer Medication.Events: Medication needs { Sql } {
         let include_int: i64 = if include_retracted { 1i64 } else { 0i64 }
         let params: Vec<bsqlite.OwnedVal> = [
             bsqlite.OwnedVal.text(person),
-            opt_text(from.clone()),
-            opt_text(to.clone()),
-            opt_text(regimen_id.clone()),
+            opt_text(from),
+            opt_text(to),
+            opt_text(regimen_id),
             .Int(include_int),
             before_sort,
             before_seq,
@@ -683,12 +721,10 @@ pub layer Medication.Events: Medication needs { Sql } {
             """, params)?
         let items: Vec<Medication.Record> = []
         let last_seq = 0i64
-        let has_more = false
-        for row in rows.rows {
-            if items.len() >= limit {
-                has_more = true
-                break
-            }
+        let has_more = rows.rows.len() > limit
+        let take = if has_more { limit } else { rows.rows.len() }
+        for i in 0..take {
+            let row = rows.rows[i]
             let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
             let record = decode_record_cell(row.vals[1])?
             items.push(record)
@@ -708,7 +744,7 @@ pub layer Medication.Events: Medication needs { Sql } {
         let snapshots = load_all_snapshots(person)?
         let active = load_active_records(person)?
         let now = Sql.now_ns()
-        Medication.compute_adherence(snapshots, active, from, to, regimen_id.clone(), now)?
+        Medication.compute_adherence(snapshots, active, from, to, regimen_id, now)?
     }
 }
 
@@ -724,6 +760,8 @@ priv fn close_medications(move connection: std.sync.Mutex<bsqlite.Database>) nee
     bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
 }
 
+// One caller holds the session across all SQL calls in a transaction.
+// NativeSql takes the inner connection only for the duration of a statement.
 priv fn med_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
     needs { std.sys.Fs } fails { Medication.Error } {
     db.with { mut connection =>
@@ -731,46 +769,66 @@ priv fn med_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
     }
 }
 
-priv fn med_finish<T>(db: std.sync.Mutex<bsqlite.Database>, move result: Result<T, Medication.Error>, write: bool)
+priv fn med_begin(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool, write: bool)
+    needs { std.sys.Fs } fails { Medication.Error } {
+    if poisoned { fail .Storage }
+    if write {
+        med_transaction(db, "BEGIN IMMEDIATE")?
+    } else {
+        med_transaction(db, "BEGIN")?
+    }
+}
+
+priv fn med_finish<T>(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool,
+    move result: Result<T, Medication.Error>, write: bool)
     -> T needs { std.sys.Fs } fails { Medication.Error } {
     if write && result is .Ok(_) {
-        med_transaction(db, "COMMIT") catch { error => { med_transaction(db, "ROLLBACK")?; fail error } }
-    } else {
-        med_transaction(db, "ROLLBACK")?
+        let committed = try med_transaction(db, "COMMIT")
+        if committed is .Err(commit_error) {
+            let cleanup = try med_transaction(db, "ROLLBACK")
+            if cleanup is .Err(_) { poisoned = true }
+            fail commit_error
+        }
+        return match result { .Ok(value) => value, .Err(error) => fail error }
+    }
+    let cleanup = try med_transaction(db, "ROLLBACK")
+    if cleanup is .Err(_) {
+        poisoned = true
+        if result is .Ok(_) { fail .Storage }
     }
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
 
 pub layer Medication.Sqlite(path: str): Medication needs { std.sys.Fs, std.sys.Clock } fails { Medication.Error } {
     let db: std.sync.Mutex<bsqlite.Database> = open_medications(path)?
-    let session: std.sync.Mutex<()> = std.sync.Mutex.new(())
+    let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_medications(move db)
 
     fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>,
         regimen: Medication.Regimen) -> Medication.RegimenRecord fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN IMMEDIATE")?
-                med_finish(db, try Medication.set_regimen(person, request, id, revision, regimen), true)?
+                med_begin(db, mut poisoned, true)?
+                med_finish(db, mut poisoned, try Medication.set_regimen(person, request, id, revision, regimen), true)?
             }
         }
     }
 
     fn end_regimen(person: str, request: str, id: str, revision: i64,
         ends_on: Option<str>) -> Medication.RegimenRecord fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN IMMEDIATE")?
-                med_finish(db, try Medication.end_regimen(person, request, id, revision, ends_on), true)?
+                med_begin(db, mut poisoned, true)?
+                med_finish(db, mut poisoned, try Medication.end_regimen(person, request, id, revision, ends_on), true)?
             }
         }
     }
 
     fn regimens(person: str, status: str) -> Medication.RegimenList fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN")?
-                med_finish(db, try Medication.regimens(person, status), false)?
+                med_begin(db, mut poisoned, false)?
+                med_finish(db, mut poisoned, try Medication.regimens(person, status), false)?
             }
         }
     }
@@ -778,57 +836,57 @@ pub layer Medication.Sqlite(path: str): Medication needs { std.sys.Fs, std.sys.C
     fn record_intake(person: str, request: str, occurrence_id: Option<str>,
         dose: Option<Medication.Dose>, occurred_at: str,
         standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN IMMEDIATE")?
-                med_finish(db, try Medication.record_intake(person, request, occurrence_id, dose, occurred_at, standalone), true)?
+                med_begin(db, mut poisoned, true)?
+                med_finish(db, mut poisoned, try Medication.record_intake(person, request, occurrence_id, dose, occurred_at, standalone), true)?
             }
         }
     }
 
     fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN IMMEDIATE")?
-                med_finish(db, try Medication.skip_dose(person, request, occurrence_id), true)?
+                med_begin(db, mut poisoned, true)?
+                med_finish(db, mut poisoned, try Medication.skip_dose(person, request, occurrence_id), true)?
             }
         }
     }
 
     fn correct_record(person: str, request: str, record_id: str, revision: i64,
         reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN IMMEDIATE")?
-                med_finish(db, try Medication.correct_record(person, request, record_id, revision, reason, replacement), true)?
+                med_begin(db, mut poisoned, true)?
+                med_finish(db, mut poisoned, try Medication.correct_record(person, request, record_id, revision, reason, replacement), true)?
             }
         }
     }
 
     fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN")?
-                med_finish(db, try Medication.schedule(person, from, to, regimen_id), false)?
+                med_begin(db, mut poisoned, false)?
+                med_finish(db, mut poisoned, try Medication.schedule(person, from, to, regimen_id), false)?
             }
         }
     }
 
     fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>,
         include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN")?
-                med_finish(db, try Medication.history(person, from, to, regimen_id, include_retracted, cursor, limit), false)?
+                med_begin(db, mut poisoned, false)?
+                med_finish(db, mut poisoned, try Medication.history(person, from, to, regimen_id, include_retracted, cursor, limit), false)?
             }
         }
     }
 
     fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Medication.Events } {
-                med_transaction(db, "BEGIN")?
-                med_finish(db, try Medication.adherence(person, from, to, regimen_id), false)?
+                med_begin(db, mut poisoned, false)?
+                med_finish(db, mut poisoned, try Medication.adherence(person, from, to, regimen_id), false)?
             }
         }
     }

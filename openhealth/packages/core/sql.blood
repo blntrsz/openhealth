@@ -16,7 +16,9 @@ pub struct WriteResult {
 @derive(Copy)
 pub enum SqlError { Storage }
 
-// One synchronous operation. The caller owns the transaction and the connection.
+// One synchronous single-statement operation. The caller owns transactions and
+// serializes multi-statement work around this service. NativeSql takes its
+// per-connection mutex only for the duration of one statement.
 // Result shape: i = exact integer, f = real, s = text. Any column may be NULL.
 pub service Sql {
     fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> SqlRows fails { SqlError }
@@ -24,6 +26,8 @@ pub service Sql {
     fn now_ns() -> i64
 }
 
+// Native rows keep bsqlite metadata; HostedSql synthesizes empty metadata for
+// the same OutRow shape. Callers read vals only.
 pub layer NativeSql(connection: std.sync.Mutex<bsqlite.Database>): Sql needs { std.sys.Fs, std.sys.Clock } {
     fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> SqlRows fails { SqlError } {
         connection.with { mut db =>

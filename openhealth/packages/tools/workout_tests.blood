@@ -23,7 +23,10 @@ test "workout tools decode flat writes, preserve revisions and paginate" {
 
         let _ = workout("record_workout", r#"{"personId":"p","requestId":"w3","workout":{"day":"2026-03-02","kind":"simple","measurements":{"durationSeconds":300,"caloriesKcal":250},"efforts":[{"type":"simple","name":"Synthetic stretch"}]}}"#)?
         let page_one = workout("list_workouts", r#"{"personId":"p","day":"2026-03-02","limit":1}"#)?
-        let .Some(cursor) = std.json.decode<core.Workout.Page>(page_one)?.next_cursor else { assert false; return }
+        let .Some(cursor) = std.json.decode<core.Workout.Page>(page_one)?.next_cursor else {
+            assert false
+            return
+        }
         let page_two_args = r#"{"personId":"p","day":"2026-03-02","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", cursor)
         let page_two = workout("list_workouts", page_two_args)?
         assert page_one.contains("Synthetic") && page_two.contains("Synthetic")

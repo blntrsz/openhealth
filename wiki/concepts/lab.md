@@ -18,7 +18,9 @@ The project owner accepted these limits for the current local version on 2026-12
 - Each observation has a unique ID within the report, a source label and source value. Preserve source spelling and precision. Quantities use decimal strings and an optional comparator and unit. Other forms are `{"type":"coded","code":"negative"}`, `{"type":"text","text":"see note"}` and `{"type":"absent","reason":"not performed"}`.
 - Each range belongs to its observation and uses its unit. Record reference, therapeutic and interpretation bands separately. Omitted bounds, inclusivity and flags remain unspecified. OpenHealth does not infer a clinical interpretation.
 - A biomarker key is optional. Unmapped rows remain searchable by label. Use stable keys for comparable results and preserve method, specimen, origin and LOINC when known. A link names a different row in the same report via `target` and a kind: `derived_from`, `component_of` or `equivalent_representation`. The caller verifies terminology and units.
-- The entire report must validate before writing. Limits are 1–500 rows and 512 KiB after encoding. Replaying the same original report returns its original receipt. Changing the content under the same person, laboratory and external ID returns a conflict.
+- The entire report must validate before writing. Limits are 1–500 rows and 512 KiB after encoding. Replaying the same original report returns its original receipt. Changing the content under the same person, laboratory and external ID returns a conflict. [Validation rules](../../openhealth/packages/core/lab/rules.blood) enforce range kinds and inclusivity, value forms and comparators, field flags, link kinds and targets, and list limits and cursor forms; [domain tests](../../openhealth/packages/core/lab/report_tests.blood) cover these boundaries, compatibility replay, cursor stability and transaction poisoning.
+
+**Pending policy:** Whether validation should require nonblank `source.value` or reject blank labels and metadata remains undecided. Compatibility tests preserve legacy blank `source.value` values and blank optional range labels/source text/metadata; any stricter rule is not confirmed.
 
 ## BR-003: Preserve revisions and collection order
 
@@ -26,8 +28,8 @@ The [SQLite layer](../../openhealth/packages/core/lab/sqlite.blood) appends one 
 
 Corrections replace one complete observation, preserving its ID and the report's collection time. Provide a reason and the current revision. Retraction hides the report from all active views and preserves the entire event history. Retrying an original import cannot undo a correction or retraction.
 
-Latest and history use collection time, with original event ID breaking ties. For example, importing a January report after a February report leaves February first. A cursor resumes after the last returned report. Matching rows in one report stay together. Results reflect corrections visible when read.
+Latest and history use collection time, with original event ID breaking ties. For example, importing a January report after a February report leaves February first. A cursor resumes after the last returned report. Matching rows in one report stay together. Results reflect corrections visible when read. Native [`Lab.Sqlite`](../../openhealth/packages/core/lab/sqlite.blood) calls run inside a session-serialized transaction (`BEGIN IMMEDIATE` for writes, `BEGIN` for reads); failed cleanup poisons the session with `Storage` while successful cleanup preserves the original error.
 
-**Verification:** [Domain tests](../../openhealth/packages/core/lab/report_tests.blood) and [MCP tests](../../openhealth/apps/mcp/server_tests.blood).
+**Verification:** [Domain tests](../../openhealth/packages/core/lab/report_tests.blood) cover validation, compatibility replay, cursors and transaction poisoning; [tool tests](../../openhealth/packages/tools/lab_tests.blood), [Wasm tests](../../openhealth/packages/wasm/api_tests.blood), [Wasm contract tests](../../openhealth/cloud/test/wasm-contract.test.mjs) and [MCP tests](../../openhealth/apps/mcp/server_tests.blood) cover adapters.
 
 [Wiki index](../index.md)

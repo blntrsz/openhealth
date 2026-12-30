@@ -1,5 +1,14 @@
 namespace openhealth.web
 
+priv const ROUTE_INDEX: u32 = 0
+priv const ROUTE_CSS: u32 = 1
+priv const ROUTE_JS: u32 = 2
+priv const ROUTE_SAMPLE: u32 = 3
+priv const ROUTE_VIEW: u32 = 4
+priv const ROUTE_ACCOUNT: u32 = 5
+priv const ROUTE_LANGUAGE_GET: u32 = 6
+priv const ROUTE_LANGUAGE_POST: u32 = 7
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct Query {
@@ -20,40 +29,152 @@ priv struct LocalAccount {
     priv status: str
 }
 
+priv fn weight_status(error: core.weight.Error) -> u16 {
+    match error {
+        // Invalid configured OPENHEALTH_PERSON reached the preexisting 503 fallback.
+        .InvalidPerson => 503
+        .InvalidWeight | .InvalidCursor => 400
+        .NotFound => 404
+        .Storage => 503
+    }
+}
+
+priv fn meal_status(error: core.Meal.Error) -> u16 {
+    match error {
+        // Invalid configured OPENHEALTH_PERSON and summary overflow reached the preexisting 503 fallback.
+        .InvalidInput | .Overflow => 503
+        .InvalidTime | .InvalidNutrition | .InvalidQuantity => 400
+        .MissingDensity | .MissingYield | .UnknownPortion | .InvalidCursor => 400
+        .NotFound => 404
+        .Conflict => 409
+        .Storage => 503
+    }
+}
+
+priv fn lab_status(error: core.Lab.Error) -> u16 {
+    match error {
+        .InvalidInput | .InvalidTime | .InvalidDecimal | .InvalidRange => 400
+        .InvalidObservation | .InvalidLink | .InvalidCursor => 400
+        .TooLarge => 413
+        .NotFound => 404
+        .Conflict => 409
+        .Storage => 503
+    }
+}
+
+priv fn medication_status(error: core.Medication.Error) -> u16 {
+    match error {
+        .InvalidInput | .InvalidTime | .InvalidDate | .InvalidTimeZone => 400
+        .InvalidDose | .InvalidSchedule | .InvalidOccurrence | .InvalidCursor => 400
+        .TooLarge => 413
+        .NotFound => 404
+        .Conflict => 409
+        .Storage => 503
+    }
+}
+
+priv fn workout_status(error: core.Workout.Error) -> u16 {
+    match error {
+        .InvalidInput | .InvalidDay | .InvalidTime | .InvalidMeasurement => 400
+        .InvalidEffort | .InvalidLoad | .InvalidCursor => 400
+        .TooLarge => 413
+        .NotFound => 404
+        .Conflict => 409
+        .Storage => 503
+    }
+}
+
 priv fn read_view(person: str, q: Query) -> http.Response
-    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout }
-    fails { core.weight.Error, core.Meal.Error, core.Lab.Error, core.Medication.Error, core.Workout.Error } {
+    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout } {
     match q.view {
         "weight" => {
             let cursor: Option<i64> = .None
             if q.cursor is .Some(s) {
-                cursor = .Some(std.num.parse_i64(s) catch { _ => fail core.weight.Error.InvalidCursor })
+                cursor = .Some(std.num.parse_i64(s) catch {
+                    std.Malformed { .. } => return http.Response.status(weight_status(.InvalidCursor))
+                    std.Overflow {} => return http.Response.status(weight_status(.InvalidCursor))
+                })
             }
-            http.Response.json(200, core.weight.Weight.list(person, cursor)?)
+            let page = core.weight.Weight.list(person, cursor) catch {
+                error => return http.Response.status(weight_status(error))
+            }
+            http.Response.json(200, page)
         }
         "meals" => {
             let filter = core.Meal.Filter.Diary { start: q.start.clone(), end: q.end.clone(), kind: .None }
-            http.Response.json(200, core.Meal.list(person, filter, q.cursor, 25)?)
+            let page = core.Meal.list(person, filter, q.cursor, 25) catch {
+                error => return http.Response.status(meal_status(error))
+            }
+            http.Response.json(200, page)
         }
-        "summary" => http.Response.json(200, core.Meal.summary(person, q.start ?? "", q.end ?? "", .None)?)
-        "labs" => http.Response.json(200, core.Lab.list(person, .Reports, q.cursor, 25)?)
-        "flagged" => http.Response.json(200, core.Lab.list(person, .Flagged, q.cursor, 25)?)
-        "report" => http.Response.json(200, core.Lab.get(person, q.report ?? "")?)
-        "medications" => http.Response.json(200, core.Medication.regimens(person, "all")?)
+        "summary" => {
+            let summary = core.Meal.summary(person, q.start ?? "", q.end ?? "", .None) catch {
+                error => return http.Response.status(meal_status(error))
+            }
+            http.Response.json(200, summary)
+        }
+        "labs" => {
+            let page = core.Lab.list(person, .Reports, q.cursor, 25) catch {
+                error => return http.Response.status(lab_status(error))
+            }
+            http.Response.json(200, page)
+        }
+        "flagged" => {
+            let page = core.Lab.list(person, .Flagged, q.cursor, 25) catch {
+                error => return http.Response.status(lab_status(error))
+            }
+            http.Response.json(200, page)
+        }
+        "report" => {
+            let record = core.Lab.get(person, q.report ?? "") catch {
+                error => return http.Response.status(lab_status(error))
+            }
+            http.Response.json(200, record)
+        }
+        "medications" => {
+            let list = core.Medication.regimens(person, "all") catch {
+                error => return http.Response.status(medication_status(error))
+            }
+            http.Response.json(200, list)
+        }
         "medicationSchedule" => {
-            let .Some(start) = q.start.clone() else { fail core.Medication.Error.InvalidInput }
-            let .Some(end) = q.end.clone() else { fail core.Medication.Error.InvalidInput }
-            http.Response.json(200, core.Medication.schedule(person, start, end, .None)?)
+            let .Some(start) = q.start.clone() else {
+                return http.Response.status(medication_status(.InvalidInput))
+            }
+            let .Some(end) = q.end.clone() else {
+                return http.Response.status(medication_status(.InvalidInput))
+            }
+            let schedule = core.Medication.schedule(person, start, end) catch {
+                error => return http.Response.status(medication_status(error))
+            }
+            http.Response.json(200, schedule)
         }
-        "medicationHistory" => http.Response.json(200, core.Medication.history(person, q.start, q.end, .None, false, q.cursor, 100)?)
+        "medicationHistory" => {
+            let history = core.Medication.history(person, q.start, q.end, .None, false, q.cursor, 100) catch {
+                error => return http.Response.status(medication_status(error))
+            }
+            http.Response.json(200, history)
+        }
         "medicationAdherence" => {
-            let .Some(start) = q.start.clone() else { fail core.Medication.Error.InvalidInput }
-            let .Some(end) = q.end.clone() else { fail core.Medication.Error.InvalidInput }
-            http.Response.json(200, core.Medication.adherence(person, start, end, .None)?)
+            let .Some(start) = q.start.clone() else {
+                return http.Response.status(medication_status(.InvalidInput))
+            }
+            let .Some(end) = q.end.clone() else {
+                return http.Response.status(medication_status(.InvalidInput))
+            }
+            let adherence = core.Medication.adherence(person, start, end) catch {
+                error => return http.Response.status(medication_status(error))
+            }
+            http.Response.json(200, adherence)
         }
         "workouts" => {
-            let .Some(day) = q.start.clone() else { fail core.Workout.Error.InvalidInput }
-            http.Response.json(200, core.Workout.review(person, day, q.cursor, 100)?)
+            let .Some(day) = q.start.clone() else {
+                return http.Response.status(workout_status(.InvalidInput))
+            }
+            let page = core.Workout.review(person, day, q.cursor, 100) catch {
+                error => return http.Response.status(workout_status(error))
+            }
+            http.Response.json(200, page)
         }
         _ => http.Response.status(400)
     }
@@ -73,28 +194,7 @@ priv layer Preview: Records {
 priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout } {
     fn query(q: Query) -> http.Response fails { http.Answered } {
         if q.view == "settings" { return http.Response.json(200, Settings { connected: true }) }
-        read_view(person, q) catch {
-            core.weight.Error.InvalidCursor => http.Response.status(400)
-            core.Meal.Error.InvalidCursor => http.Response.status(400)
-            core.Meal.Error.InvalidTime => http.Response.status(400)
-            core.Lab.Error.InvalidCursor => http.Response.status(400)
-            core.Lab.Error.InvalidInput => http.Response.status(400)
-            core.Lab.Error.NotFound => http.Response.status(404)
-            core.Medication.Error.InvalidInput => http.Response.status(400)
-            core.Medication.Error.InvalidDate => http.Response.status(400)
-            core.Medication.Error.InvalidCursor => http.Response.status(400)
-            core.Medication.Error.InvalidTime => http.Response.status(400)
-            core.Medication.Error.InvalidOccurrence => http.Response.status(400)
-            core.Medication.Error.TooLarge => http.Response.status(413)
-            core.Medication.Error.NotFound => http.Response.status(404)
-            core.Workout.Error.InvalidInput => http.Response.status(400)
-            core.Workout.Error.InvalidDay => http.Response.status(400)
-            core.Workout.Error.InvalidCursor => http.Response.status(400)
-            core.Workout.Error.TooLarge => http.Response.status(413)
-            core.Workout.Error.NotFound => http.Response.status(404)
-            core.Workout.Error.Conflict => http.Response.status(409)
-            _ => fail http.Answered { answer: http.Response.status(503) }
-        }
+        read_view(person, q)
     }
 }
 
@@ -105,14 +205,16 @@ priv struct Language {
 }
 
 priv fn language_response(req: http.Request, dir: str, host: str) -> http.Response needs { std.sys.Fs } {
-    if req.route_id == 6 {
+    if req.route_id == ROUTE_LANGUAGE_GET {
         return http.Response.json(200, Language { language: preferences.language(dir) })
     }
     if req.header("x-openhealth") != .Some("write") || req.header("origin") != .Some("http://$host") {
         return http.Response.status(403)
     }
     if req.body_bytes().len() > 128 { return http.Response.status(413) }
-    let body = req.json<Language>() catch { http.Answered { .. } => return http.Response.status(400) }
+    let body = req.json<Language>() catch {
+        http.Answered { .. } => return http.Response.status(400)
+    }
     if body.language != "en" && body.language != "hu" { return http.Response.status(400) }
     if !preferences.save_language(dir, body.language) { return http.Response.status(503) }
     http.Response.json(200, body)
@@ -123,25 +225,29 @@ priv fn respond(req: http.Request, root: str, dir: str) -> http.Response
     let host = req.header("host") ?? ""
     if host != "127.0.0.1:8787" && host != "localhost:8787" { return http.Response.status(403) }
     if http.unmatched_response(req) is .Some(answer) { return answer }
-    if req.route_id == 6 || req.route_id == 7 { return language_response(req, dir, host) }
-    if req.route_id == 5 {
+    if req.route_id == ROUTE_LANGUAGE_GET || req.route_id == ROUTE_LANGUAGE_POST {
+        return language_response(req, dir, host)
+    }
+    if req.route_id == ROUTE_ACCOUNT {
         return http.Response.json(200, LocalAccount { status: "local" })
     }
-    if req.route_id == 4 {
+    if req.route_id == ROUTE_VIEW {
         if req.header("x-openhealth") != .Some("read") { return http.Response.status(403) }
         if req.body_bytes().len() > 2048 { return http.Response.status(413) }
-        let q = req.json<Query>() catch { http.Answered { .. } => return http.Response.status(400) }
-        return Records.query(q) catch { http.Answered { answer } => answer }
+        let q = req.json<Query>() catch {
+            http.Answered { .. } => return http.Response.status(400)
+        }
+        return Records.query(q) catch {
+            http.Answered { answer } => answer
+        }
     }
-    if req.route_id == 0 {
+    if req.route_id == ROUTE_INDEX {
         return http.Response.text(200, dashboard_html()).with_content_type(web.mime_type("index.html"))
     }
-    let file = match req.route_id {
-        1 => "app.css"
-        2 => "app.js"
-        3 => "sample.js"
-        _ => return http.Response.status(404)
-    }
+    let file = if req.route_id == ROUTE_CSS { "app.css" }
+        else if req.route_id == ROUTE_JS { "app.js" }
+        else if req.route_id == ROUTE_SAMPLE { "sample.js" }
+        else { return http.Response.status(404) }
     let text = std.sys.Fs.read_text(std.path.join(root, file)) catch {
         std.sys.IoError { .. } => return http.Response.status(500)
         std.Malformed {} => return http.Response.status(500)
@@ -152,17 +258,18 @@ priv fn respond(req: http.Request, root: str, dir: str) -> http.Response
 priv layer Dashboard(root: str, dir: str): http.App
     needs { std.sys.Fs, Records } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/", 0)?
-        b.add(.Get, "/app.css", 1)?
-        b.add(.Get, "/app.js", 2)?
-        b.add(.Get, "/sample.js", 3)?
-        b.add(.Post, "/api/view", 4)?
-        b.add(.Get, "/api/account", 5)?
-        b.add(.Get, "/api/language", 6)?
-        b.add(.Post, "/api/language", 7)?
+        b.add(.Get, "/", ROUTE_INDEX)?
+        b.add(.Get, "/app.css", ROUTE_CSS)?
+        b.add(.Get, "/app.js", ROUTE_JS)?
+        b.add(.Get, "/sample.js", ROUTE_SAMPLE)?
+        b.add(.Post, "/api/view", ROUTE_VIEW)?
+        b.add(.Get, "/api/account", ROUTE_ACCOUNT)?
+        b.add(.Get, "/api/language", ROUTE_LANGUAGE_GET)?
+        b.add(.Post, "/api/language", ROUTE_LANGUAGE_POST)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
+        // strict_csp blocks inline scripts; inline style attributes remain allowed for layout widths.
         respond(req, root, dir)
             .with_header("Cache-Control", "private, no-store")
             .with_header("X-Content-Type-Options", "nosniff")
@@ -172,26 +279,48 @@ priv layer Dashboard(root: str, dir: str): http.App
     }
 }
 
+priv fn export_dashboard() -> bool needs { std.sys.Fs } {
+    std.sys.write_text("apps/web/public/index.html", dashboard_html()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         std.sys.Process.ignore_sigpipe()
         let root = std.sys.Env.var("OPENHEALTH_PUBLIC") ?? "apps/web/public"
+        let dir = preferences.directory()
+        let person = std.sys.Env.var("OPENHEALTH_PERSON") ?? ""
         if std.sys.Env.arg(0) == .Some("--export-html") {
-            std.sys.write_text("apps/web/public/index.html", dashboard_html()) catch {
-                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot export dashboard HTML."); return 1 }
+            if !export_dashboard() {
+                std.sys.Stdio.eprintln("Cannot export dashboard HTML.")
+                return 1
             }
             return 0
         }
-        let dir = preferences.directory()
-        let person = std.sys.Env.var("OPENHEALTH_PERSON") ?? ""
         let path = std.sys.Env.var("OPENHEALTH_DB") ?? "openhealth.sqlite3"
-        if !(std.sys.Fs.exists(std.path.join(root, "app.js")) ?? false) {
+        let app_exists = std.sys.Fs.exists(std.path.join(root, "app.js")) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Cannot inspect OPENHEALTH_PUBLIC path $root.")
+                return 1
+            }
+        }
+        if !app_exists {
             std.sys.Stdio.eprintln("Set OPENHEALTH_PUBLIC to the absolute apps/web/public directory.")
             return 1
         }
-        if !person.is_empty() && !(std.sys.Fs.exists(path) ?? false) {
-            std.sys.Stdio.eprintln("OPENHEALTH_DB must point to an existing OpenHealth database.")
-            return 1
+        if !person.is_empty() {
+            let db_exists = std.sys.Fs.exists(path) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Cannot inspect OPENHEALTH_DB path $path.")
+                    return 1
+                }
+            }
+            if !db_exists {
+                std.sys.Stdio.eprintln("OPENHEALTH_DB must point to an existing OpenHealth database.")
+                return 1
+            }
         }
         try {
             if person.is_empty() {
@@ -207,7 +336,10 @@ pub fn main() -> u8 {
             }
             0
         } catch {
-            _ => { std.sys.Stdio.eprintln("Cannot open database or start the dashboard on port 8787."); 1 }
+            _ => {
+                std.sys.Stdio.eprintln("Cannot open database or start the dashboard on port 8787.")
+                1
+            }
         }
     }
 }

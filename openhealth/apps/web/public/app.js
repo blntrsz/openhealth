@@ -32,6 +32,8 @@ const paths = {
 const icon = (name, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
 const tile = (name, color = "") => `<span class="icon ${color}">${icon(name, 20)}</span>`
+// Trusted Tier-0 shell: server/API data inserted into innerHTML goes through esc();
+// translation strings are authored markup and must remain trusted.
 const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const number = (x) => Number(x).toLocaleString(locale, { maximumFractionDigits: 2 })
 const local = (d) =>

@@ -1,5 +1,7 @@
 namespace openhealth.mcp
 
+priv const SERVER_VERSION: str = "0.1.0"
+
 priv fn new_session(lang: Lang) -> mcp.Session fails { mcp.Error } {
     let log = mcp.Schema.parse(
         r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","kg"],"additionalProperties":false}"#,
@@ -52,12 +54,12 @@ priv fn new_session(lang: Lang) -> mcp.Session fails { mcp.Error } {
     add_medication_tools(lang, mut tools)?
     add_workout_tools(lang, mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
-    mcp.Session.new(mcp.Session.Config.new("openhealth", "0.1.0"), move catalog)?
+    mcp.Session.new(mcp.Session.Config.new("openhealth", SERVER_VERSION.clone()), move catalog)?
 }
 
-priv fn structured(raw: str) -> mcp.Tool.Result fails { mcp.Error } {
+priv fn structured(move raw: str) -> mcp.Tool.Result fails { mcp.Error } {
     let obj = mcp.JsonObject.parse(raw)?
-    mcp.Tool.Result { content: [.Text(raw.clone())], structured: .Some(obj) }
+    mcp.Tool.Result { content: [.Text(raw)], structured: .Some(obj) }
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call, lang: Lang)

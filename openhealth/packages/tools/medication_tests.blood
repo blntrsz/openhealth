@@ -1,0 +1,293 @@
+namespace tools
+
+test "medication tool decodes plans outcomes corrections history and standalone intake" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/medication-tools.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let set_args = r#"{"personId":"p","requestId":"reg-1","regimen":{"name":"Synthetic plan","category":"medicine","strength":"10 mg","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let regimen = std.json.decode<core.Medication.RegimenRecord>(medication("medication_set_regimen", set_args)?)?
+        assert regimen.id == "1"
+        assert regimen.revision == 1
+        assert regimen.name == "Synthetic plan"
+        assert regimen.dose.amount.to_str() == "10"
+        assert medication("medication_set_regimen", set_args)? == std.json.encode(regimen)
+        let plans = std.json.decode<core.Medication.RegimenList>(medication("medication_regimens", r#"{"personId":"p"}"#)?)?
+        assert plans.items.len() == 1
+        assert plans.items[0].status == "active"
+        assert plans.items[0].progress.total_expected.is_none()
+        let inactive = std.json.decode<core.Medication.RegimenList>(medication("medication_regimens", r#"{"personId":"p","status":"ended"}"#)?)?
+        assert inactive.items.is_empty()
+
+        let schedule = std.json.decode<core.Medication.OccurrenceList>(medication("medication_schedule", r#"{"personId":"p","from":"2026-01-12","to":"2026-01-13"}"#)?)?
+        assert schedule.items.len() == 4
+        assert schedule.items[0].occurrence_id == "1:2026-01-12:08:00"
+        assert schedule.items[0].local_time == "08:00"
+        let first_occurrence = schedule.items[0].occurrence_id.clone()
+        let second_occurrence = schedule.items[1].occurrence_id.clone()
+        let skip_occurrence = schedule.items[2].occurrence_id.clone()
+
+        let intake_args = "{\"personId\":\"p\",\"requestId\":\"intake-1\",\"occurrenceId\":\"$first_occurrence\",\"occurredAt\":\"2026-01-12T08:05:00Z\"}"
+        let intake = std.json.decode<core.Medication.Record>(medication("medication_record_intake", intake_args)?)?
+        assert intake.id == "2"
+        assert intake.revision == 1
+        assert intake.state == "taken"
+        assert intake.regimen_id == .Some("1")
+        assert intake.occurrence_id == .Some(first_occurrence.clone())
+        assert intake.dose.amount.to_str() == "10"
+        let dose_args = "{\"personId\":\"p\",\"requestId\":\"intake-dose\",\"occurrenceId\":\"$second_occurrence\",\"dose\":{\"amount\":\"2\",\"unit\":\"tablet\"},\"occurredAt\":\"2026-01-12T20:05:00Z\"}"
+        let overridden = std.json.decode<core.Medication.Record>(medication("medication_record_intake", dose_args)?)?
+        assert overridden.dose.amount.to_str() == "2"
+        assert overridden.dose.unit == "tablet"
+
+        let skip_args = "{\"personId\":\"p\",\"requestId\":\"skip-1\",\"occurrenceId\":\"$skip_occurrence\"}"
+        let skipped = std.json.decode<core.Medication.Record>(medication("medication_skip_dose", skip_args)?)?
+        assert skipped.state == "skipped"
+        assert skipped.occurred_at.is_none()
+        let skip_id = skipped.id.clone()
+        let correct_args = "{\"personId\":\"p\",\"requestId\":\"correct-1\",\"recordId\":\"$skip_id\",\"revision\":1,\"reason\":\"taken late\",\"replacement\":{\"state\":\"taken\",\"occurredAt\":\"2026-01-13T08:10:00Z\"}}"
+        let corrected = std.json.decode<core.Medication.Record>(medication("medication_correct_record", correct_args)?)?
+        assert corrected.id == skip_id
+        assert corrected.revision == 2
+        assert corrected.state == "taken"
+        assert corrected.occurred_at == .Some("2026-01-13T08:10:00Z")
+        assert !corrected.retracted
+
+        let standalone_args = r#"{"personId":"p","requestId":"standalone-1","occurredAt":"2026-01-13T09:00:00+00:00","standalone":{"name":"Synthetic vitamin","category":"supplement","strength":"1000 IU","source":"self_directed","dose":{"amount":"1","unit":"drop"}}}"#
+        let standalone_raw = medication("medication_record_intake", standalone_args)?
+        assert standalone_raw == r#"{"id":"6","revision":1,"state":"taken","name":"Synthetic vitamin","category":"supplement","strength":"1000 IU","source":"self_directed","dose":{"amount":"1","unit":"drop"},"occurredAt":"2026-01-13T09:00:00+00:00","localDate":"2026-01-13","retracted":false}"#
+        assert medication("medication_record_intake", standalone_args)? == standalone_raw
+        let standalone = std.json.decode<core.Medication.Record>(standalone_raw)?
+        assert standalone.occurrence_id.is_none()
+        assert standalone.regimen_id.is_none()
+        assert standalone.name == "Synthetic vitamin"
+        assert standalone.strength == .Some("1000 IU")
+        assert standalone.dose.amount.to_str() == "1"
+        assert standalone.dose.unit == "drop"
+        assert standalone.local_date == "2026-01-13"
+        let standalone_id = standalone.id.clone()
+        let retract_args = "{\"personId\":\"p\",\"requestId\":\"retract-1\",\"recordId\":\"$standalone_id\",\"revision\":1,\"reason\":\"synthetic error\"}"
+        let retracted = std.json.decode<core.Medication.Record>(medication("medication_correct_record", retract_args)?)?
+        assert retracted.retracted
+        assert retracted.reason == .Some("synthetic error")
+
+        let active_history = std.json.decode<core.Medication.HistoryPage>(medication("medication_history", r#"{"personId":"p"}"#)?)?
+        assert active_history.items.len() == 3
+        for item in active_history.items {
+            assert !item.retracted
+            assert item.id != standalone_id
+        }
+        let full_history = std.json.decode<core.Medication.HistoryPage>(medication("medication_history", r#"{"personId":"p","includeRetracted":true}"#)?)?
+        assert full_history.items.len() == 4
+        let saw_retracted = false
+        for item in full_history.items {
+            if item.id == standalone_id {
+                assert item.retracted
+                assert item.revision == 2
+                saw_retracted = true
+            }
+        }
+        assert saw_retracted
+
+        let adherence = std.json.decode<core.Medication.Adherence>(medication("medication_adherence", r#"{"personId":"p","from":"2026-01-12","to":"2026-01-13"}"#)?)?
+        assert adherence.expected == 4
+        assert adherence.taken == 3
+        assert adherence.skipped == 0
+        assert adherence.unlogged == 1
+        assert adherence.recorded_adherence_percent == .Some("75.00")
+
+        let ended = std.json.decode<core.Medication.RegimenRecord>(medication("medication_end_regimen", r#"{"personId":"p","requestId":"end-1","id":"1","revision":1,"endsOn":"2026-01-13"}"#)?)?
+        assert ended.revision == 2
+        assert ended.ends_on == .Some("2026-01-13")
+        let ended_list = std.json.decode<core.Medication.RegimenList>(medication("medication_regimens", r#"{"personId":"p","status":"ended"}"#)?)?
+        assert ended_list.items.len() == 1
+        assert ended_list.items[0].status == "ended"
+    }
+}
+
+test "medication tool preserves person isolation and maps domain validation errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/medication-tools-errors.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let set_args = r#"{"personId":"p","requestId":"reg-1","regimen":{"name":"Synthetic plan","category":"medicine","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let _ = medication("medication_set_regimen", set_args)?
+        let other_schedule = std.json.decode<core.Medication.OccurrenceList>(medication("medication_schedule", r#"{"personId":"other","from":"2026-01-12","to":"2026-01-13"}"#)?)?
+        assert other_schedule.items.is_empty()
+        assert std.json.decode<core.Medication.HistoryPage>(medication("medication_history", r#"{"personId":"other"}"#)?)?.items.is_empty()
+        let other_adherence = std.json.decode<core.Medication.Adherence>(medication("medication_adherence", r#"{"personId":"other","from":"2026-01-12","to":"2026-01-13"}"#)?)?
+        assert other_adherence.expected == 0
+        assert other_adherence.taken == 0
+        assert other_adherence.recorded_adherence_percent.is_none()
+
+        assert try {
+            let _ = medication("medication_record_intake", r#"{"personId":"other","requestId":"intake-1","occurrenceId":"1:2026-01-12:08:00","occurredAt":"2026-01-12T08:05:00Z"}"#)?
+            false
+        } catch {
+            core.Medication.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_end_regimen", r#"{"personId":"other","requestId":"end-1","id":"1","revision":1}"#)?
+            false
+        } catch {
+            core.Medication.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_schedule", r#"{"personId":"p","from":"2026-02-30","to":"2026-03-01"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidDate => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_schedule", r#"{"personId":"p","from":"2026-01-13","to":"2026-01-12"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidDate => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_schedule", r#"{"personId":"p","from":"2026-01-01","to":"2027-01-02"}"#)?
+            false
+        } catch {
+            core.Medication.Error.TooLarge => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_history", r#"{"personId":"p","cursor":"abc"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_history", r#"{"personId":"p","limit":0}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_history", r#"{"personId":"p","limit":101}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_record_intake", r#"{"personId":"p","requestId":"bad-time","occurrenceId":"1:2026-01-12:08:00","occurredAt":"not-a-time"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidTime => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_record_intake", r#"{"personId":"p","requestId":"bad-occurrence","occurrenceId":"bad","occurredAt":"2026-01-12T08:05:00Z"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidOccurrence => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_record_intake", r#"{"personId":"p","requestId":"bad-dose","occurrenceId":"1:2026-01-12:08:00","dose":{"amount":"0","unit":"tablet"},"occurredAt":"2026-01-12T08:05:00Z"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidDose => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_record_intake", r#"{"personId":"p","requestId":"standalone-dose","occurredAt":"2026-01-12T08:05:00Z","dose":{"amount":"1","unit":"tablet"},"standalone":{"name":"X","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"drop"}}}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_set_regimen", r#"{"personId":"p","requestId":"bad-zone","regimen":{"name":"Synthetic plan","category":"medicine","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"Invalid/Zone"}}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidTimeZone => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_regimens", r#"{"personId":"p","status":"broken"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+    }
+}
+
+test "medication tool reports malformed unknown and missing JSON fields as decode errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/medication-tools-json.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let cases: [(str, str); 14] = [
+            ("medication_set_regimen", r#"{"personId":"p","requestId":"missing"}"#),
+            ("medication_set_regimen", r#"{"personId":"p","requestId":"extra","extra":true,"regimen":{"name":"X","category":"medicine","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#),
+            ("medication_set_regimen", r#"{"personId":"p","requestId":"nested","regimen":{"name":"X","category":"medicine","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC","extra":true}}"#),
+            ("medication_set_regimen", r#"{"personId":"p","requestId":"schedule","regimen":{"name":"X","category":"medicine","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"],"extra":true},"startsOn":"2026-01-12","timeZone":"UTC"}}"#),
+            ("medication_set_regimen", r#"{"personId":"p","requestId":"decimal","regimen":{"name":"X","category":"medicine","source":"prescribed","dose":{"amount":"ten","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#),
+            ("medication_end_regimen", r#"{"personId":"p","requestId":"end","id":"1"}"#),
+            ("medication_regimens", r#"{"personId":"p","extra":true}"#),
+            ("medication_record_intake", r#"{"personId":"p","requestId":"standalone","occurredAt":"2026-01-12T08:05:00Z","standalone":{"name":"X","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"drop"},"extra":true}}"#),
+            ("medication_record_intake", r#"{"personId":"p","requestId":"extra","occurredAt":"2026-01-12T08:05:00Z","occurrenceId":"1:2026-01-12:08:00","extra":true}"#),
+            ("medication_skip_dose", r#"{"personId":"p","requestId":"skip"}"#),
+            ("medication_correct_record", r#"{"personId":"p","requestId":"correct","revision":1}"#),
+            ("medication_schedule", r#"{"personId":"p","from":"2026-01-12"}"#),
+            ("medication_history", r#"{"personId":"p","extra":true}"#),
+            ("medication_adherence", r#"{"personId":"p","to":"2026-01-13"}"#),
+        ]
+        for case in cases {
+            assert try {
+                let _ = medication(case.0, case.1)?
+                false
+            } catch {
+                std.json.Bad { .. } => true,
+                other => fail other
+            }
+        }
+        assert try {
+            let _ = medication("medication_history", "{")?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_unknown", "{")?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = medication("medication_unknown", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Medication.Error.InvalidInput => true,
+            other => fail other
+        }
+    }
+}
+
+test "medication standalone uses strict core decoding and preserves fixture bytes" {
+    let fixture = r#"{"name":"Synthetic vitamin","category":"supplement","strength":"1000 IU","source":"self_directed","dose":{"amount":"1","unit":"drop"}}"#
+    let minimal = r#"{"name":"Synthetic vitamin","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"drop"}}"#
+    let parsed = std.json.decode<core.Medication.StandaloneIntake>(fixture)?
+    assert std.json.encode(parsed) == fixture
+    let parsed_minimal = std.json.decode<core.Medication.StandaloneIntake>(minimal)?
+    assert std.json.encode(parsed_minimal) == minimal
+    let with_extra = r#"{"name":"Synthetic vitamin","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"drop"},"extra":true}"#
+    assert try {
+        let _ = std.json.decode<core.Medication.StandaloneIntake>(with_extra)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+    let nested_extra = r#"{"name":"Synthetic vitamin","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"drop","extra":true}}"#
+    assert try {
+        let _ = std.json.decode<core.Medication.StandaloneIntake>(nested_extra)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+}

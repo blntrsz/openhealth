@@ -4,7 +4,7 @@ The Blood workspace contains a [web dashboard](#web-dashboard) and local stdio M
 
 ## Run
 
-With Blood 0.0.22 and Clang 16+ installed:
+With Blood 0.0.28 and Clang 16+ installed (the workspace pins `toolchain: "0.0.28"`; Blood switches to that version automatically and downloads it if needed):
 
 ```sh
 cd openhealth

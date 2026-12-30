@@ -83,3 +83,9 @@ Recorded [BR-005](concepts/cloud-tenancy.md#br-005-user-language) for dashboard 
 ## [2026-12-29] design | Workout diary
 
 Documented the approved scope summary, implementation choices, code links and recorded verification in [workout rules](concepts/workout.md), [source summary](sources/workout.md) and [README examples](../README.md#workout-tools).
+
+## [2026-12-30] upgrade | Blood 0.0.28 medication and domain audit
+
+Updated [Medications](concepts/medication.md) for the Blood 0.0.28 upgrade: documented the operational 2,000-occurrence budget per requested window and the separate aggregate course budget, affected paths and `TooLarge` errors, exact dose handling through Cloud JSON-RPC and decimal/integer limits, native transaction serialization and poisoned-cleanup behavior, and the distinction between domain rules and operational caps. Targeted core medication tests passed; final check, lint and build gates are not yet recorded.
+
+Audited changes on existing [Lab](concepts/lab.md), [Meal](concepts/meal.md), [Weight](concepts/weight.md) and [Cloud tenancy](concepts/cloud-tenancy.md) pages: lab validation boundaries, compatibility replay, transaction poisoning and the pending blank-value policy; meal recipe validation, the Wasm validation export and transaction poisoning; weight foreign-key enforcement, cursor validation and transaction poisoning; and cloud Blood 0.0.28 pinning, the sole `env.host_sql` import, exact decimal token preservation, safe-integer validation, the read-only retry allowlist and trap retirement without cleanup calls. No final gates are claimed.

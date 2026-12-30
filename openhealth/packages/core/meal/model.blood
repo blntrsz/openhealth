@@ -69,6 +69,9 @@ pub struct Meal.Ingredient {
     pub density_estimated: Option<bool>
 }
 
+/// Ingredient components accept grams, kilograms, milliliters, liters and
+/// portions; recipe components reject batch. Batch and mass/portion consumption
+/// are valid for a recipe line.
 @derive(std.Json)
 @std.Json(tag: "type", rename_all: "snake_case", rename_all_fields: "camelCase", deny_unknown_fields)
 pub enum Meal.Quantity {

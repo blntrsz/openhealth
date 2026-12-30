@@ -1,9 +1,9 @@
 Package {
     name: "openhealth.wasm"
-    caps: [.Fs, .Clock, .Stdio]
+    caps: [.Fs, .Clock, .Stdio, .Random]
     deps: [
-        Dep { name: "tools", caps: [.Fs, .Clock, .Stdio] }
-        Dep { name: "core", caps: [.Fs, .Clock, .Stdio] }
+        Dep { name: "tools", caps: [.Fs, .Clock, .Stdio, .Random] }
+        Dep { name: "core", caps: [.Fs, .Clock, .Stdio, .Random] }
     ]
     ffi: Ffi { symbols: ["openhealth_*", "host_sql"] }
 }

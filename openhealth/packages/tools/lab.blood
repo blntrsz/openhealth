@@ -37,13 +37,14 @@ priv struct RetractLab {
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 priv struct LabQuery {
     priv person_id: str
-    priv cursor: Option<str> = .None
-    priv limit: Option<u64> = .None
-    priv biomarker: Option<str> = .None
-    priv query: Option<str> = .None
+    priv cursor: Option<str>
+    priv limit: Option<u64>
+    priv biomarker: Option<str>
+    priv query: Option<str>
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
 priv struct LatestLab {
     priv item: Option<core.Lab.Entry>
 }
@@ -91,6 +92,7 @@ pub fn lab(name: str, raw: str) -> str
             let args = std.json.decode<RetractLab>(raw)?
             std.json.encode(core.Lab.retract(args.person_id, args.report_id, args.revision, args.reason)?)
         }
-        _ => lab_query(name, raw)?
+        "lab.list" | "lab.flagged" | "lab.search" | "lab.getLatest" | "lab.history" => lab_query(name, raw)?
+        _ => fail core.Lab.Error.InvalidInput
     }
 }

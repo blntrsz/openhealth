@@ -19,8 +19,8 @@ pub struct Page {
 pub enum Error { InvalidPerson, InvalidWeight, NotFound, InvalidCursor, Storage }
 
 pub service Weight {
-    fn log(person: str, kg: f64) -> Measurement fails { Error };
-    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error };
-    fn getLatest(person: str) -> Option<Measurement> fails { Error };
-    fn list(person: str, cursor: Option<i64>) -> Page fails { Error };
+    fn log(person: str, kg: f64) -> Measurement fails { Error }
+    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error }
+    fn getLatest(person: str) -> Option<Measurement> fails { Error }
+    fn list(person: str, cursor: Option<i64> = .None) -> Page fails { Error }
 }

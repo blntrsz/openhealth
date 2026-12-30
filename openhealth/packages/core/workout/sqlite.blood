@@ -328,55 +328,73 @@ priv fn workout_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
     }
 }
 
-priv fn workout_finish<T>(db: std.sync.Mutex<bsqlite.Database>,
+priv fn workout_begin(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool, write: bool)
+    needs { std.sys.Fs } fails { Workout.Error } {
+    if poisoned { fail .Storage }
+    if write {
+        workout_transaction(db, "BEGIN IMMEDIATE")?
+    } else {
+        workout_transaction(db, "BEGIN")?
+    }
+}
+
+priv fn workout_finish<T>(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool,
     move result: Result<T, Workout.Error>, write: bool) -> T
     needs { std.sys.Fs } fails { Workout.Error } {
     if write && result is .Ok(_) {
-        workout_transaction(db, "COMMIT") catch { error => { workout_transaction(db, "ROLLBACK")?; fail error } }
-    } else {
-        workout_transaction(db, "ROLLBACK")?
+        workout_transaction(db, "COMMIT") catch { error => {
+            let cleanup = try workout_transaction(db, "ROLLBACK")
+            if cleanup is .Err(_) { poisoned = true }
+            fail error
+        } }
+        return match result { .Ok(value) => value, .Err(error) => fail error }
+    }
+    let cleanup = try workout_transaction(db, "ROLLBACK")
+    if cleanup is .Err(_) {
+        poisoned = true
+        if result is .Ok(_) { fail .Storage }
     }
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
 
 pub layer Workout.Sqlite(path: str): Workout needs { std.sys.Fs, std.sys.Clock } fails { Workout.Error } {
     let db: std.sync.Mutex<bsqlite.Database> = open_workouts(path)?
-    let session: std.sync.Mutex<()> = std.sync.Mutex.new(())
+    let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_workouts(move db)
 
     fn write(person: str, request: str, change: Workout.Change) -> Workout.Record fails { Workout.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Workout.Events } {
-                workout_transaction(db, "BEGIN IMMEDIATE")?
-                workout_finish(db, try Workout.write(person, request, change), true)?
+                workout_begin(db, mut poisoned, true)?
+                workout_finish(db, mut poisoned, try Workout.write(person, request, change), true)?
             }
         }
     }
 
     fn get(person: str, id: str, revision: Option<i64>) -> Workout.Record fails { Workout.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Workout.Events } {
-                workout_transaction(db, "BEGIN")?
-                workout_finish(db, try Workout.get(person, id, revision), false)?
+                workout_begin(db, mut poisoned, false)?
+                workout_finish(db, mut poisoned, try Workout.get(person, id, revision), false)?
             }
         }
     }
 
     fn review(person: str, day: str, cursor: Option<str>, limit: u64) -> Workout.Page fails { Workout.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Workout.Events } {
-                workout_transaction(db, "BEGIN")?
-                workout_finish(db, try Workout.review(person, day, cursor, limit), false)?
+                workout_begin(db, mut poisoned, false)?
+                workout_finish(db, mut poisoned, try Workout.review(person, day, cursor, limit), false)?
             }
         }
     }
 
     fn history(person: str, id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64)
         -> Workout.Page fails { Workout.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Workout.Events } {
-                workout_transaction(db, "BEGIN")?
-                workout_finish(db, try Workout.history(person, id, include_retracted, cursor, limit), false)?
+                workout_begin(db, mut poisoned, false)?
+                workout_finish(db, mut poisoned, try Workout.history(person, id, include_retracted, cursor, limit), false)?
             }
         }
     }

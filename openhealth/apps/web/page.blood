@@ -1,6 +1,6 @@
 namespace openhealth.web
 
-priv fn brand(mut v: web.View<u8>) {
+priv fn brand(mut v: web.View<web.NoMsg>) {
     v.a("#overview") { v =>
         v.class("brand")
         v.svg("0 0 36 36") { v =>
@@ -36,29 +36,40 @@ priv fn brand(mut v: web.View<u8>) {
     }
 }
 
-priv fn heading(mut v: web.View<u8>) {
+priv fn heading(mut v: web.View<web.NoMsg>) {
     v.div { v =>
         v.class("heading")
         v.div { v =>
-            v.h1 { v => v.text("Overview") }
+            v.h1 { v =>
+                v.text("Overview")
+            }
             v.p { v => v.id("subtitle") }
         }
         v.div { v =>
             v.class("dates")
-            v.button { v => v.id("prev"); v.aria_label("Previous day") }
+            v.button { v =>
+                v.id("prev")
+                v.aria_label("Previous day")
+            }
             v.label { v =>
                 v.id("picker")
                 v.span { _ => () }
-                v.input { v => v.aria_label("Select date"); v.type_attr("date") }
+                v.input { v =>
+                    v.aria_label("Select date")
+                    v.type_attr("date")
+                }
             }
-            v.button { v => v.id("next"); v.aria_label("Next day") }
+            v.button { v =>
+                v.id("next")
+                v.aria_label("Next day")
+            }
         }
     }
 }
 
 // Both hosts use the same public shell. Profile data only travels through /api/view.
 priv fn dashboard_html() -> str {
-    let v = web.View.new<u8>()
+    let v = web.View.new<web.NoMsg>()
     v.header { v =>
         v.div { v =>
             v.class("wrap bar")
@@ -71,15 +82,25 @@ priv fn dashboard_html() -> str {
                     v.title_attr("Refresh data")
                     v.aria_label("Refresh data")
                 }
-                v.button { v => v.id("profile"); v.aria_label("Data source") }
+                v.button { v =>
+                    v.id("profile")
+                    v.aria_label("Data source")
+                }
             }
         }
     }
     v.main_el { v =>
         v.class("wrap")
-        v.div { v => v.id("auth"); v.hidden(true); v.aria("live", "polite") }
+        v.div { v =>
+            v.id("auth")
+            v.hidden(true)
+            v.aria("live", "polite")
+        }
         heading(mut v)
-        v.div { v => v.id("content"); v.aria("live", "polite") }
+        v.div { v =>
+            v.id("content")
+            v.aria("live", "polite")
+        }
     }
     v.dialog { v =>
         v.div { v =>

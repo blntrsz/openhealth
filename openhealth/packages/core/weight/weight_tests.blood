@@ -1,7 +1,7 @@
 namespace core.weight
 
 test "corrections survive reopening without reordering logs" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         provide { Sqlite("/weight.db") } {
             assert Weight.getLatest("a")?.is_none()
             let first = Weight.log("a", 70.0)?
@@ -13,7 +13,7 @@ test "corrections survive reopening without reordering logs" {
         provide { Sqlite("/weight.db") } {
             let .Some(latest) = Weight.getLatest("a")? else { assert false; return }
             assert latest.kg == 72.5
-            let page = Weight.list("a", .None)?
+            let page = Weight.list("a")?
             assert page.items.len() == 2
             assert page.items[1].kg == 71.5
         }
@@ -21,7 +21,7 @@ test "corrections survive reopening without reordering logs" {
 }
 
 test "weight validation and isolation by person" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, Sqlite("/weight.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight.db") } {
         assert (try Weight.log(" ", 75.0)) is .Err(.InvalidPerson)
         assert (try Weight.log("a", 0.0)) is .Err(.InvalidWeight)
         let entry = Weight.log("a", 75.0)?
@@ -37,12 +37,12 @@ test "weight validation and isolation by person" {
 }
 
 test "pages exclude corrections and logs added after the cursor" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, Sqlite("/weight.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight.db") } {
         let first = Weight.log("a", 60.0)?
         for i in 1..100 {
             let _ = Weight.log("a", 60.0 + i.to_f64())?
         }
-        assert Weight.list("a", .None)?.next_cursor.is_none()
+        assert Weight.list("a")?.next_cursor.is_none()
         let newest = Weight.log("a", 61.0)?
         let page = Weight.list("a", .None)?
         assert page.items.len() == 100
@@ -56,5 +56,108 @@ test "pages exclude corrections and logs added after the cursor" {
         assert tail.items[0].id == first.id
         assert tail.items[0].kg == 62.0
         assert tail.next_cursor.is_none()
+    }
+}
+
+
+priv layer FailingSql: core.Sql {
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> core.SqlRows fails { core.SqlError } {
+        fail .Storage
+    }
+    fn execute(sql: str, params: Vec<bsqlite.OwnedVal>) -> core.WriteResult fails { core.SqlError } {
+        fail .Storage
+    }
+    fn now_ns() -> i64 { 0 }
+}
+
+test "weight validation rejects whitespace, NUL and non-finite weights" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight.db") } {
+        assert (try Weight.log(" a", 70.0)) is .Err(.InvalidPerson)
+        assert (try Weight.log("a ", 70.0)) is .Err(.InvalidPerson)
+        assert (try Weight.log("a\0b", 70.0)) is .Err(.InvalidPerson)
+        assert (try Weight.log("a", std.f64.NAN)) is .Err(.InvalidWeight)
+        assert (try Weight.log("a", std.f64.INFINITY)) is .Err(.InvalidWeight)
+        assert (try Weight.log("a", std.f64.NEG_INFINITY)) is .Err(.InvalidWeight)
+        let lower = Weight.log("a", 70.0)?
+        let upper = Weight.log("A", 80.0)?
+        let .Some(lower_latest) = Weight.getLatest("a")? else { assert false; return }
+        let .Some(upper_latest) = Weight.getLatest("A")? else { assert false; return }
+        assert lower_latest.id == lower.id
+        assert lower_latest.kg == 70.0
+        assert upper_latest.id == upper.id
+        assert upper_latest.kg == 80.0
+        assert Weight.list("a", .None)?.items.len() == 1
+        assert Weight.list("A", .None)?.items.len() == 1
+    }
+}
+
+test "correction ids are rejected as cursors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight.db") } {
+        let first = Weight.log("a", 70.0)?
+        assert (try Weight.adjust("a", first.id, 71.0)) is .Ok(_)
+        assert (try Weight.list("a", .Some(2))) is .Err(.InvalidCursor)
+        let page = Weight.list("a", .Some(first.id))?
+        assert page.items.is_empty()
+        assert page.next_cursor.is_none()
+    }
+}
+
+test "foreign keys reject orphan targets while service rejects other people" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = core.internal.open_database("/fk.db") catch { _ => { assert false; return } }
+        let _ = db.exec(weight_schema()) catch { _ => { assert false; return } }
+        let connection = std.sync.Mutex.new(db)
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Int(999), .Real(70.0), .Int(1),
+        ]
+        let result: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", params.view_of())
+        }
+        assert result is .Err(.Constraint)
+        bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+        provide { Sqlite("/fk.db") } {
+            let entry = Weight.log("a", 70.0)?
+            assert (try Weight.adjust("b", entry.id, 80.0)) is .Err(.NotFound)
+        }
+    }
+}
+
+test "weight storage failures map to Storage" {
+    provide { FailingSql, Events } {
+        assert (try Weight.log("a", 70.0)) is .Err(.Storage)
+        assert (try Weight.adjust("a", 1, 70.0)) is .Err(.Storage)
+        assert (try Weight.getLatest("a")) is .Err(.Storage)
+        assert (try Weight.list("a", .None)) is .Err(.Storage)
+    }
+}
+
+
+test "weight transaction faults poison session while preserving primary errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let cleanup_db = open_weights("/weight-cleanup.db")?
+        let cleanup_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        cleanup_session.with { mut poisoned =>
+            assert (try weight_begin(cleanup_db, mut poisoned, true)) is .Ok(_)
+            assert (try weight_transaction(cleanup_db, "COMMIT")) is .Ok(_)
+            let failed: Result<str, Error> = .Err(.InvalidWeight)
+            assert (try weight_finish(cleanup_db, mut poisoned, failed, true)) is .Err(.InvalidWeight)
+            assert poisoned
+            assert (try weight_begin(cleanup_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move cleanup_session)
+        close_weights(move cleanup_db)
+
+        let commit_db = open_weights("/weight-commit.db")?
+        let commit_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        commit_session.with { mut poisoned =>
+            assert (try weight_begin(commit_db, mut poisoned, true)) is .Ok(_)
+            assert (try weight_transaction(commit_db, "ROLLBACK")) is .Ok(_)
+            let succeeded: Result<str, Error> = .Ok("result")
+            assert (try weight_finish(commit_db, mut poisoned, succeeded, true)) is .Err(.Storage)
+            assert poisoned
+            assert (try weight_begin(commit_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move commit_session)
+        close_weights(move commit_db)
     }
 }

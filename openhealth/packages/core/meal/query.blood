@@ -108,7 +108,7 @@ priv fn meal_summary(person: str, start: str, end: str, group: Option<Meal.Group
                     .Snack => "snack"
                 }
             }
-            if index.lookup(key) is .Some(i) {
+            if index.get_cloned(key) is .Some(i) {
                 let sum = add_totals(result.groups[i].total, total)?
                 result.groups[i].total = sum
                 result.groups[i].meal_count += 1
@@ -125,37 +125,42 @@ priv fn meal_summary(person: str, start: str, end: str, group: Option<Meal.Group
     result
 }
 
-priv fn display_lines(lines: Vec<Meal.Line>) -> Vec<Meal.Line> {
-    let out = lines.clone()
-    for line in mut out { line.total = display_total(line.total) }
-    out
+pub fn display_lines(move lines: Vec<Meal.Line>) -> Vec<Meal.Line> {
+    for line in mut lines { line.total = display_total(line.total) }
+    lines
 }
 
-priv fn display_record(record: Meal.Record) -> Meal.Record {
-    match record {
+pub fn display_record(move record: Meal.Record) -> Meal.Record {
+    match move record {
+        .Ingredient { id, revision, ingredient } =>
+            .Ingredient { id, revision, ingredient }
         .Recipe { id, revision, recipe, lines, total } =>
-            .Recipe { id: id.clone(), revision, recipe: recipe.clone(), lines: display_lines(lines), total: display_total(total) }
+            .Recipe { id, revision, recipe, lines: display_lines(move lines), total: display_total(total) }
         .Logged { id, revision, meal, lines, total } =>
-            .Logged { id: id.clone(), revision, meal: meal.clone(), lines: display_lines(lines), total: display_total(total) }
-        _ => record.clone()
+            .Logged { id, revision, meal, lines: display_lines(move lines), total: display_total(total) }
+        .Removed { id, revision } =>
+            .Removed { id, revision }
     }
 }
 
 pub layer Meal.Events: Meal needs { Sql } {
     fn write(person: str, request: str, change: Meal.Change) -> Meal.Record fails { Meal.Error } {
-        display_record(append_meal(person, request, change)?)
+        let record = append_meal(person, request, change)?
+        display_record(move record)
     }
     fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64>) -> Meal.Record fails { Meal.Error } {
-        display_record(lookup_meal(person, stream, id, revision)?)
+        let record = lookup_meal(person, stream, id, revision)?
+        display_record(move record)
     }
     fn preview(person: str, entry: Meal.Entry) -> Meal.Details fails { Meal.Error } {
-        let details = resolve_meal(person, entry)?
-        Meal.Details { entry: details.entry, lines: display_lines(details.lines), total: display_total(details.total) }
+        let Meal.Details { entry: resolved, lines, total } = resolve_meal(person, entry)?
+        Meal.Details { entry: resolved, lines: display_lines(move lines), total: display_total(total) }
     }
     fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error } {
-        let page = meal_page(person, filter, cursor, limit)?
-        for item in mut page.items { item = display_record(item) }
-        page
+        let Meal.Page { items, next_cursor } = meal_page(person, filter, cursor, limit)?
+        let displayed: Vec<Meal.Record> = []
+        for item in move items { displayed.push(display_record(move item)) }
+        Meal.Page { items: displayed, next_cursor }
     }
     fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error } {
         meal_summary(person, start, end, group)?
@@ -170,58 +175,78 @@ priv fn transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str) needs { std.
     }
 }
 
-priv fn finish<T>(db: std.sync.Mutex<bsqlite.Database>, move result: Result<T, Meal.Error>, write: bool)
+priv fn meal_begin(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool, write: bool)
+    needs { std.sys.Fs } fails { Meal.Error } {
+    if poisoned { fail .Storage }
+    if write {
+        transaction(db, "BEGIN IMMEDIATE")?
+    } else {
+        transaction(db, "BEGIN")?
+    }
+}
+
+priv fn finish<T>(db: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool,
+    move result: Result<T, Meal.Error>, write: bool)
     -> T needs { std.sys.Fs } fails { Meal.Error } {
     if write && result is .Ok(_) {
-        transaction(db, "COMMIT") catch { error => { transaction(db, "ROLLBACK")?; fail error } }
-    } else {
-        transaction(db, "ROLLBACK")?
+        let committed = try transaction(db, "COMMIT")
+        if committed is .Err(commit_error) {
+            let cleanup = try transaction(db, "ROLLBACK")
+            if cleanup is .Err(_) { poisoned = true }
+            fail commit_error
+        }
+        return match result { .Ok(value) => value, .Err(error) => fail error }
+    }
+    let cleanup = try transaction(db, "ROLLBACK")
+    if cleanup is .Err(_) {
+        poisoned = true
+        if result is .Ok(_) { fail .Storage }
     }
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
 
 pub layer Meal.Sqlite(path: str): Meal needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
     let db: std.sync.Mutex<bsqlite.Database> = open_meals(path)?
-    let session: std.sync.Mutex<()> = std.sync.Mutex.new(())
+    let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_meals(move db)
 
     fn write(person: str, request: str, change: Meal.Change) -> Meal.Record fails { Meal.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Meal.Events } {
-                transaction(db, "BEGIN IMMEDIATE")?
-                finish(db, try Meal.write(person, request, change), true)?
+                meal_begin(db, mut poisoned, true)?
+                finish(db, mut poisoned, try Meal.write(person, request, change), true)?
             }
         }
     }
     fn get(person: str, stream: Meal.Stream, id: str, revision: Option<i64>) -> Meal.Record fails { Meal.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Meal.Events } {
-                transaction(db, "BEGIN")?
-                finish(db, try Meal.get(person, stream, id, revision), false)?
+                meal_begin(db, mut poisoned, false)?
+                finish(db, mut poisoned, try Meal.get(person, stream, id, revision), false)?
             }
         }
     }
     fn preview(person: str, entry: Meal.Entry) -> Meal.Details fails { Meal.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Meal.Events } {
-                transaction(db, "BEGIN")?
-                finish(db, try Meal.preview(person, entry), false)?
+                meal_begin(db, mut poisoned, false)?
+                finish(db, mut poisoned, try Meal.preview(person, entry), false)?
             }
         }
     }
     fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Meal.Events } {
-                transaction(db, "BEGIN")?
-                finish(db, try Meal.list(person, filter, cursor, limit), false)?
+                meal_begin(db, mut poisoned, false)?
+                finish(db, mut poisoned, try Meal.list(person, filter, cursor, limit), false)?
             }
         }
     }
     fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error } {
-        session.with { mut _guard =>
+        session.with { mut poisoned =>
             provide { NativeSql(db), Meal.Events } {
-                transaction(db, "BEGIN")?
-                finish(db, try Meal.summary(person, start, end, group), false)?
+                meal_begin(db, mut poisoned, false)?
+                finish(db, mut poisoned, try Meal.summary(person, start, end, group), false)?
             }
         }
     }

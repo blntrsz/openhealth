@@ -57,6 +57,19 @@ priv struct LinesInput {
     priv lines: Vec<core.Meal.Line>
 }
 
+@derive(std.Json)
+priv struct OkEnvelope {
+    priv ok: bool
+    @std.Json(raw)
+    priv value: str
+}
+
+@derive(std.Json)
+priv struct ErrorEnvelope {
+    priv ok: bool
+    priv error: str
+}
+
 priv fn decode_input<T: std.Json>(input: [u8]) -> Result<T, str> {
     let decoded = try std.json.decode_bytes<T>(input)
     match decoded {
@@ -65,22 +78,22 @@ priv fn decode_input<T: std.Json>(input: [u8]) -> Result<T, str> {
     }
 }
 
+priv fn ok_raw_envelope(move json: str) -> str {
+    std.json.encode(OkEnvelope { ok: true, value: json })
+}
+
 priv fn ok_envelope<T: std.Json>(value: T) -> str {
     let json = std.json.encode(value)
-    "{\"ok\":true,\"value\":${json}}"
+    ok_raw_envelope(move json)
 }
 
 priv fn error_envelope(code: str) -> str {
-    "{\"ok\":false,\"error\":\"${code}\"}"
+    std.json.encode(ErrorEnvelope { ok: false, error: code.clone() })
 }
 
 priv fn write_response(body: str, mut out: [u8]) -> i32 {
-    let bytes = std.bytes.of_str(body)
-    if bytes.len() > out.len() { return -2 }
-    for i in 0..bytes.len() {
-        out[i] = bytes[i]
-    }
-    bytes.len().to_i32()
+    if body.len() > out.len() { return -2 }
+    std.slice.copy_bytes(mut out, body).to_i32()
 }
 
 priv fn weight_error_name(error: core.weight.Error) -> str {
@@ -126,6 +139,22 @@ priv fn meal_error_name(error: core.Meal.Error) -> str {
     }
 }
 
+priv fn workout_error_name(error: core.Workout.Error) -> str {
+    match error {
+        .InvalidInput => "InvalidInput"
+        .InvalidDay => "InvalidDay"
+        .InvalidTime => "InvalidTime"
+        .InvalidMeasurement => "InvalidMeasurement"
+        .InvalidEffort => "InvalidEffort"
+        .InvalidLoad => "InvalidLoad"
+        .InvalidCursor => "InvalidCursor"
+        .TooLarge => "TooLarge"
+        .NotFound => "NotFound"
+        .Conflict => "Conflict"
+        .Storage => "Storage"
+    }
+}
+
 priv fn medication_error_name(error: core.Medication.Error) -> str {
     match error {
         .InvalidInput => "InvalidInput"
@@ -135,22 +164,6 @@ priv fn medication_error_name(error: core.Medication.Error) -> str {
         .InvalidDose => "InvalidDose"
         .InvalidSchedule => "InvalidSchedule"
         .InvalidOccurrence => "InvalidOccurrence"
-        .InvalidCursor => "InvalidCursor"
-        .TooLarge => "TooLarge"
-        .NotFound => "NotFound"
-        .Conflict => "Conflict"
-        .Storage => "Storage"
-    }
-}
-
-priv fn workout_error_name(error: core.Workout.Error) -> str {
-    match error {
-        .InvalidInput => "InvalidInput"
-        .InvalidDay => "InvalidDay"
-        .InvalidTime => "InvalidTime"
-        .InvalidMeasurement => "InvalidMeasurement"
-        .InvalidEffort => "InvalidEffort"
-        .InvalidLoad => "InvalidLoad"
         .InvalidCursor => "InvalidCursor"
         .TooLarge => "TooLarge"
         .NotFound => "NotFound"
@@ -273,17 +286,22 @@ priv fn run_meal_add_totals(input: [u8]) -> str {
     }
 }
 
-priv fn sum_line_totals(lines: Vec<core.Meal.Line>) -> Result<core.Meal.Total, core.Meal.Error> {
-    if lines.is_empty() { return .Err(core.Meal.Error.InvalidInput) }
-    let acc = lines[0].total.clone()
-    for i in 1..lines.len() {
-        let next = try core.add_totals(acc, lines[i].total.clone())
-        acc = match next {
-            .Ok(value) => value,
-            .Err(error) => return .Err(error),
+priv fn sum_line_totals(move lines: Vec<core.Meal.Line>) -> Result<core.Meal.Total, core.Meal.Error> {
+    let total: Option<core.Meal.Total> = .None
+    for line in move lines {
+        total = match total {
+            .None => .Some(line.total),
+            .Some(sum) => {
+                let next = try core.add_totals(sum, line.total)
+                match next {
+                    .Ok(value) => .Some(value),
+                    .Err(error) => return .Err(error),
+                }
+            }
         }
     }
-    .Ok(acc)
+    let .Some(sum) = total else { return .Err(core.Meal.Error.InvalidInput) }
+    .Ok(sum)
 }
 
 priv fn run_meal_sum_lines(input: [u8]) -> str {
@@ -306,40 +324,12 @@ priv fn run_meal_display_total(input: [u8]) -> str {
     ok_envelope(core.display_total(total))
 }
 
-priv fn display_lines(lines: Vec<core.Meal.Line>) -> Vec<core.Meal.Line> {
-    let out = lines.clone()
-    for line in mut out { line.total = core.display_total(line.total) }
-    out
-}
-
-priv fn display_record(record: core.Meal.Record) -> core.Meal.Record {
-    match record {
-        .Recipe { id, revision, recipe, lines, total } =>
-            .Recipe {
-                id: id.clone(),
-                revision,
-                recipe: recipe.clone(),
-                lines: display_lines(lines),
-                total: core.display_total(total),
-            }
-        .Logged { id, revision, meal, lines, total } =>
-            .Logged {
-                id: id.clone(),
-                revision,
-                meal: meal.clone(),
-                lines: display_lines(lines),
-                total: core.display_total(total),
-            }
-        _ => record.clone(),
-    }
-}
-
 priv fn run_meal_display_record(input: [u8]) -> str {
     let record = match decode_input<core.Meal.Record>(input) {
         .Ok(value) => value,
         .Err(code) => return error_envelope(code),
     }
-    ok_envelope(display_record(record))
+    ok_envelope(core.display_record(move record))
 }
 
 priv fn run_meal_display_details(input: [u8]) -> str {
@@ -347,10 +337,11 @@ priv fn run_meal_display_details(input: [u8]) -> str {
         .Ok(value) => value,
         .Err(code) => return error_envelope(code),
     }
+    let core.Meal.Details { entry, lines, total } = details
     ok_envelope(core.Meal.Details {
-        entry: details.entry,
-        lines: display_lines(details.lines),
-        total: core.display_total(details.total),
+        entry,
+        lines: core.display_lines(move lines),
+        total: core.display_total(total),
     })
 }
 

@@ -1,16 +1,329 @@
 namespace openhealth.wasm
 
+priv struct ExportCase {
+    priv name: str
+    priv input: str
+    priv expected: str
+}
+
+priv struct DispatchCase {
+    priv name: str
+    priv args: str
+    priv expected: str
+}
+
+priv layer TestSqlHost: core.SqlHost {
+    fn request(payload: str) -> str fails { core.SqlError } {
+        if payload.contains("INSERT INTO weight_events") {
+            r#"["1","1"]"#
+        } else if payload.contains("SELECT command,body FROM workout_events") {
+            "[]"
+        } else {
+            fail core.SqlError.Storage
+        }
+    }
+}
+
+test "all Wasm exports satisfy the envelope byte contract" {
+    let entry = r#"{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]}"#
+    let statements: Vec<str> = [core.weight.weight_schema(), core.lab_schema(), core.meal_schema(), core.medication_schema(), core.workout_schema()]
+    let schema_expected = ok_envelope(statements)
+    let cases: Vec<ExportCase> = [
+        ExportCase {
+            name: "openhealth_weight_validate",
+            input: r#"{"person":"p","kg":70.5}"#,
+            expected: r#"{"ok":true,"value":true}"#,
+        },
+        ExportCase {
+            name: "openhealth_weight_validate",
+            input: r#"{"person":"p","kg":0}"#,
+            expected: r#"{"ok":false,"error":"InvalidWeight"}"#,
+        },
+        ExportCase {
+            name: "openhealth_lab_validate",
+            input: r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","notes":"café","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"high"},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}"#,
+            expected: r#"{"ok":true,"value":{"collectedNs":"1735787045000000000","report":{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","notes":"café","observations":[{"id":"a","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"biomarker":"marker","interpretation":"high","referenceRanges":[{"kind":"reference","high":"1.00"}]},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_lab_validate",
+            input: r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[]}"#,
+            expected: r#"{"ok":false,"error":"InvalidObservation"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_ingredient",
+            input: r#"{"name":"Sugar","aliases":["Sweetener"],"nutrition":{"kcal":400,"protein":0,"fat":0,"carbs":100},"source":{"type":"llm_estimate"},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}"#,
+            expected: r#"{"ok":true,"value":{"name":"Sugar","nutrition":{"kcal":"400","protein":"0","carbs":"100","fat":"0"},"source":{"type":"llm_estimate"},"aliases":["Sweetener"],"portions":[{"id":"spoon","name":"Spoon","grams":"12"}]}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_ingredient",
+            input: r#"{"name":"Sugar","nutrition":{"kcal":-1,"protein":0,"fat":0,"carbs":100},"source":{"type":"llm_estimate"}}"#,
+            expected: r#"{"ok":false,"error":"InvalidNutrition"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_recipe",
+            input: r#"{"name":"Sample","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":60,"portions":[{"id":"piece","name":"Piece","count":3}]}}"#,
+            expected: r#"{"ok":true,"value":{"name":"Sample","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":"2"}}],"yield":{"grams":"60","portions":[{"id":"piece","name":"Piece","count":"3"}]}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_recipe",
+            input: r#"{"name":" ","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":60}}"#,
+            expected: r#"{"ok":false,"error":"InvalidInput"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_recipe",
+            input: r#"{"name":"Sample","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":"-1"}}],"yield":{"grams":60}}"#,
+            expected: r#"{"ok":false,"error":"InvalidQuantity"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_recipe",
+            input: r#"{"name":"Sample","ingredients":[{"ingredientId":"1","quantity":{"type":"batch","fraction":"1/2"}}],"yield":{"grams":60}}"#,
+            expected: r#"{"ok":false,"error":"InvalidQuantity"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_entry",
+            input: entry,
+            expected: r#"{"ok":true,"value":{"timestampNs":"1772320500000000000","day":"2026-03-01","entry":{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_entry",
+            input: r#"{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[]}"#,
+            expected: r#"{"ok":false,"error":"InvalidInput"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_window",
+            input: "{}",
+            expected: r#"{"ok":true,"value":true}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_validate_window",
+            input: r#"{"start":"2026-03-02","end":"2026-03-01"}"#,
+            expected: r#"{"ok":false,"error":"InvalidTime"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_ingredient_line",
+            input: r#"{"ingredient":{"name":"Oats","nutrition":{"kcal":200,"protein":10,"carbs":20,"fat":5,"fiber":4,"sugar":2,"saturatedFat":1,"salt":0.5},"source":{"type":"food_database"},"portions":[{"id":"bowl","name":"Bowl","grams":50}],"densityGPerMl":2},"quantity":{"type":"grams","amount":"50"}}"#,
+            expected: r#"{"ok":true,"value":{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":"100","protein":"5","carbs":"10","fat":"2.5","fiber":"2","sugar":"1","saturatedFat":"0.5","salt":"0.25"},"estimated":false}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_ingredient_line",
+            input: r#"{"ingredient":{"name":"Oats","nutrition":{"kcal":200,"protein":10,"carbs":20,"fat":5,"fiber":4,"sugar":2,"saturatedFat":1,"salt":0.5},"source":{"type":"food_database"},"portions":[{"id":"bowl","name":"Bowl","grams":50}],"densityGPerMl":2},"quantity":{"type":"batch","fraction":"1/2"}}"#,
+            expected: r#"{"ok":false,"error":"InvalidQuantity"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_recipe_line",
+            input: r#"{"recipe":{"name":"Porridge","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":"50"}}],"yield":{"grams":600,"portions":[{"id":"bowl","name":"Bowl","count":3}]}},"batch":{"nutrition":{"kcal":100,"protein":5,"carbs":10,"fat":2},"estimated":true},"quantity":{"type":"batch","fraction":"1/2"}}"#,
+            expected: r#"{"ok":true,"value":{"name":"Porridge","grams":"300","total":{"nutrition":{"kcal":"50","protein":"2.5","carbs":"5","fat":"1"},"estimated":true}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_recipe_line",
+            input: r#"{"recipe":{"name":"Porridge","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":"50"}}],"yield":{}},"batch":{"nutrition":{"kcal":100,"protein":5,"carbs":10,"fat":2},"estimated":true},"quantity":{"type":"grams","amount":"100"}}"#,
+            expected: r#"{"ok":false,"error":"MissingYield"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_add_totals",
+            input: r#"{"a":{"nutrition":{"kcal":200,"protein":10,"carbs":20,"fat":5,"fiber":4,"sugar":2,"saturatedFat":1,"salt":0.5},"estimated":false},"b":{"nutrition":{"kcal":100,"protein":5,"carbs":10,"fat":2},"estimated":true}}"#,
+            expected: r#"{"ok":true,"value":{"nutrition":{"kcal":"300","protein":"15","carbs":"30","fat":"7"},"estimated":true}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_sum_lines",
+            input: r#"{"lines":[{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":200,"protein":10,"carbs":20,"fat":5,"fiber":4,"sugar":2,"saturatedFat":1,"salt":0.5},"estimated":false}},{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":200,"protein":10,"carbs":20,"fat":5,"fiber":4,"sugar":2,"saturatedFat":1,"salt":0.5},"estimated":false}}]}"#,
+            expected: r#"{"ok":true,"value":{"nutrition":{"kcal":"400","protein":"20","carbs":"40","fat":"10","fiber":"8","sugar":"4","saturatedFat":"2","salt":"1.0"},"estimated":false}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_sum_lines",
+            input: r#"{"lines":[]}"#,
+            expected: r#"{"ok":false,"error":"InvalidInput"}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_display_total",
+            input: r#"{"nutrition":{"kcal":"1.236","protein":"1.005","carbs":"2","fat":"0.5"},"estimated":false}"#,
+            expected: r#"{"ok":true,"value":{"nutrition":{"kcal":"1.24","protein":"1.00","carbs":"2","fat":"0.5"},"estimated":false}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_display_record",
+            input: r#"{"type":"logged","id":"1","revision":1,"meal":{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]},"lines":[{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":"1.236","protein":"0.125","carbs":"2","fat":"0.5"},"estimated":false}}],"total":{"nutrition":{"kcal":"12.345","protein":"1.005","carbs":"2","fat":"0.5"},"estimated":false}}"#,
+            expected: r#"{"ok":true,"value":{"type":"logged","id":"1","revision":1,"meal":{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]},"lines":[{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":"1.24","protein":"0.12","carbs":"2","fat":"0.5"},"estimated":false}}],"total":{"nutrition":{"kcal":"12.34","protein":"1.00","carbs":"2","fat":"0.5"},"estimated":false}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_meal_display_details",
+            input: r#"{"entry":{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]},"lines":[{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":"1.236","protein":"0.125","carbs":"2","fat":"0.5"},"estimated":false}}],"total":{"nutrition":{"kcal":"12.345","protein":"1.005","carbs":"2","fat":"0.5"},"estimated":false}}"#,
+            expected: r#"{"ok":true,"value":{"entry":{"type":"snack","eatenAt":"2026-03-01T00:15:00+01:00","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"20"}}]},"lines":[{"name":"Oats","grams":"50","total":{"nutrition":{"kcal":"1.24","protein":"0.12","carbs":"2","fat":"0.5"},"estimated":false}}],"total":{"nutrition":{"kcal":"12.34","protein":"1.00","carbs":"2","fat":"0.5"},"estimated":false}}}"#,
+        },
+        ExportCase {
+            name: "openhealth_schema",
+            input: "{}",
+            expected: schema_expected,
+        },
+    ]
+    for c in cases {
+        let expected = c.expected
+        for pass in 0..3 {
+            let capacity = match pass {
+                0 => expected.len()
+                1 => expected.len() + 16
+                _ => expected.len() - 1
+            }
+            let out = Vec.filled<u8>(capacity, 0)
+            let input = std.bytes.of_str(c.input)
+            let code = match c.name {
+                "openhealth_weight_validate" => weight_validate(input, mut out)
+                "openhealth_lab_validate" => lab_validate(input, mut out)
+                "openhealth_meal_validate_ingredient" => meal_validate_ingredient(input, mut out)
+                "openhealth_meal_validate_recipe" => meal_validate_recipe(input, mut out)
+                "openhealth_meal_validate_entry" => meal_validate_entry(input, mut out)
+                "openhealth_meal_validate_window" => meal_validate_window(input, mut out)
+                "openhealth_meal_ingredient_line" => meal_ingredient_line(input, mut out)
+                "openhealth_meal_recipe_line" => meal_recipe_line(input, mut out)
+                "openhealth_meal_add_totals" => meal_add_totals(input, mut out)
+                "openhealth_meal_sum_lines" => meal_sum_lines(input, mut out)
+                "openhealth_meal_display_total" => meal_display_total(input, mut out)
+                "openhealth_meal_display_record" => meal_display_record(input, mut out)
+                "openhealth_meal_display_details" => meal_display_details(input, mut out)
+                "openhealth_schema" => schema(input, mut out)
+                _ => -1
+            }
+            if pass == 2 {
+                assert code == -2
+                for i in 0..out.len() {
+                    assert out[i] == 0
+                }
+            } else {
+                assert code == expected.len().to_i32()
+                let body = std.text.from_utf8_slice(out[0..code.to_u64()])?
+                assert body == expected
+                if pass == 1 {
+                    for i in expected.len()..out.len() {
+                        assert out[i] == 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "every decoding export reports MalformedInput" {
+    let names = [
+        "openhealth_weight_validate",
+        "openhealth_lab_validate",
+        "openhealth_meal_validate_ingredient",
+        "openhealth_meal_validate_recipe",
+        "openhealth_meal_validate_entry",
+        "openhealth_meal_validate_window",
+        "openhealth_meal_ingredient_line",
+        "openhealth_meal_recipe_line",
+        "openhealth_meal_add_totals",
+        "openhealth_meal_sum_lines",
+        "openhealth_meal_display_total",
+        "openhealth_meal_display_record",
+        "openhealth_meal_display_details",
+    ]
+    let expected = r#"{"ok":false,"error":"MalformedInput"}"#
+    for name in names {
+        for pass in 0..2 {
+            let capacity = if pass == 0 { expected.len() } else { expected.len() - 1 }
+            let out = Vec.filled<u8>(capacity, 0)
+            let input = std.bytes.of_str("{bad")
+            let code = match name {
+                "openhealth_weight_validate" => weight_validate(input, mut out)
+                "openhealth_lab_validate" => lab_validate(input, mut out)
+                "openhealth_meal_validate_ingredient" => meal_validate_ingredient(input, mut out)
+                "openhealth_meal_validate_recipe" => meal_validate_recipe(input, mut out)
+                "openhealth_meal_validate_entry" => meal_validate_entry(input, mut out)
+                "openhealth_meal_validate_window" => meal_validate_window(input, mut out)
+                "openhealth_meal_ingredient_line" => meal_ingredient_line(input, mut out)
+                "openhealth_meal_recipe_line" => meal_recipe_line(input, mut out)
+                "openhealth_meal_add_totals" => meal_add_totals(input, mut out)
+                "openhealth_meal_sum_lines" => meal_sum_lines(input, mut out)
+                "openhealth_meal_display_total" => meal_display_total(input, mut out)
+                "openhealth_meal_display_record" => meal_display_record(input, mut out)
+                "openhealth_meal_display_details" => meal_display_details(input, mut out)
+                _ => -1
+            }
+            if pass == 0 {
+                assert code == expected.len().to_i32()
+                let body = std.text.from_utf8_slice(out[0..code.to_u64()])?
+                assert body == expected
+            } else {
+                assert code == -2
+                for i in 0..out.len() {
+                    assert out[i] == 0
+                }
+            }
+        }
+    }
+}
+
+test "error envelopes escape JSON text" {
+    assert error_envelope("a\"b\\c") == r#"{"ok":false,"error":"a\"b\\c"}"#
+    let out = Vec.filled<u8>(2, 0)
+    assert write_response("abc", mut out) == -2
+    assert out[0] == 0
+    assert out[1] == 0
+}
+
+test "host dispatch routes tools and maps decode and domain errors" {
+    provide { TestSqlHost, core.HostedSql(1700000000000), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events } {
+        let ok = dispatch(Request {
+            name: "weight.log",
+            args: r#"{"personId":"p","kg":70.5}"#,
+            now: 1700000000000,
+        })
+        assert ok == r#"{"ok":true,"value":{"id":1,"kg":70.5,"loggedAtMs":1700000000000}}"#
+        let cases: Vec<DispatchCase> = [
+            DispatchCase { name: "weight.log", args: "{", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "weight.log", args: r#"{"personId":"p","kg":0}"#, expected: r#"{"ok":false,"error":"InvalidWeight"}"# },
+            DispatchCase { name: "lab.log", args: "{", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase {
+                name: "lab.log",
+                args: r#"{"personId":"p","report":{"laboratory":"lab","externalId":"x","collectedAt":"2025-01-01T00:00:00Z","observations":[]}}"#,
+                expected: r#"{"ok":false,"error":"InvalidObservation"}"#,
+            },
+            DispatchCase { name: "meal.preview", args: "{", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase {
+                name: "meal.preview",
+                args: r#"{"personId":"p","meal":{"type":"snack","eatenAt":"bad","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"1"}}]}}"#,
+                expected: r#"{"ok":false,"error":"InvalidTime"}"#,
+            },
+            DispatchCase { name: "medication_regimens", args: "{", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase {
+                name: "medication_schedule",
+                args: r#"{"personId":"p","from":"2026-01-01","to":"bad"}"#,
+                expected: r#"{"ok":false,"error":"InvalidDate"}"#,
+            },
+            DispatchCase {
+                name: "record_workout",
+                args: r#"{"personId":"p","requestId":"w","workout":{"day":"2026-13-01","kind":"simple","efforts":[{"type":"simple","name":"Synthetic"}]}}"#,
+                expected: r#"{"ok":false,"error":"InvalidDay"}"#,
+            },
+            DispatchCase { name: "unknown.tool", args: "{}", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+        ]
+        for c in cases {
+            let response = dispatch(Request {
+                name: c.name.clone(),
+                args: c.args.clone(),
+                now: 0,
+            })
+            assert response == c.expected
+        }
+    }
+}
+
+test "dispatch request decoding rejects malformed and unknown fields" {
+    match parse_request(std.bytes.of_str("{bad")) {
+        .Ok(_) => assert false,
+        .Err(code) => assert code == "MalformedInput",
+    }
+    match parse_request(std.bytes.of_str(r#"{"name":"weight.log","args":"{}","now":1,"extra":true}"#)) {
+        .Ok(_) => assert false,
+        .Err(code) => assert code == "MalformedInput",
+    }
+    assert parse_request(std.bytes.of_str(r#"{"name":"weight.log","args":"{}","now":1}"#)) is .Ok(_)
+}
+
 test "ingredient validation returns the typed decimal representation for replay" {
     let raw = r#"{"name":"Example","nutrition":{"kcal":1.2300,"carbs":0,"protein":0.123456789012345678,"fat":0},"source":{"type":"product_label"},"aliases":[]}"#
     let response = run_meal_validate_ingredient(std.bytes.of_str(raw))
     assert response.contains(r#""kcal":"1.2300""#)
     assert response.contains(r#""protein":"0.123456789012345678""#)
     assert !response.contains("aliases")
-}
-
-test "small output buffers report retry without writing a partial envelope" {
-    let out = Vec.filled<u8>(2, 0)
-    assert write_response("abc", mut out) == -2
-    assert out[0] == 0
-    assert out[1] == 0
 }

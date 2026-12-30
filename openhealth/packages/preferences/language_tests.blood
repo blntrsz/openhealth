@@ -1,0 +1,76 @@
+namespace preferences
+
+test "preferences directory prefers explicit config, XDG and HOME overrides in order" {
+    provide { std.sys.Env.Test } {
+        assert directory() == ""
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert directory() == "/home/tester/.config/openhealth"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+        assert directory() == "/xdg/openhealth"
+        std.sys.Env.Test.set("OPENHEALTH_CONFIG_DIR", "/override")
+        assert directory() == "/override"
+        std.sys.Env.Test.unset("OPENHEALTH_CONFIG_DIR")
+        assert directory() == "/xdg/openhealth"
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        assert directory() == "/home/tester/.config/openhealth"
+    }
+}
+
+test "preferences directory ignores relative, empty and non-UTF8 environment paths" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "relative/home")
+        assert directory() == ""
+        std.sys.Env.Test.set("HOME", "")
+        assert directory() == ""
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative/xdg")
+        assert directory() == "/home/tester/.config/openhealth"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert directory() == "/home/tester/.config/openhealth"
+        std.sys.Env.Test.set_bytes("XDG_CONFIG_HOME", b"/bad\xff")?
+        assert std.sys.Env.var("XDG_CONFIG_HOME") is .None
+        assert directory() == "/home/tester/.config/openhealth"
+        std.sys.Env.Test.set_bytes("HOME", b"/bad\xff")?
+        assert directory() == ""
+    }
+}
+
+test "preferences language trims supported codes and rejects unknown or malformed files" {
+    provide { std.sys.MemFs } {
+        assert language("") == ""
+        assert language("/missing") == ""
+        std.sys.Fs.make_dir_all("/prefs")?
+        std.sys.write_text("/prefs/language", "  hu \n")?
+        assert language("/prefs") == "hu"
+        std.sys.write_text("/prefs/language", "en\r\n")?
+        assert language("/prefs") == "en"
+        std.sys.write_text("/prefs/language", "es")?
+        assert language("/prefs") == ""
+        std.sys.write_text("/prefs/language", "")?
+        assert language("/prefs") == ""
+        let malformed: Vec<u8> = b"\xff"
+        std.sys.Fs.write("/prefs/language", malformed)?
+        assert language("/prefs") == ""
+    }
+}
+
+test "preferences save_language validates codes and returns false on filesystem failures" {
+    provide { std.sys.MemFs } {
+        assert !save_language("", "en")
+        assert !save_language("/prefs", "")
+        assert !save_language("/prefs", "es")
+        assert !save_language("/prefs", " en ")
+        assert !(std.sys.Fs.exists("/prefs")?)
+        assert save_language("/prefs", "hu")
+        assert std.sys.Fs.read_text("/prefs/language")? == "hu"
+        assert language("/prefs") == "hu"
+        assert save_language("/prefs", "en")
+        assert std.sys.Fs.read_text("/prefs/language")? == "en"
+        assert language("/prefs") == "en"
+
+        std.sys.write_text("/blocked", "not a directory")?
+        assert !save_language("/blocked/prefs", "hu")
+        std.sys.Fs.make_dir_all("/dirfail/language")?
+        assert !save_language("/dirfail", "hu")
+    }
+}

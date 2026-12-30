@@ -128,20 +128,79 @@ pub layer Events: Weight needs { core.Sql } {
     }
 }
 
+// One caller holds the session across all SQL calls in a transaction.
+// NativeSql takes the inner connection only for the duration of a statement.
+priv fn weight_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
+    needs { std.sys.Fs } fails { Error } {
+    db.with { mut connection =>
+        let _ = connection.exec(sql) catch { _ => fail Error.Storage }
+    }
+}
+
+priv fn weight_begin(connection: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool, write: bool)
+    needs { std.sys.Fs } fails { Error } {
+    if poisoned { fail .Storage }
+    if write {
+        weight_transaction(connection, "BEGIN IMMEDIATE")?
+    } else {
+        weight_transaction(connection, "BEGIN")?
+    }
+}
+
+priv fn weight_finish<T>(connection: std.sync.Mutex<bsqlite.Database>, mut poisoned: bool,
+    move result: Result<T, Error>, write: bool)
+    -> T needs { std.sys.Fs } fails { Error } {
+    if write && result is .Ok(_) {
+        weight_transaction(connection, "COMMIT") catch { error => {
+            let cleanup = try weight_transaction(connection, "ROLLBACK")
+            if cleanup is .Err(_) { poisoned = true }
+            fail error
+        } }
+        return match result { .Ok(value) => value, .Err(error) => fail error }
+    }
+    let cleanup = try weight_transaction(connection, "ROLLBACK")
+    if cleanup is .Err(_) {
+        poisoned = true
+        if result is .Ok(_) { fail .Storage }
+    }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
 pub layer Sqlite(path: str): Weight needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let connection: std.sync.Mutex<bsqlite.Database> = open_weights(path)?
+    let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_weights(move connection)
 
     fn log(person: str, kg: f64) -> Measurement fails { Error } {
-        provide { core.NativeSql(connection), Events } { Weight.log(person, kg)? }
+        session.with { mut poisoned =>
+            provide { core.NativeSql(connection), Events } {
+                weight_begin(connection, mut poisoned, true)?
+                weight_finish(connection, mut poisoned, try Weight.log(person, kg), true)?
+            }
+        }
     }
     fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error } {
-        provide { core.NativeSql(connection), Events } { Weight.adjust(person, id, kg)? }
+        session.with { mut poisoned =>
+            provide { core.NativeSql(connection), Events } {
+                weight_begin(connection, mut poisoned, true)?
+                weight_finish(connection, mut poisoned, try Weight.adjust(person, id, kg), true)?
+            }
+        }
     }
     fn getLatest(person: str) -> Option<Measurement> fails { Error } {
-        provide { core.NativeSql(connection), Events } { Weight.getLatest(person)? }
+        session.with { mut poisoned =>
+            provide { core.NativeSql(connection), Events } {
+                weight_begin(connection, mut poisoned, false)?
+                weight_finish(connection, mut poisoned, try Weight.getLatest(person), false)?
+            }
+        }
     }
     fn list(person: str, cursor: Option<i64>) -> Page fails { Error } {
-        provide { core.NativeSql(connection), Events } { Weight.list(person, cursor)? }
+        session.with { mut poisoned =>
+            provide { core.NativeSql(connection), Events } {
+                weight_begin(connection, mut poisoned, false)?
+                weight_finish(connection, mut poisoned, try Weight.list(person, cursor), false)?
+            }
+        }
     }
 }

@@ -244,6 +244,52 @@ test "recipe validates names components yield grams and servings" {
     let _ = validate_recipe(item)?
 }
 
+test "recipe validates component quantities without catalog lookup" {
+    let item = recipe()?
+    let _ = validate_recipe(item)?
+
+    item.ingredients[0].quantity = .Grams { amount: num("0")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Grams { amount: num("-1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Kilograms { amount: num("0")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Kilograms { amount: num("-1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Milliliters { amount: num("0")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Milliliters { amount: num("-1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Liters { amount: num("0")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Liters { amount: num("-1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Batch { fraction: "1/2" }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+
+    item.ingredients[0].quantity = .Portion { portion_id: "cup", count: num("0")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Portion { portion_id: "cup", count: num("-1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidQuantity)
+    item.ingredients[0].quantity = .Portion { portion_id: "", count: num("1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients[0].quantity = .Portion { portion_id: " cup", count: num("1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+    item.ingredients[0].quantity = .Portion { portion_id: "cu\0p", count: num("1")? }
+    assert (try validate_recipe(item)) is .Err(.InvalidInput)
+
+    item.ingredients[0].quantity = .Grams { amount: num("0.01")? }
+    let _ = validate_recipe(item)?
+    item.ingredients[0].quantity = .Kilograms { amount: num("0.01")? }
+    let _ = validate_recipe(item)?
+    item.ingredients[0].quantity = .Milliliters { amount: num("0.01")? }
+    let _ = validate_recipe(item)?
+    item.ingredients[0].quantity = .Liters { amount: num("0.01")? }
+    let _ = validate_recipe(item)?
+    item.ingredients[0].quantity = .Portion { portion_id: "cup", count: num("1.5")? }
+    let _ = validate_recipe(item)?
+}
+
 test "meal_time validates item count and returns timestamp nanoseconds" {
     let meal = entry()?
     let want = std.time.parse_rfc3339("2025-01-02T03:04:05Z")?.ns

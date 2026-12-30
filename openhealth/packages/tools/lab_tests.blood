@@ -1,0 +1,228 @@
+namespace tools
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LatestLabReply {
+    priv item: Option<core.Lab.Entry>
+}
+
+test "lab tool decodes imports reads corrections and retractions into typed payloads" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Lab.Sqlite("/lab-tools.db") } {
+        let report = r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"high"},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}"#
+        let log_args = "{\"personId\":\"p\",\"report\":$report}"
+        let logged = std.json.decode<core.Lab.Receipt>(lab("lab.log", log_args)?)?
+        assert logged.report_id == "1"
+        assert logged.revision == 1
+        assert lab("lab.log", log_args)? == std.json.encode(logged)
+        let fetched = std.json.decode<core.Lab.Record>(lab("lab.get", r#"{"personId":"p","reportId":"1"}"#)?)?
+        assert fetched.revision == 1
+        assert fetched.report.observations.len() == 2
+        assert fetched.report.observations[0].source.value == ">1,230"
+        let listed = std.json.decode<core.Lab.Page>(lab("lab.list", r#"{"personId":"p"}"#)?)?
+        assert listed.items.len() == 1
+        assert listed.items[0].count == 2
+        assert listed.next_cursor.is_none()
+        let flagged = std.json.decode<core.Lab.Page>(lab("lab.flagged", r#"{"personId":"p"}"#)?)?
+        assert flagged.items.len() == 1
+        assert flagged.items[0].observations.len() == 1
+        let searched = std.json.decode<core.Lab.Page>(lab("lab.search", r#"{"personId":"p","query":"test"}"#)?)?
+        assert searched.items.len() == 1
+        let history = std.json.decode<core.Lab.Page>(lab("lab.history", r#"{"personId":"p","biomarker":"marker"}"#)?)?
+        assert history.items.len() == 1
+        let latest_raw = lab("lab.getLatest", r#"{"personId":"p","biomarker":"marker"}"#)?
+        assert latest_raw.starts_with(r#"{"item":{"reportId":"1","#)
+        let latest = std.json.decode<LatestLabReply>(latest_raw)?
+        let .Some(entry) = latest.item else {
+            assert false
+            return
+        }
+        assert entry.report_id == "1"
+        assert entry.observations.len() == 1
+        let missing_raw = lab("lab.getLatest", r#"{"personId":"p","biomarker":"missing"}"#)?
+        assert missing_raw == r#"{"item":null}"#
+        let missing = std.json.decode<LatestLabReply>(missing_raw)?
+        assert missing.item.is_none()
+
+        let adjustment = r#"{"personId":"p","reportId":"1","revision":1,"reason":"transcription","observation":{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"normal"}}"#
+        let adjusted = std.json.decode<core.Lab.Receipt>(lab("lab.adjust", adjustment)?)?
+        assert adjusted.revision == 2
+        let current = std.json.decode<core.Lab.Record>(lab("lab.get", r#"{"personId":"p","reportId":"1"}"#)?)?
+        assert current.revision == 2
+        assert current.report.observations[0].interpretation == .Some("normal")
+        assert std.json.decode<core.Lab.Page>(lab("lab.flagged", r#"{"personId":"p"}"#)?)?.items.is_empty()
+
+        let retracted = std.json.decode<core.Lab.Receipt>(lab("lab.retract", r#"{"personId":"p","reportId":"1","revision":2,"reason":"wrong sample"}"#)?)?
+        assert retracted.revision == 3
+        assert std.json.decode<core.Lab.Page>(lab("lab.list", r#"{"personId":"p"}"#)?)?.items.is_empty()
+        assert try {
+            let _ = lab("lab.get", r#"{"personId":"p","reportId":"1"}"#)?
+            false
+        } catch {
+            core.Lab.Error.NotFound => true,
+            other => fail other
+        }
+    }
+}
+
+test "lab tool preserves person isolation and rejects invalid queries and reports" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Lab.Sqlite("/lab-tools-isolated.db") } {
+        let report = r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"interpretation":"high"}]}"#
+        let _ = lab("lab.log", "{\"personId\":\"p\",\"report\":$report}")?
+        assert try {
+            let _ = lab("lab.get", r#"{"personId":"other","reportId":"1"}"#)?
+            false
+        } catch {
+            core.Lab.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.adjust", r#"{"personId":"other","reportId":"1","revision":1,"reason":"retry","observation":{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230"},"value":{"type":"quantity","amount":"1.230"}}}"#)?
+            false
+        } catch {
+            core.Lab.Error.NotFound => true,
+            other => fail other
+        }
+        assert std.json.decode<core.Lab.Page>(lab("lab.list", r#"{"personId":"other"}"#)?)?.items.is_empty()
+        assert std.json.decode<core.Lab.Page>(lab("lab.search", r#"{"personId":"other","query":"test"}"#)?)?.items.is_empty()
+        let latest = std.json.decode<LatestLabReply>(lab("lab.getLatest", r#"{"personId":"other","biomarker":"marker"}"#)?)?
+        assert latest.item.is_none()
+
+        assert try {
+            let _ = lab("lab.list", r#"{"personId":"p","cursor":"abc"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.list", r#"{"personId":"other","cursor":"1"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.list", r#"{"personId":"p","limit":0}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.list", r#"{"personId":"p","limit":101}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.getLatest", r#"{"personId":"p","biomarker":"marker","limit":1}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.getLatest", r#"{"personId":"p","biomarker":"marker","cursor":"1"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.history", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.history", r#"{"personId":"p","biomarker":"marker","query":"test"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.search", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.search", r#"{"personId":"p","query":"test","biomarker":"marker"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.log", r#"{"personId":"p","report":{"laboratory":"example","externalId":"bad-decimal","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","source":{"label":"Test","value":"1"},"value":{"type":"quantity","amount":"1,23"}}]}}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidDecimal => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.log", r#"{"personId":"p","report":{"laboratory":"example","externalId":"bad-range","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","source":{"label":"Test","value":"1"},"value":{"type":"text","text":"one"},"referenceRanges":[{"kind":"reference","low":"4.1","high":"1.0"}]}]}}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidRange => true,
+            other => fail other
+        }
+    }
+}
+
+test "lab tool reports malformed JSON and rejects unknown actions before decoding" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Lab.Sqlite("/lab-tools-errors.db") } {
+        let cases: [(str, str); 9] = [
+            ("lab.log", r#"{"personId":"p"}"#),
+            ("lab.get", r#"{"personId":"p"}"#),
+            ("lab.get", r#"{"personId":"p","reportId":"1","extra":true}"#),
+            ("lab.adjust", r#"{"personId":"p","reportId":"1","revision":1,"reason":"x"}"#),
+            ("lab.retract", r#"{"personId":"p","reportId":"1","revision":1,"reason":"x","extra":true}"#),
+            ("lab.list", r#"{"personId":"p","extra":true}"#),
+            ("lab.log", r#"{"personId":"p","extra":true,"report":{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","source":{"label":"Test","value":"1"},"value":{"type":"text","text":"one"}}]}}"#),
+            ("lab.log", r#"{"personId":"p","report":{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","source":{"label":"Test","value":"1"},"value":{"type":"text","text":"one"},"extra":true}]}}"#),
+            ("lab.log", r#"{"personId":"p","report":{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","source":{"label":"Test","value":"1"},"value":{"type":"mystery","amount":"1"}}]}}"#),
+        ]
+        for case in cases {
+            assert try {
+                let _ = lab(case.0, case.1)?
+                false
+            } catch {
+                std.json.Bad { .. } => true,
+                other => fail other
+            }
+        }
+        assert try {
+            let _ = lab("lab.list", "{")?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.unknown", "{")?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("lab.unknown", "{}")?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+        assert try {
+            let _ = lab("plan", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Lab.Error.InvalidInput => true,
+            other => fail other
+        }
+    }
+}

@@ -25,25 +25,25 @@ priv fn observation_schema(lang: Lang) -> str {
         "links":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","target"],"properties":{
             "kind":{"enum":["derived_from","equivalent_representation","component_of"]},"target":{"type":"string"}}}}
     }}"#
-    s = s.replace("__ID_DESC__", lang.pick(
+    s = s.replace("__ID_DESC__", json_text(lang.pick(
         "Stable row identifier within this report.",
         "Stabil sorazonosító ezen a laborleleten belül.",
-    ))
-    s = s.replace("__BIOMARKER_DESC__", lang.pick(
+    )))
+    s = s.replace("__BIOMARKER_DESC__", json_text(lang.pick(
         "Stable specimen- and method-specific key. Omit for unmapped tests.",
         "Stabil, mintára és módszerre jellemző kulcs. Nem leképezett vizsgálatoknál hagyd ki.",
-    ))
-    s = s.replace("__INTERPRETATION_DESC__", lang.pick(
+    )))
+    s = s.replace("__INTERPRETATION_DESC__", json_text(lang.pick(
         "Only the flag printed by the laboratory.",
         "Csak a laboratórium által a leleten feltüntetett jelölés.",
-    ))
-    s.replace("__AMOUNT_DESC__", lang.pick(
+    )))
+    s.replace("__AMOUNT_DESC__", json_text(lang.pick(
         "Exact signed decimal using a dot, no exponent.",
         "Pontos előjeles tizedes szám ponttal, kitevő nélkül.",
-    ))
+    )))
 }
 
-priv fn lab_schema(lang: Lang, required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+priv fn lab_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
     let schema = r#"{"type":"object","additionalProperties":false,"required":["personId"REQUIRED],"properties":{"personId":{"type":"string","minLength":1}FIELDS}}"#
     mcp.Schema.parse(schema.replace("REQUIRED", required).replace("FIELDS", fields))?
 }
@@ -54,10 +54,10 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
         "collectedAt":{"type":"string","format":"date-time"},"validatedAt":{"type":"string","format":"date-time"},
         "documentRef":{"type":"string"},"notes":{"type":"string"},
         "observations":{"type":"array","minItems":1,"maxItems":500,"items":OBS}}}"#
-    let report = report_raw.replace("__EXTERNAL_ID_DESC__", lang.pick(
+    let report = report_raw.replace("__EXTERNAL_ID_DESC__", json_text(lang.pick(
         "Stable lab report identifier; unique per laboratory and person.",
         "Stabil laborlelet-azonosító; laboratóriumonként és személyenként egyedi.",
-    ))
+    )))
     let row = observation_schema(lang)
     let id = r#","reportId":{"type":"string"}"#
     let change = r#","reportId":{"type":"string"},"revision":{"type":"integer","minimum":1},"reason":{"type":"string"}"#
@@ -69,7 +69,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Record one reviewed report atomically. Use RFC 3339 timestamps. Identical retries return the original receipt.",
             "Rögzíts atomikusan egy áttekintett laborleletet. Használj RFC 3339 időbélyegeket. Azonos újrapróbálkozások esetén az eredeti visszaigazolást kapod vissza.",
         ),
-        lab_schema(lang, r#","report""#, report.replace("OBS", row))?,
+        lab_schema(r#","report""#, report.replace("OBS", row))?,
     ))
     tools.push(mcp.Tool.new(
         "lab.get",
@@ -77,7 +77,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Read an active report and its current revision.",
             "Olvass be egy aktív laborleletet és annak aktuális revízióját.",
         ),
-        lab_schema(lang, r#","reportId""#, id)?,
+        lab_schema(r#","reportId""#, id)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.adjust",
@@ -85,7 +85,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Replace a complete observation by its existing id. Use the current report revision and give a reason.",
             "Cserélj le egy teljes megfigyelést a meglévő azonosítója alapján. Használd az aktuális laborlelet-revíziót, és adj meg indokot.",
         ),
-        lab_schema(lang, r#","reportId","revision","reason","observation""#, "$change,\"observation\":$row")?,
+        lab_schema(r#","reportId","revision","reason","observation""#, "$change,\"observation\":$row")?,
     ))
     tools.push(mcp.Tool.new(
         "lab.retract",
@@ -93,7 +93,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Remove a report from active views, preserving its event history. Requires the current revision.",
             "Távolíts el egy laborleletet az aktív nézetekből úgy, hogy az eseményelőzményei megmaradjanak. Ehhez az aktuális revízió szükséges.",
         ),
-        lab_schema(lang, r#","reportId","revision","reason""#, change)?,
+        lab_schema(r#","reportId","revision","reason""#, change)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.list",
@@ -101,7 +101,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "List active report summaries newest collection first. Pass nextCursor as cursor.",
             "Listázd az aktív laborleletek összefoglalóit a mintavétel időpontja szerint, a legfrissebbel kezdve. A nextCursor értékét add át cursor paraméterként.",
         ),
-        lab_schema(lang, "", page)?,
+        lab_schema("", page)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.history",
@@ -109,7 +109,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Find all observations for an exact biomarker key, grouped by report, newest first.",
             "Keresd meg egy pontos biomarkerkulcs összes megfigyelését, laborlelet szerint csoportosítva, a legfrissebbel kezdve.",
         ),
-        lab_schema(lang, r#","biomarker""#, "$marker$page")?,
+        lab_schema(r#","biomarker""#, "$marker$page")?,
     ))
     tools.push(mcp.Tool.new(
         "lab.getLatest",
@@ -117,7 +117,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Get the newest report entry for a biomarker including all matching rows, or null.",
             "Kérd le a biomarker legfrissebb laborlelet-bejegyzését az összes egyező sorral együtt. Ha nincs ilyen bejegyzés, a visszatérési érték null.",
         ),
-        lab_schema(lang, r#","biomarker""#, marker)?,
+        lab_schema(r#","biomarker""#, marker)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.flagged",
@@ -125,7 +125,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "List observations explicitly flagged by the laboratory, grouped by report.",
             "Listázd a laboratórium által kifejezetten megjelölt megfigyeléseket, laborlelet szerint csoportosítva.",
         ),
-        lab_schema(lang, "", page)?,
+        lab_schema("", page)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.search",
@@ -133,7 +133,7 @@ priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } 
             "Find stored observations by label, biomarker key or LOINC substring, grouped by report.",
             "Keresd meg a tárolt megfigyeléseket címke, biomarkerkulcs vagy LOINC-részlet alapján, laborlelet szerint csoportosítva.",
         ),
-        lab_schema(lang, r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?,
+        lab_schema(r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?,
     ))
 }
 

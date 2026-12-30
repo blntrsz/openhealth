@@ -14,6 +14,11 @@ pub fn open_database(path: str) -> bsqlite.Database
             _ => ?
         }
         db.set_busy_timeout(std.time.millis(2000))
+        // Enforce declared REFERENCES constraints on every connection.
+        let _ = db.exec("PRAGMA foreign_keys = ON") catch { error => {
+            bsqlite.Database.close(move db)
+            fail error
+        } }
         return db
     }
 }

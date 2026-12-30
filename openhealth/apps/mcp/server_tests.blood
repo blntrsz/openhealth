@@ -4,7 +4,10 @@ priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, lang: L
     needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
-    let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
+    let .Some(.CallTool(call)) = session.feed(message) else {
+        assert false
+        return ""
+    }
     handle(mut session, call, lang)
     let replies = session.take_outbound()
     assert replies.len() == 1
@@ -25,6 +28,161 @@ priv fn tool_listing(mut session: mcp.Session) -> str fails { std.Malformed } {
     replies[0].bytes.to_str()?
 }
 
+@derive(std.Json)
+priv struct TextContent {
+    priv text: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ErrorResult {
+    priv content: Vec<TextContent>
+    priv is_error: bool
+}
+
+@derive(std.Json)
+priv struct ErrorReply {
+    priv result: ErrorResult
+}
+
+priv fn error_text(raw: str) -> str fails { std.json.Bad } {
+    let reply = std.json.decode<ErrorReply>(raw)?
+    assert reply.result.is_error
+    assert reply.result.content.len() == 1
+    reply.result.content[0].text.clone()
+}
+
+@derive(Copy, std.Json)
+priv struct WeightReply {
+    priv result: WeightResult
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WeightResult {
+    priv structured_content: core.weight.Measurement
+}
+
+@derive(std.Json)
+priv struct WeightPageReply {
+    priv result: WeightPageResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WeightPageResult {
+    priv structured_content: core.weight.Page
+}
+
+@derive(Copy, std.Json)
+priv struct WeightLatestReply {
+    priv result: WeightLatestResult
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WeightLatestResult {
+    priv structured_content: WeightLatest
+}
+
+@derive(Copy, std.Json)
+priv struct WeightLatest {
+    priv measurement: Option<core.weight.Measurement>
+}
+
+@derive(std.Json)
+priv struct MealRecordReply {
+    priv result: MealRecordResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MealRecordResult {
+    priv structured_content: core.Meal.Record
+}
+
+@derive(std.Json)
+priv struct MealPageReply {
+    priv result: MealPageResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MealPageResult {
+    priv structured_content: core.Meal.Page
+}
+
+@derive(std.Json)
+priv struct MealSummaryReply {
+    priv result: MealSummaryResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MealSummaryResult {
+    priv structured_content: core.Meal.Summary
+}
+
+@derive(std.Json)
+priv struct MealDetailsReply {
+    priv result: MealDetailsResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MealDetailsResult {
+    priv structured_content: core.Meal.Details
+}
+
+@derive(std.Json)
+priv struct LabRecordReply {
+    priv result: LabRecordResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabRecordResult {
+    priv structured_content: core.Lab.Record
+}
+
+@derive(std.Json)
+priv struct LabPageReply {
+    priv result: LabPageResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabPageResult {
+    priv structured_content: core.Lab.Page
+}
+
+@derive(std.Json)
+priv struct LabLatestReply {
+    priv result: LabLatestResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabLatestResult {
+    priv structured_content: LabLatest
+}
+
+@derive(std.Json)
+priv struct LabLatest {
+    priv item: Option<core.Lab.Entry>
+}
+
+@derive(std.Json)
+priv struct MedicationRegimenListReply {
+    priv result: MedicationRegimenListResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MedicationRegimenListResult {
+    priv structured_content: core.Medication.RegimenList
+}
+
 test "language code selects Hungarian or falls back to English at startup" {
     assert Lang.from_code("hu") is .Hu
     assert Lang.from_code("en") is .En
@@ -33,21 +191,30 @@ test "language code selects Hungarian or falls back to English at startup" {
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db") } {
         let session = new_session(.En)?
         let person = r#"{"personId":"demo"}"#
-        let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
-        assert log.contains(r#""id":1,"kg":70.5"#)
-        let adjust = invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":71.5}"#)?
-        assert adjust.contains(r#""kg":71.5"#)
-        let latest = invoke(mut session, "weight.getLatest", person)?
-        assert latest.contains(r#""measurement":{"id":1,"kg":71.5"#)
-        let list = invoke(mut session, "weight.list", person)?
-        assert list.contains(r#""items":[{"id":1,"kg":71.5"#)
+        let log = std.json.decode<WeightReply>(invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?)?
+        assert log.result.structured_content.id == 1
+        assert log.result.structured_content.kg == 70.5
+        let adjust = std.json.decode<WeightReply>(invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":71.5}"#)?)?
+        assert adjust.result.structured_content.id == 1
+        assert adjust.result.structured_content.kg == 71.5
+        let latest = std.json.decode<WeightLatestReply>(invoke(mut session, "weight.getLatest", person)?)?
+        let .Some(latest_value) = latest.result.structured_content.measurement else {
+            assert false
+            return
+        }
+        assert latest_value.id == 1
+        assert latest_value.kg == 71.5
+        let list = std.json.decode<WeightPageReply>(invoke(mut session, "weight.list", person)?)?
+        assert list.result.structured_content.items.len() == 1
+        assert list.result.structured_content.items[0].kg == 71.5
+        assert list.result.structured_content.next_cursor.is_none()
         let bad = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#)?
-        assert bad.contains(r#""isError":true"#)
+        assert error_text(bad)? == "kg must be positive and finite."
         let extra = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70,"unit":"lb"}"#)?
-        assert extra.contains(r#""isError":true"#)
+        assert error_text(extra)? == "Invalid arguments. Check the tool's input schema."
     }
 }
 
@@ -62,6 +229,14 @@ priv struct LabPayload {
     priv structured_content: core.Lab.Receipt
 }
 
+priv fn lab_amount(entry: core.Lab.Entry) -> str {
+    let value = entry.observations[0].value.clone()
+    let .Quantity { amount, .. } = value else {
+        return ""
+    }
+    amount
+}
+
 test "lab tools share a file with weight and preserve the original report on retry" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db"), core.Workout.Sqlite("/shared.db") } {
         let session = new_session(.En)?
@@ -74,21 +249,47 @@ test "lab tools share a file with weight and preserve the original report on ret
         assert receipt.result.structured_content.revision == 1
         assert invoke(mut session, "lab.log", args)? == logged
         let get = r#"{"personId":"demo","reportId":"1"}"#
-        assert invoke(mut session, "lab.get", get)?.contains("1,50")
-        assert invoke(mut session, "lab.list", person)?.contains(r#""count":1"#)
+        let record = std.json.decode<LabRecordReply>(invoke(mut session, "lab.get", get)?)?
+        assert record.result.structured_content.report.observations[0].source.value == "1,50"
+        let page = std.json.decode<LabPageReply>(invoke(mut session, "lab.list", person)?)?
+        assert page.result.structured_content.items.len() == 1
+        assert page.result.structured_content.items[0].count == 1
         let query = r#"{"personId":"demo","biomarker":"marker"}"#
-        assert invoke(mut session, "lab.history", query)?.contains("1.50")
-        assert invoke(mut session, "lab.getLatest", query)?.contains("1.50")
-        assert invoke(mut session, "lab.search", r#"{"personId":"demo","query":"mar"}"#)?.contains("1.50")
-        assert invoke(mut session, "lab.flagged", person)?.contains("1.50")
+        let history = std.json.decode<LabPageReply>(invoke(mut session, "lab.history", query)?)?
+        assert lab_amount(history.result.structured_content.items[0]) == "1.50"
+        let latest = std.json.decode<LabLatestReply>(invoke(mut session, "lab.getLatest", query)?)?
+        let .Some(latest_entry) = latest.result.structured_content.item else {
+            assert false
+            return
+        }
+        assert lab_amount(latest_entry) == "1.50"
+        let searched = std.json.decode<LabPageReply>(invoke(mut session, "lab.search", r#"{"personId":"demo","query":"mar"}"#)?)?
+        assert lab_amount(searched.result.structured_content.items[0]) == "1.50"
+        let flagged = std.json.decode<LabPageReply>(invoke(mut session, "lab.flagged", person)?)?
+        assert lab_amount(flagged.result.structured_content.items[0]) == "1.50"
         let correction = r#"{"personId":"demo","reportId":"1","revision":1,"reason":"correct unit","observation":{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50","unit":"mg/L"},"interpretation":"low"}}"#
-        assert invoke(mut session, "lab.adjust", correction)?.contains(r#""revision":2"#)
-        assert invoke(mut session, "lab.adjust", correction)?.contains(r#""isError":true"#)
-        assert invoke(mut session, "lab.get", get)?.contains("mg/L")
+        let adjusted = std.json.decode<LabReply>(invoke(mut session, "lab.adjust", correction)?)?
+        assert adjusted.result.structured_content.revision == 2
+        let conflict = invoke(mut session, "lab.adjust", correction)?
+        assert error_text(conflict)? == "Conflicting report or stale revision. Review the current report before retrying."
+        let corrected = std.json.decode<LabRecordReply>(invoke(mut session, "lab.get", get)?)?
+        let corrected_value = corrected.result.structured_content.report.observations[0].value.clone()
+        let .Quantity { unit, .. } = corrected_value else {
+            assert false
+            return
+        }
+        assert unit == .Some("mg/L")
         let removal = r#"{"personId":"demo","reportId":"1","revision":2,"reason":"test"}"#
-        assert invoke(mut session, "lab.retract", removal)?.contains(r#""revision":3"#)
-        assert invoke(mut session, "lab.getLatest", query)?.contains(r#""item":null"#)
-        assert invoke(mut session, "weight.getLatest", person)?.contains(r#""kg":70"#)
+        let retracted = std.json.decode<LabReply>(invoke(mut session, "lab.retract", removal)?)?
+        assert retracted.result.structured_content.revision == 3
+        let empty_latest = std.json.decode<LabLatestReply>(invoke(mut session, "lab.getLatest", query)?)?
+        assert empty_latest.result.structured_content.item.is_none()
+        let weight = std.json.decode<WeightLatestReply>(invoke(mut session, "weight.getLatest", person)?)?
+        let .Some(weight_value) = weight.result.structured_content.measurement else {
+            assert false
+            return
+        }
+        assert weight_value.kg == 70.0
     }
 }
 
@@ -96,20 +297,44 @@ test "MCP meal tools preserve pinned portions and retry without double counting"
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db"), core.Workout.Sqlite("/all.db") } {
         let session = new_session(.En)?
         let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
-        assert invoke(mut session, "ingredient.create", food)?.contains(r#""revision":1"#)
+        let created = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.create", food)?)?
+        let .Ingredient { id: ingredient_id, revision: ingredient_revision, .. } = created.result.structured_content else {
+            assert false
+            return
+        }
+        assert ingredient_id == "1"
+        assert ingredient_revision == 1
         let recipe = r#"{"personId":"demo","requestId":"recipe","recipe":{"name":"Batch","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{}}}"#
-        assert invoke(mut session, "recipe.create", recipe)?.contains(r#""id":"2""#)
+        let recipe_reply = std.json.decode<MealRecordReply>(invoke(mut session, "recipe.create", recipe)?)?
+        let .Recipe { id: recipe_id, revision: recipe_revision, .. } = recipe_reply.result.structured_content else {
+            assert false
+            return
+        }
+        assert recipe_id == "2"
+        assert recipe_revision == 1
         let log = r#"{"personId":"demo","requestId":"meal","meal":{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"2","quantity":{"type":"batch","fraction":"1/3"}}]}}"#
-        let receipt = invoke(mut session, "meal.log", log)?
-        assert receipt.contains(r#""estimated":true"#)
-        assert invoke(mut session, "meal.log", log)? == receipt
+        let receipt_raw = invoke(mut session, "meal.log", log)?
+        let receipt = std.json.decode<MealRecordReply>(receipt_raw.clone())?
+        let .Logged { id: meal_id, revision: meal_revision, total, .. } = receipt.result.structured_content else {
+            assert false
+            return
+        }
+        assert meal_id == "3"
+        assert meal_revision == 1
+        assert total.estimated
+        assert invoke(mut session, "meal.log", log)? == receipt_raw
         let query = r#"{"personId":"demo","from":"2026-03-01","to":"2026-03-02","groupBy":"mealType"}"#
-        let summary = invoke(mut session, "meal.summary", query)?
-        assert summary.contains(r#""mealCount":1"#)
-        assert summary.contains(r#""key":"breakfast""#)
-        assert summary.contains(r#""kcal":"32"#)
-        assert invoke(mut session, "meal.log", log.replace("1/3", "1/2"))?.contains(r#""isError":true"#)
-        assert invoke(mut session, "meal.list", r#"{"personId":"other"}"#)?.contains(r#""items":[]"#)
+        let summary = std.json.decode<MealSummaryReply>(invoke(mut session, "meal.summary", query)?)?
+        assert summary.result.structured_content.meal_count == 1
+        assert summary.result.structured_content.groups.len() == 1
+        assert summary.result.structured_content.groups[0].key == "breakfast"
+        assert summary.result.structured_content.groups[0].meal_count == 1
+        assert std.json.encode(summary.result.structured_content).contains(r#""kcal":"32""#)
+        let conflict = invoke(mut session, "meal.log", log.replace("1/3", "1/2"))?
+        assert error_text(conflict)? == "Stale revision or requestId reused for a different command."
+        let other = std.json.decode<MealPageReply>(invoke(mut session, "meal.list", r#"{"personId":"other"}"#)?)?
+        assert other.result.structured_content.items.is_empty()
+        assert other.result.structured_content.next_cursor.is_none()
     }
 }
 
@@ -168,8 +393,8 @@ priv struct MedicationAdherenceResult {
     priv structured_content: core.Medication.Adherence
 }
 
-test "MCP list and initialize include medication tools" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db") } {
+test "MCP list and initialize expose all 44 tools" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db"), core.Workout.Sqlite("/list.db") } {
         let session = new_session(.En)?
         let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
         assert session.feed(initialize) is .None
@@ -182,15 +407,24 @@ test "MCP list and initialize include medication tools" {
         let outbound = session.take_outbound()
         assert outbound.len() == 1
         let listing = outbound[0].bytes.to_str()?
-        let names: [str; 9] = [
+        let names: [str; 44] = [
+            "weight.log", "weight.adjust", "weight.getLatest", "weight.list",
+            "lab.log", "lab.get", "lab.adjust", "lab.retract", "lab.list",
+            "lab.history", "lab.getLatest", "lab.flagged", "lab.search",
+            "ingredient.create", "ingredient.update", "ingredient.get",
+            "ingredient.search", "ingredient.archive",
+            "recipe.create", "recipe.update", "recipe.get", "recipe.search", "recipe.archive",
+            "meal.log", "meal.preview", "meal.adjust", "meal.retract",
+            "meal.get", "meal.list", "meal.summary",
             "medication_set_regimen", "medication_end_regimen", "medication_regimens",
             "medication_record_intake", "medication_skip_dose", "medication_correct_record",
             "medication_schedule", "medication_history", "medication_adherence",
+            "record_workout", "correct_workout", "retract_workout", "list_workouts",
+            "workout_history",
         ]
-        for name in names { assert listing.contains(name) }
-        assert listing.contains("weight.log")
-        assert listing.contains("lab.log")
-        assert listing.contains("meal.log")
+        for name in names {
+            assert listing.contains("\"name\":\"$name\"")
+        }
     }
 }
 
@@ -206,7 +440,7 @@ test "MCP medication tools track synthetic plans, outcomes, adherence and histor
         assert invoke(mut session, "medication_set_regimen", set_args)? == set_reply
         let conflict_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Different plan","category":"medicine","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
         let conflict = invoke(mut session, "medication_set_regimen", conflict_args)?
-        assert conflict.contains(r#""isError":true"#)
+        assert error_text(conflict)? == "Conflicting medication write or stale revision. Review current data before retrying."
 
         let schedule_args = r#"{"personId":"demo","from":"2026-01-12","to":"2026-01-18"}"#
         let schedule_reply = invoke(mut session, "medication_schedule", schedule_args)?
@@ -263,15 +497,21 @@ test "MCP medication tools track synthetic plans, outcomes, adherence and histor
         let saw_retracted = false
         let saw_active = false
         for item in all_history.result.structured_content.items {
-            if item.id == intake_id { assert item.retracted == true; saw_retracted = true }
-            if item.id == skipped_id { assert item.retracted == false; saw_active = true }
+            if item.id == intake_id {
+                assert item.retracted == true
+                saw_retracted = true
+            }
+            if item.id == skipped_id {
+                assert item.retracted == false
+                saw_active = true
+            }
         }
         assert saw_retracted && saw_active
 
         assert invoke(mut session, "medication_record_intake", intake_args)? == intake_reply
         let replay_conflict_args = "{\"personId\":\"demo\",\"requestId\":\"intake-1\",\"occurrenceId\":\"$first_occurrence\",\"occurredAt\":\"2026-01-12T08:10:00Z\"}"
         let replay_conflict = invoke(mut session, "medication_record_intake", replay_conflict_args)?
-        assert replay_conflict.contains(r#""isError":true"#)
+        assert error_text(replay_conflict)? == "Conflicting medication write or stale revision. Review current data before retrying."
 
         let adherence_reply = invoke(mut session, "medication_adherence", r#"{"personId":"demo","from":"2026-01-12","to":"2026-01-12"}"#)?
         let adherence = std.json.decode<MedicationAdherenceReply>(adherence_reply)?
@@ -282,7 +522,10 @@ test "MCP medication tools track synthetic plans, outcomes, adherence and histor
         assert adherence.result.structured_content.recorded_adherence_percent == .Some("50.00")
         assert adherence.result.structured_content.current_streak == 0
         assert adherence.result.structured_content.longest_streak == 0
-        let .Some(last_intake) = adherence.result.structured_content.last_intake else { assert false; return }
+        let .Some(last_intake) = adherence.result.structured_content.last_intake else {
+            assert false
+            return
+        }
         assert last_intake.record_id == skipped_id
         assert last_intake.occurred_at == "2026-01-12T20:05:00Z"
 
@@ -301,16 +544,14 @@ test "MCP medication tools track synthetic plans, outcomes, adherence and histor
         let other_page = std.json.decode<MedicationHistoryReply>(other_history)?
         assert other_page.result.structured_content.items.is_empty()
         let other_correct = invoke(mut session, "medication_correct_record", "{\"personId\":\"other\",\"requestId\":\"other-correct\",\"recordId\":\"$skipped_id\",\"revision\":2}")?
-        assert other_correct.contains(r#""isError":true"#)
+        assert error_text(other_correct)? == "Medication regimen, occurrence or record not found for this person."
 
         let bad_dose = r#"{"personId":"demo","requestId":"bad-dose","regimen":{"name":"Bad dose","category":"medicine","source":"self_directed","dose":{"amount":"0","unit":"mg"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
         let bad_dose_reply = invoke(mut session, "medication_set_regimen", bad_dose)?
-        assert bad_dose_reply.contains(r#""isError":true"#)
-        assert bad_dose_reply.contains("positive dose amount")
+        assert error_text(bad_dose_reply)? == "Provide a positive dose amount and a nonblank dose unit."
         let bad_zone = r#"{"personId":"demo","requestId":"bad-zone","regimen":{"name":"Bad zone","category":"medicine","source":"self_directed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"Invalid/Zone"}}"#
         let bad_zone_reply = invoke(mut session, "medication_set_regimen", bad_zone)?
-        assert bad_zone_reply.contains(r#""isError":true"#)
-        assert bad_zone_reply.contains("time zone identifier")
+        assert error_text(bad_zone_reply)? == "Use an explicit supported IANA time zone identifier."
     }
 }
 
@@ -330,7 +571,24 @@ test "Hungarian catalog localizes descriptions and keeps schemas stable" {
     assert hu.contains(r#""additionalProperties":false"#)
     assert !hu.contains("Stable row identifier")
     assert hu.contains("A szedési terv neve.")
+    assert hu.contains("Az utolsó érintett helyi dátum YYYY-MM-DD formátumban. Nem kötelező.")
+    assert hu.contains("Nem kötelező szűrő a terv állapotára. Alapérték: all.")
+    assert hu.contains("Az önállóan rögzített bevétel neve.")
+    assert hu.contains("Az ütemezett adag állandó azonosítója <regimenId>:<YYYY-MM-DD>:<HH:MM> formátumban.")
+    assert hu.contains("A javítás vagy visszavonás indoka. Nem kötelező.")
+    assert hu.contains("Az előző oldal által visszaadott átlátszatlan nextCursor.")
+    assert hu.contains(r#""required":["personId","requestId","regimen"]"#)
+    assert hu.contains(r#""pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$""#)
     assert !hu.contains("Person identifier that owns the record.")
+    assert !hu.contains("Regimen plan name.")
+    assert !hu.contains("Optional reason for the correction or retraction.")
+    assert !hu.contains("Positive dose amount as a number or exact decimal string.")
+    assert !hu.contains("Include retracted records when true. Defaults to false.")
+    assert !hu.contains("Opaque nextCursor returned by the previous page.")
+    assert !hu.contains("Optional strength text such as 500 mg.")
+    assert !hu.contains("Plan or intake category: medicine or supplement.")
+    assert !hu.contains("Independent source: prescribed, self_directed or unspecified.")
+    assert !hu.contains("Existing regimen revision.")
     assert !hu.contains("__")
 
     let en_session = new_session(.En)?
@@ -346,19 +604,148 @@ test "Hungarian tool errors are human readable and preserve error wire shape" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db"), core.Workout.Sqlite("/hu.db") } {
         let session = new_session(.Hu)?
         let weight = invoke_lang(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#, .Hu)?
-        assert weight.contains(r#""isError":true"#)
-        assert weight.contains("A kg értékének pozitív, véges számnak kell lennie.")
+        assert error_text(weight)? == "A kg értékének pozitív, véges számnak kell lennie."
         let lab = invoke_lang(mut session, "lab.get", r#"{"personId":"demo"}"#, .Hu)?
-        assert lab.contains(r#""isError":true"#)
-        assert lab.contains("Érvénytelen laborargumentumok. Ellenőrizd a bemeneti sémát.")
+        assert error_text(lab)? == "Érvénytelen laborargumentumok. Ellenőrizd a bemeneti sémát."
         let meal = invoke_lang(mut session, "meal.log", r#"{"personId":"demo"}"#, .Hu)?
-        assert meal.contains(r#""isError":true"#)
-        assert meal.contains("Érvénytelen argumentumok. Ellenőrizd az eszköz sémáját és a tizedesértékeket.")
+        assert error_text(meal)? == "Érvénytelen argumentumok. Ellenőrizd az eszköz sémáját és a tizedesértékeket."
+        let medication = invoke_lang(mut session, "medication_record_intake", r#"{"personId":"demo"}"#, .Hu)?
+        assert error_text(medication)? == "Érvénytelen gyógyszerszedési paraméterek. Ellenőrizd a bemeneti sémát."
     }
 }
 
+test "MCP meal update, preview, adjustment and archive tools round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/meal-edit.db"), core.Lab.Sqlite("/meal-edit.db"), core.Meal.Sqlite("/meal-edit.db"), core.Medication.Sqlite("/meal-edit.db"), core.Workout.Sqlite("/meal-edit.db") } {
+        let session = new_session(.En)?
+        let food = r#"{"personId":"demo","requestId":"food-create","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
+        let created = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.create", food)?)?
+        let .Ingredient { id: ingredient_id, revision: ingredient_revision, .. } = created.result.structured_content else {
+            assert false
+            return
+        }
+        assert ingredient_revision == 1
+
+        let get_food = r#"{"personId":"demo","id":"__ID__","revision":1}"#.replace("__ID__", ingredient_id)
+        let got = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.get", get_food)?)?
+        assert got.result.structured_content is .Ingredient { revision: 1, .. }
+        let searched = std.json.decode<MealPageReply>(invoke(mut session, "ingredient.search", r#"{"personId":"demo","query":"sug"}"#)?)?
+        assert searched.result.structured_content.items.len() == 1
+
+        let update_food = r#"{"personId":"demo","requestId":"food-update","id":"__ID__","revision":1,"ingredient":{"name":"Sugar updated","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":15}]}}"#.replace("__ID__", ingredient_id)
+        let updated_food = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.update", update_food)?)?
+        assert updated_food.result.structured_content is .Ingredient { revision: 2, .. }
+
+        let recipe = r#"{"personId":"demo","requestId":"recipe-create","recipe":{"name":"Batch","ingredients":[{"ingredientId":"__INGREDIENT_ID__","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{}}}"#.replace("__INGREDIENT_ID__", ingredient_id)
+        let created_recipe = std.json.decode<MealRecordReply>(invoke(mut session, "recipe.create", recipe)?)?
+        let .Recipe { id: recipe_id, revision: recipe_revision, .. } = created_recipe.result.structured_content else {
+            assert false
+            return
+        }
+        assert recipe_revision == 1
+        let get_recipe = r#"{"personId":"demo","id":"__ID__"}"#.replace("__ID__", recipe_id)
+        let got_recipe = std.json.decode<MealRecordReply>(invoke(mut session, "recipe.get", get_recipe)?)?
+        assert got_recipe.result.structured_content is .Recipe { revision: 1, .. }
+        let searched_recipes = std.json.decode<MealPageReply>(invoke(mut session, "recipe.search", r#"{"personId":"demo","query":"bat"}"#)?)?
+        assert searched_recipes.result.structured_content.items.len() == 1
+
+        let update_recipe = r#"{"personId":"demo","requestId":"recipe-update","id":"__ID__","revision":1,"recipe":{"name":"Batch two","ingredients":[{"ingredientId":"__INGREDIENT_ID__","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":60}}}"#
+            .replace("__ID__", recipe_id)
+            .replace("__INGREDIENT_ID__", ingredient_id)
+        let updated_recipe = std.json.decode<MealRecordReply>(invoke(mut session, "recipe.update", update_recipe)?)?
+        assert updated_recipe.result.structured_content is .Recipe { revision: 2, .. }
+
+        let meal_template = r#"{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"__RECIPE_ID__","quantity":{"type":"batch","fraction":"1/3"}}]}"#
+        let meal_body = meal_template.replace("__RECIPE_ID__", recipe_id)
+        let preview = std.json.decode<MealDetailsReply>(invoke(mut session, "meal.preview", r#"{"personId":"demo","meal":__MEAL__}"#.replace("__MEAL__", meal_body))?)?
+        assert preview.result.structured_content.lines.len() == 1
+        assert preview.result.structured_content.total.estimated
+
+        let log_args = r#"{"personId":"demo","requestId":"meal-log","meal":__MEAL__}"#.replace("__MEAL__", meal_body)
+        let logged = std.json.decode<MealRecordReply>(invoke(mut session, "meal.log", log_args)?)?
+        let .Logged { id: meal_id, revision: meal_revision, .. } = logged.result.structured_content else {
+            assert false
+            return
+        }
+        assert meal_revision == 1
+        let get_meal = r#"{"personId":"demo","id":"__ID__"}"#.replace("__ID__", meal_id)
+        let got_meal = std.json.decode<MealRecordReply>(invoke(mut session, "meal.get", get_meal)?)?
+        assert got_meal.result.structured_content is .Logged { revision: 1, .. }
+        let adjusted = std.json.decode<MealRecordReply>(invoke(mut session, "meal.adjust", r#"{"personId":"demo","requestId":"meal-adjust","id":"__ID__","revision":1,"meal":{"type":"lunch","eatenAt":"2026-03-01T12:30:00+01:00","items":[{"type":"ingredient","ingredientId":"__INGREDIENT_ID__","quantity":{"type":"grams","amount":12}}]}}"#
+            .replace("__ID__", meal_id)
+            .replace("__INGREDIENT_ID__", ingredient_id))?)?
+        assert adjusted.result.structured_content is .Logged { revision: 2, .. }
+        let retracted = std.json.decode<MealRecordReply>(invoke(mut session, "meal.retract", r#"{"personId":"demo","requestId":"meal-retract","id":"__ID__","revision":2}"#.replace("__ID__", meal_id))?)?
+        assert retracted.result.structured_content is .Removed { revision: 3, .. }
+
+        let archived_food = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.archive", r#"{"personId":"demo","requestId":"food-archive","id":"__ID__","revision":2}"#.replace("__ID__", ingredient_id))?)?
+        assert archived_food.result.structured_content is .Removed { revision: 3, .. }
+        let archived_recipe = std.json.decode<MealRecordReply>(invoke(mut session, "recipe.archive", r#"{"personId":"demo","requestId":"recipe-archive","id":"__ID__","revision":2}"#.replace("__ID__", recipe_id))?)?
+        assert archived_recipe.result.structured_content is .Removed { revision: 3, .. }
+        let missing = invoke(mut session, "meal.get", r#"{"personId":"demo","id":"__ID__"}"#.replace("__ID__", meal_id))?
+        assert error_text(missing)? == "No matching record for this person and revision."
+    }
+}
+
+test "MCP medication regimen ending and listing tools round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-end.db"), core.Lab.Sqlite("/med-end.db"), core.Meal.Sqlite("/med-end.db"), core.Medication.Sqlite("/med-end.db"), core.Workout.Sqlite("/med-end.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let session = new_session(.En)?
+        let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
+        let set_reply = std.json.decode<MedicationRegimenReply>(invoke(mut session, "medication_set_regimen", set_args)?)?
+        let regimen_id = set_reply.result.structured_content.id.clone()
+        let all = std.json.decode<MedicationRegimenListReply>(invoke(mut session, "medication_regimens", r#"{"personId":"demo"}"#)?)?
+        assert all.result.structured_content.items.len() == 1
+        assert all.result.structured_content.items[0].status == "active"
+
+        let end_args = "{\"personId\":\"demo\",\"requestId\":\"end-1\",\"id\":\"$regimen_id\",\"revision\":1,\"endsOn\":\"2026-01-14\"}"
+        let ended_raw = invoke(mut session, "medication_end_regimen", end_args)?
+        let ended = std.json.decode<MedicationRegimenReply>(ended_raw.clone())?
+        assert ended.result.structured_content.revision == 2
+        assert ended.result.structured_content.ends_on == .Some("2026-01-14")
+        assert invoke(mut session, "medication_end_regimen", end_args)? == ended_raw
+        let ended_list = std.json.decode<MedicationRegimenListReply>(invoke(mut session, "medication_regimens", r#"{"personId":"demo","status":"ended"}"#)?)?
+        assert ended_list.result.structured_content.items.len() == 1
+        assert ended_list.result.structured_content.items[0].id == regimen_id
+        assert ended_list.result.structured_content.items[0].status == "ended"
+        let active_list = std.json.decode<MedicationRegimenListReply>(invoke(mut session, "medication_regimens", r#"{"personId":"demo","status":"active"}"#)?)?
+        assert active_list.result.structured_content.items.is_empty()
+        let other = std.json.decode<MedicationRegimenListReply>(invoke(mut session, "medication_regimens", r#"{"personId":"other"}"#)?)?
+        assert other.result.structured_content.items.is_empty()
+    }
+}
+
+test "MCP standalone medication intake is strict and outside adherence" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-standalone.db"), core.Lab.Sqlite("/med-standalone.db"), core.Meal.Sqlite("/med-standalone.db"), core.Medication.Sqlite("/med-standalone.db"), core.Workout.Sqlite("/med-standalone.db") } {
+        std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
+        let session = new_session(.En)?
+        let args = r#"{"personId":"demo","requestId":"standalone-1","occurredAt":"2026-01-15T09:00:00Z","standalone":{"name":"Synthetic supplement","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"capsule"}}}"#
+        let reply_raw = invoke(mut session, "medication_record_intake", args)?
+        let reply = std.json.decode<MedicationRecordReply>(reply_raw.clone())?
+        assert reply.result.structured_content.state == "taken"
+        assert reply.result.structured_content.occurrence_id.is_none()
+        assert reply.result.structured_content.regimen_id.is_none()
+        assert reply.result.structured_content.name == "Synthetic supplement"
+        assert std.json.encode(reply.result.structured_content.dose) == r#"{"amount":"1","unit":"capsule"}"#
+        assert invoke(mut session, "medication_record_intake", args)? == reply_raw
+        let history = std.json.decode<MedicationHistoryReply>(invoke(mut session, "medication_history", r#"{"personId":"demo"}"#)?)?
+        assert history.result.structured_content.items.len() == 1
+        let adherence = std.json.decode<MedicationAdherenceReply>(invoke(mut session, "medication_adherence", r#"{"personId":"demo","from":"2026-01-15","to":"2026-01-15"}"#)?)?
+        assert adherence.result.structured_content.expected == 0
+        assert adherence.result.structured_content.taken == 0
+
+        let unknown = args.replace(r#""name":"Synthetic supplement","#, r#""name":"Synthetic supplement","extra":true,"#)
+        let rejected = invoke(mut session, "medication_record_intake", unknown)?
+        assert error_text(rejected)? == "Invalid medication arguments. Check the input schema."
+    }
+}
+
+test "schema text escaping keeps generated JSON valid" {
+    let original = "a\"b\\c\nd"
+    let raw = "\"${json_text(original)}\""
+    assert raw == "\"a\\\"b\\\\c\\nd\""
+}
+
 @derive(std.Json)
-@std.Json(rename_all: "camelCase")
 priv struct WorkoutReply {
     priv result: WorkoutPayload
 }
@@ -423,9 +810,8 @@ test "MCP workout tools record, correct, retract and page with localized errors"
 
         let missing = r#"{"personId":"demo","requestId":"missing","id":"999","revision":1}"#
         let en_error = invoke(mut session, "retract_workout", missing)?
-        assert en_error.contains(r#""isError":true"#)
-        assert en_error.contains("Workout not found for this person.")
+        assert error_text(en_error)? == "Workout not found for this person."
         let hu_error = invoke_lang(mut session, "retract_workout", missing, .Hu)?
-        assert hu_error.contains("Nem található edzés ehhez a személyhez.")
+        assert error_text(hu_error)? == "Nem található edzés ehhez a személyhez."
     }
 }

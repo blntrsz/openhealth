@@ -1,0 +1,212 @@
+namespace tools
+
+test "food tool decodes catalog recipe and diary commands into typed receipts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Meal.Sqlite("/food.db") } {
+        let created = std.json.decode<core.Meal.Record>(food("ingredient.create", r#"{"personId":"p","requestId":"create","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#)?)?
+        match created {
+            .Ingredient { id, revision, ingredient } => {
+                assert id == "1"
+                assert revision == 1
+                assert ingredient.name == "Sugar"
+            }
+            _ => assert false
+        }
+        let fetched = std.json.decode<core.Meal.Record>(food("ingredient.get", r#"{"personId":"p","id":"1"}"#)?)?
+        assert fetched is .Ingredient { .. }
+        let ingredients = std.json.decode<core.Meal.Page>(food("ingredient.search", r#"{"personId":"p","query":"sug"}"#)?)?
+        assert ingredients.items.len() == 1
+        assert ingredients.next_cursor.is_none()
+        let updated = std.json.decode<core.Meal.Record>(food("ingredient.update", r#"{"personId":"p","requestId":"edit","id":"1","revision":1,"ingredient":{"name":"Cane sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#)?)?
+        match updated {
+            .Ingredient { revision, .. } => {
+                assert revision == 2
+            }
+            _ => assert false
+        }
+
+        let recipe_created = std.json.decode<core.Meal.Record>(food("recipe.create", r#"{"personId":"p","requestId":"recipe","recipe":{"name":"Spoon mix","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":24,"portions":[{"id":"piece","name":"Piece","count":2}]}}}"#)?)?
+        match recipe_created {
+            .Recipe { id, revision, .. } => {
+                assert id == "3"
+                assert revision == 1
+            }
+            _ => assert false
+        }
+        let recipe_fetched = std.json.decode<core.Meal.Record>(food("recipe.get", r#"{"personId":"p","id":"3"}"#)?)?
+        assert recipe_fetched is .Recipe { .. }
+        let recipes = std.json.decode<core.Meal.Page>(food("recipe.search", r#"{"personId":"p","query":"spoon"}"#)?)?
+        assert recipes.items.len() == 1
+        let recipe_updated = std.json.decode<core.Meal.Record>(food("recipe.update", r#"{"personId":"p","requestId":"recipe-edit","id":"3","revision":1,"recipe":{"name":"Spoon mix v2","ingredients":[{"ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":2}}],"yield":{"grams":24,"portions":[{"id":"piece","name":"Piece","count":2}]}}}"#)?)?
+        match recipe_updated {
+            .Recipe { revision, .. } => {
+                assert revision == 2
+            }
+            _ => assert false
+        }
+
+        let meal = r#"{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"3","quantity":{"type":"grams","amount":12}}]}"#
+        let preview = std.json.decode<core.Meal.Details>(food("meal.preview", r#"{"personId":"p","meal":{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"3","quantity":{"type":"grams","amount":12}}]}}"#)?)?
+        assert preview.lines.len() == 1
+        assert preview.entry.items.len() == 1
+        let logged = std.json.decode<core.Meal.Record>(food("meal.log", "{\"personId\":\"p\",\"requestId\":\"meal\",\"meal\":$meal}")?)?
+        match logged {
+            .Logged { id, revision, .. } => {
+                assert id == "5"
+                assert revision == 1
+            }
+            _ => assert false
+        }
+        let fetched_meal = std.json.decode<core.Meal.Record>(food("meal.get", r#"{"personId":"p","id":"5"}"#)?)?
+        assert fetched_meal is .Logged { .. }
+        let adjusted = std.json.decode<core.Meal.Record>(food("meal.adjust", r#"{"personId":"p","requestId":"meal-edit","id":"5","revision":1,"meal":{"type":"breakfast","eatenAt":"2026-03-01T08:30:00+01:00","items":[{"type":"recipe","recipeId":"3","quantity":{"type":"grams","amount":24}}]}}"#)?)?
+        match adjusted {
+            .Logged { revision, .. } => {
+                assert revision == 2
+            }
+            _ => assert false
+        }
+        let listed = std.json.decode<core.Meal.Page>(food("meal.list", r#"{"personId":"p","from":"2026-03-01","to":"2026-03-02","type":"breakfast","limit":10}"#)?)?
+        assert listed.items.len() == 1
+        assert listed.next_cursor.is_none()
+        let summary = std.json.decode<core.Meal.Summary>(food("meal.summary", r#"{"personId":"p","from":"2026-03-01","to":"2026-03-02","groupBy":"day"}"#)?)?
+        assert summary.meal_count == 1
+        assert summary.groups.len() == 1
+        assert summary.groups[0].key == "2026-03-01"
+        assert summary.total.is_some()
+
+        let retracted = std.json.decode<core.Meal.Record>(food("meal.retract", r#"{"personId":"p","requestId":"meal-remove","id":"5","revision":2}"#)?)?
+        match retracted {
+            .Removed { revision, .. } => {
+                assert revision == 3
+            }
+            _ => assert false
+        }
+        let archived_food = std.json.decode<core.Meal.Record>(food("ingredient.archive", r#"{"personId":"p","requestId":"food-remove","id":"1","revision":2}"#)?)?
+        match archived_food {
+            .Removed { revision, .. } => {
+                assert revision == 3
+            }
+            _ => assert false
+        }
+        let archived_recipe = std.json.decode<core.Meal.Record>(food("recipe.archive", r#"{"personId":"p","requestId":"recipe-remove","id":"3","revision":2}"#)?)?
+        match archived_recipe {
+            .Removed { revision, .. } => {
+                assert revision == 3
+            }
+            _ => assert false
+        }
+        assert std.json.decode<core.Meal.Page>(food("meal.list", r#"{"personId":"p"}"#)?)?.items.is_empty()
+        assert std.json.decode<core.Meal.Page>(food("ingredient.search", r#"{"personId":"p","query":"sugar"}"#)?)?.items.is_empty()
+        assert std.json.decode<core.Meal.Page>(food("recipe.search", r#"{"personId":"p","query":"spoon"}"#)?)?.items.is_empty()
+        assert try {
+            let _ = food("meal.get", r#"{"personId":"p","id":"5"}"#)?
+            false
+        } catch {
+            core.Meal.Error.NotFound => true,
+            other => fail other
+        }
+    }
+}
+
+test "food tool preserves person isolation and rejects invalid windows and cursors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Meal.Sqlite("/food-isolated.db") } {
+        let _ = food("ingredient.create", r#"{"personId":"p","requestId":"one","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#)?
+        assert try {
+            let _ = food("ingredient.get", r#"{"personId":"other","id":"1"}"#)?
+            false
+        } catch {
+            core.Meal.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("ingredient.update", r#"{"personId":"other","requestId":"edit","id":"1","revision":1,"ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0}}}"#)?
+            false
+        } catch {
+            core.Meal.Error.NotFound => true,
+            other => fail other
+        }
+        assert std.json.decode<core.Meal.Page>(food("ingredient.search", r#"{"personId":"other","query":"sugar"}"#)?)?.items.is_empty()
+        assert std.json.decode<core.Meal.Page>(food("meal.list", r#"{"personId":"other"}"#)?)?.items.is_empty()
+        let summary = std.json.decode<core.Meal.Summary>(food("meal.summary", r#"{"personId":"other","from":"2026-03-01","to":"2026-03-02"}"#)?)?
+        assert summary.meal_count == 0
+        assert summary.total.is_none()
+        assert summary.groups.is_empty()
+
+        assert try {
+            let _ = food("meal.list", r#"{"personId":"p","cursor":"abc"}"#)?
+            false
+        } catch {
+            core.Meal.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("meal.list", r#"{"personId":"p","cursor":"999"}"#)?
+            false
+        } catch {
+            core.Meal.Error.InvalidCursor => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("meal.list", r#"{"personId":"p","from":"2026-02-30"}"#)?
+            false
+        } catch {
+            core.Meal.Error.InvalidTime => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("meal.summary", r#"{"personId":"p","from":"2026-03-02","to":"2026-03-01"}"#)?
+            false
+        } catch {
+            core.Meal.Error.InvalidTime => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("meal.log", r#"{"personId":"p","requestId":"bad","meal":{"type":"breakfast","eatenAt":"not-a-time","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"portion","portionId":"spoon","count":1}}]}}"#)?
+            false
+        } catch {
+            core.Meal.Error.InvalidTime => true,
+            other => fail other
+        }
+    }
+}
+
+test "food tool reports malformed and unknown JSON fields as decode errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.Meal.Sqlite("/food-errors.db") } {
+        let cases: [(str, str); 11] = [
+            ("ingredient.create", r#"{"personId":"p","requestId":"missing"}"#),
+            ("ingredient.get", r#"{"personId":"p","id":"1","extra":true}"#),
+            ("ingredient.create", r#"{"personId":"p","requestId":"bad","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"extra":true}}"#),
+            ("meal.log", r#"{"personId":"p","requestId":"bad","meal":{"type":"breakfast","eatenAt":"2026-03-01T08:30:00Z","items":[],"extra":true}}"#),
+            ("recipe.create", r#"{"personId":"p","requestId":"bad","recipe":{"name":"Mix","ingredients":[],"yield":{},"extra":true}}"#),
+            ("ingredient.search", r#"{"personId":"p","query":"sugar","extra":true}"#),
+            ("ingredient.create", r#"{"personId":"p","requestId":"bad","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":"not-a-number","carbs":100,"protein":0,"fat":0}}}"#),
+            ("recipe.create", r#"{"personId":"p","requestId":"bad","recipe":{"name":"Mix","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":"bad"}}],"yield":{}}}"#),
+            ("meal.summary", r#"{"personId":"p","missing":"to"}"#),
+            ("meal.list", r#"{"personId":"p","type":"brunch"}"#),
+            ("meal.list", r#"{"personId":"p","extra":true}"#),
+        ]
+        for case in cases {
+            assert try {
+                let _ = food(case.0, case.1)?
+                false
+            } catch {
+                std.json.Bad { .. } => true,
+                other => fail other
+            }
+        }
+        assert try {
+            let _ = food("ingredient.get", r#"{"personId":"p","id":"1"}"#)?
+            false
+        } catch {
+            core.Meal.Error.NotFound => true,
+            other => fail other
+        }
+        assert try {
+            let _ = food("meal.unknown", "{")?
+            false
+        } catch {
+            core.Meal.Error.InvalidInput => true,
+            other => fail other
+        }
+    }
+}

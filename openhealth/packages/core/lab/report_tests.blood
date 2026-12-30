@@ -92,3 +92,236 @@ test "validate every observation before writing a report" {
         assert Lab.log("x", report)?.revision == 1
     }
 }
+
+
+test "legacy blank source values and metadata remain replayable" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let report = example()?
+        report.observations[0].source.value = ""
+        report.observations[0].reference_ranges[0].source_text = .Some("")
+        report.observations[1].source.value = "  "
+        report.observations[1].reference_ranges = [
+            Lab.Range {
+                kind: "reference", low: .None, high: .None,
+                low_inclusive: .None, high_inclusive: .None,
+                label: .Some(""), source_text: .Some(""),
+            },
+        ]
+        report.notes = .Some("")
+        report.document_ref = .Some(" ")
+        report.observations[0].source.unit = .Some("")
+        report.observations[0].source.section = .Some(" ")
+        report.observations[0].method = .Some("")
+        report.observations[0].specimen = .Some(" ")
+        report.observations[0].loinc = .Some("")
+        report.observations[0].notes = .Some("")
+        let receipt = Lab.log("a", report)?
+        assert Lab.log("a", report)?.report_id == receipt.report_id
+        let change = report.observations[0].clone()
+        change.interpretation = .Some("normal")
+        assert Lab.adjust("a", receipt.report_id, 1, change, "unrelated correction")?.revision == 2
+        assert Lab.retract("a", receipt.report_id, 2, "withdrawn")?.revision == 3
+    }
+}
+
+test "range validation rejects bad kinds, inclusivity and empty descriptors" {
+    let report = example()?
+    report.observations[0].reference_ranges[0].kind = "other"
+    assert (try validate_lab_report(report)) is .Err(.InvalidRange)
+    report.observations[0].reference_ranges[0].kind = "reference"
+    report.observations[0].reference_ranges[0].low = .None
+    report.observations[0].reference_ranges[0].high = .Some("1.00")
+    report.observations[0].reference_ranges[0].low_inclusive = .Some(true)
+    assert (try validate_lab_report(report)) is .Err(.InvalidRange)
+    report.observations[0].reference_ranges[0].low = .Some("0.00")
+    report.observations[0].reference_ranges[0].high = .None
+    report.observations[0].reference_ranges[0].low_inclusive = .None
+    report.observations[0].reference_ranges[0].high_inclusive = .Some(true)
+    assert (try validate_lab_report(report)) is .Err(.InvalidRange)
+    report.observations[0].reference_ranges[0].low = .None
+    report.observations[0].reference_ranges[0].high_inclusive = .None
+    report.observations[0].reference_ranges[0].label = .Some("")
+    let _ = validate_lab_report(report)?
+    report.observations[0].reference_ranges[0].label = .None
+    report.observations[0].reference_ranges[0].source_text = .Some("  ")
+    let _ = validate_lab_report(report)?
+    report.observations[0].reference_ranges[0].source_text = .None
+    assert (try validate_lab_report(report)) is .Err(.InvalidRange)
+    report.observations[0].reference_ranges[0].low = .Some("bad")
+    assert (try validate_lab_report(report)) is .Err(.InvalidDecimal)
+    report.observations[0].reference_ranges[0].low = .None
+    report.observations[0].reference_ranges[0].label = .Some("reference")
+    report.observations[0].reference_ranges[0].source_text = .Some("as printed")
+    let _ = validate_lab_report(report)?
+    let label_only = example()?
+    label_only.observations[0].reference_ranges[0].low = .None
+    label_only.observations[0].reference_ranges[0].high = .None
+    label_only.observations[0].reference_ranges[0].label = .Some("negative")
+    let _ = validate_lab_report(label_only)?
+    let source_only = example()?
+    source_only.observations[0].reference_ranges[0].low = .None
+    source_only.observations[0].reference_ranges[0].high = .None
+    source_only.observations[0].reference_ranges[0].source_text = .Some("See printed range")
+    let _ = validate_lab_report(source_only)?
+}
+
+test "value forms, field flags and link kinds validate consistently" {
+    for comparator in ["=", "<", ">", "<=", ">="] {
+        let report = example()?
+        report.observations[0].value = .Quantity { amount: "-12.50", comparator: .Some(comparator.clone()), unit: .Some("mg/L") }
+        let _ = validate_lab_report(report)?
+    }
+    let report = example()?
+    report.observations[0].value = .Quantity { amount: "-0.5", comparator: .Some("!="), unit: .None }
+    assert (try validate_lab_report(report)) is .Err(.InvalidObservation)
+    report.observations[0].value = .Quantity { amount: ".5", comparator: .None, unit: .None }
+    assert (try validate_lab_report(report)) is .Err(.InvalidDecimal)
+    report.observations[0].value = .Coded { code: "" }
+    assert (try validate_lab_report(report)) is .Err(.InvalidInput)
+    report.observations[0].value = .Coded { code: "negative" }
+    report.observations[1].value = .Text { text: "  " }
+    assert (try validate_lab_report(report)) is .Err(.InvalidObservation)
+    report.observations[1].value = .Text { text: "see note" }
+    report.observations[1].value = .Absent { reason: "" }
+    assert (try validate_lab_report(report)) is .Err(.InvalidInput)
+    report.observations[1].value = .Absent { reason: "not performed" }
+    report.observations[0].source.page = .Some(0)
+    assert (try validate_lab_report(report)) is .Err(.InvalidObservation)
+    report.observations[0].source.page = .Some(1)
+    report.observations[0].interpretation = .Some("very high")
+    assert (try validate_lab_report(report)) is .Err(.InvalidObservation)
+    report.observations[0].interpretation = .Some("critical")
+    report.observations[0].origin = .Some("guessed")
+    assert (try validate_lab_report(report)) is .Err(.InvalidObservation)
+    report.observations[0].origin = .Some("measured")
+    report.collected_at = "not-a-time"
+    assert (try validate_lab_report(report)) is .Err(.InvalidTime)
+    report.collected_at = "2025-01-02T03:04:05Z"
+    report.observations[1].links = [
+        Lab.Link { kind: "derived_from", target: "a" },
+        Lab.Link { kind: "component_of", target: "a" },
+        Lab.Link { kind: "equivalent_representation", target: "a" },
+    ]
+    let _ = validate_lab_report(report)?
+    let self_link = example()?
+    self_link.observations[1].links.push(Lab.Link { kind: "derived_from", target: "b" })
+    assert (try validate_lab_report(self_link)) is .Err(.InvalidLink)
+    let bad_kind = example()?
+    bad_kind.observations[1].links.push(Lab.Link { kind: "related", target: "a" })
+    assert (try validate_lab_report(bad_kind)) is .Err(.InvalidLink)
+}
+
+test "report row and byte limits enforce boundaries" {
+    let empty = example()?
+    empty.observations = []
+    assert (try validate_lab_report(empty)) is .Err(.InvalidObservation)
+    let full = example()?
+    let next: u64 = 2
+    while full.observations.len() < 500 {
+        let item = full.observations[1].clone()
+        item.id = "row-$next"
+        next += 1
+        full.observations.push(item)
+    }
+    let _ = validate_lab_report(full)?
+    let too_many = example()?
+    while too_many.observations.len() < 501 {
+        too_many.observations.push(too_many.observations[1].clone())
+    }
+    assert (try validate_lab_report(too_many)) is .Err(.TooLarge)
+    let huge = example()?
+    let chunk = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    let text = ""
+    for i in 0..5400 { text.push(chunk) }
+    huge.notes = .Some(text)
+    assert (try validate_lab_report(huge)) is .Err(.TooLarge)
+}
+
+test "list limits and cursor forms return exact errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let report = example()?
+        let _ = Lab.log("a", report)?
+        assert (try Lab.list("a", .Reports, .None, 0)) is .Err(.InvalidInput)
+        assert (try Lab.list("a", .Reports, .None, 101)) is .Err(.InvalidInput)
+        assert Lab.list("a", .Reports, .None, 1)?.items.len() == 1
+        for cursor in ["x", "0", "-1", "01", "99"] {
+            assert (try Lab.list("a", .Reports, .Some(cursor.clone()), 100)) is .Err(.InvalidCursor)
+        }
+        assert (try Lab.list("a", .Biomarker(""), .None, 100)) is .Err(.InvalidInput)
+        let nothing = Lab.list("a", .Biomarker("missing"), .None, 100)?
+        assert nothing.items.is_empty()
+    }
+}
+
+test "cursor remains stable after retracting its report" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let newest = example()?
+        let first = Lab.log("a", newest)?
+        let older = example()?
+        older.external_id = "previous"
+        older.collected_at = "2024-12-01T10:00:00+01:00"
+        let second = Lab.log("a", older)?
+        let page = Lab.list("a", .Reports, .None, 1)?
+        assert page.items.len() == 1
+        assert page.items[0].report_id == first.report_id
+        assert page.next_cursor.is_some()
+        assert Lab.retract("a", first.report_id, 1, "withdrawn")?.revision == 2
+        let next = Lab.list("a", .Reports, page.next_cursor, 100)?
+        assert next.items.len() == 1
+        assert next.items[0].report_id == second.report_id
+        assert next.next_cursor.is_none()
+    }
+}
+
+test "replaying the original report does not undo corrections or retractions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab.db") } {
+        let report = example()?
+        let receipt = Lab.log("a", report)?
+        let change = report.observations[0].clone()
+        change.interpretation = .Some("normal")
+        assert Lab.adjust("a", receipt.report_id, 1, change, "fix")?.revision == 2
+        let replay = Lab.log("a", report)?
+        assert replay.report_id == receipt.report_id
+        assert replay.revision == 1
+        let current = Lab.get("a", receipt.report_id)?
+        assert current.revision == 2
+        let .Some(flag) = current.report.observations[0].interpretation else { assert false; return }
+        assert flag == "normal"
+        assert Lab.retract("a", receipt.report_id, 2, "withdrawn")?.revision == 3
+        let replay_after_retract = Lab.log("a", report)?
+        assert replay_after_retract.report_id == receipt.report_id
+        assert replay_after_retract.revision == 1
+        assert (try Lab.get("a", receipt.report_id)) is .Err(.NotFound)
+    }
+}
+
+
+test "lab transaction faults poison session while preserving primary errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let cleanup_db = open_labs("/lab-cleanup.db")?
+        let cleanup_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        cleanup_session.with { mut poisoned =>
+            assert (try lab_begin(cleanup_db, mut poisoned, true)) is .Ok(_)
+            assert (try lab_transaction(cleanup_db, "COMMIT")) is .Ok(_)
+            let failed: Result<str, Lab.Error> = .Err(.InvalidInput)
+            assert (try lab_finish(cleanup_db, mut poisoned, failed, true)) is .Err(.InvalidInput)
+            assert poisoned
+            assert (try lab_begin(cleanup_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move cleanup_session)
+        close_labs(move cleanup_db)
+
+        let commit_db = open_labs("/lab-commit.db")?
+        let commit_session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+        commit_session.with { mut poisoned =>
+            assert (try lab_begin(commit_db, mut poisoned, true)) is .Ok(_)
+            assert (try lab_transaction(commit_db, "ROLLBACK")) is .Ok(_)
+            let succeeded: Result<str, Lab.Error> = .Ok("result")
+            assert (try lab_finish(commit_db, mut poisoned, succeeded, true)) is .Err(.Storage)
+            assert poisoned
+            assert (try lab_begin(commit_db, mut poisoned, true)) is .Err(.Storage)
+        }
+        assert std.sync.Mutex.into_inner(move commit_session)
+        close_labs(move commit_db)
+    }
+}
