@@ -354,6 +354,79 @@ function sampleMedicationFixtures(day, t) {
     },
   }
 }
+function sampleWorkoutDiary(day, t) {
+  return {
+    status: "ready",
+    items: [
+      {
+        id: "701",
+        revision: 1,
+        retracted: false,
+        workout: {
+          day,
+          time: "07:40",
+          kind: "strength",
+          notes: t("Synthetic sample notes."),
+          measurements: { durationSeconds: 2520, caloriesKcal: "320" },
+          efforts: [
+            {
+              type: "strength",
+              name: t("Sample back squat"),
+              sets: [
+                { reps: 5, load: { type: "external", kg: "80" } },
+                { reps: 5, load: { type: "external", kg: "82.5" } },
+                { reps: 3, load: { type: "external", kg: "85" } },
+              ],
+            },
+            {
+              type: "strength",
+              name: t("Sample pull-up"),
+              sets: [
+                { reps: 8, load: { type: "bodyweight" } },
+                { reps: 6, load: { type: "added", kg: "10" } },
+                { reps: 5, load: { type: "assisted", kg: "15" } },
+              ],
+            },
+            {
+              type: "strength",
+              name: t("Sample bench press"),
+              sets: [{ reps: 6, load: { type: "external", kg: "55" } }],
+            },
+          ],
+        },
+      },
+      {
+        id: "702",
+        revision: 1,
+        retracted: false,
+        workout: {
+          day,
+          time: "19:10",
+          kind: "mixed",
+          measurements: {
+            durationSeconds: 1200,
+            distanceM: "2500",
+            avgHeartRateBpm: 128,
+            caloriesKcal: "210",
+          },
+          efforts: [
+            {
+              type: "cardio",
+              name: t("Sample row machine"),
+              measurements: { durationSeconds: 600, distanceM: "2000" },
+            },
+            { type: "simple", name: t("Sample plank") },
+            {
+              type: "strength",
+              name: t("Sample stretch"),
+              sets: [{ durationSeconds: 45, load: { type: "bodyweight" } }],
+            },
+          ],
+        },
+      },
+    ],
+  }
+}
 export function sample(day, shift, t) {
   const offset = Math.round((Date.parse(day) - Date.parse(shift(0, true))) / 86400000)
   const weights = Array.from({ length: Math.max(0, 90 + offset) }, (_, i) => ({
@@ -386,6 +459,7 @@ export function sample(day, shift, t) {
     diary,
     total: { nutrition, estimated: true },
     reports,
+    workoutDiary: sampleWorkoutDiary(day, t),
     ...sampleMedicationFixtures(day, t),
   }
 }

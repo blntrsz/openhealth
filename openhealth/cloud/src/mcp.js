@@ -174,7 +174,7 @@ async function processMessage(message, { stub, person, language }) {
         result: {
           isError: true,
           content: [
-            { type: "text", text: toolErrorMessage(envelope?.error, language) },
+            { type: "text", text: toolErrorMessage(envelope?.error, language, name) },
           ],
         },
       };

@@ -1,0 +1,20 @@
+namespace core
+
+@derive(Copy, Show)
+pub enum Workout.Error {
+    InvalidInput, InvalidDay, InvalidTime, InvalidMeasurement, InvalidEffort,
+    InvalidLoad, InvalidCursor, TooLarge, NotFound, Conflict, Storage
+}
+
+/// Append-only completed workout diary. Every operation is scoped to one person.
+pub service Workout {
+    /// requestId is scoped to person. Same request + same canonical change returns
+    /// the original result; a different change under that request is Conflict.
+    fn write(person: str, request: str, change: Workout.Change) -> Workout.Record fails { Workout.Error }
+    /// revision None = latest, Some(n) = exact revision. Retracted latest is a tombstone.
+    fn get(person: str, id: str, revision: Option<i64>) -> Workout.Record fails { Workout.Error }
+    /// Active workouts for one reported day, in first-submitted order.
+    fn review(person: str, day: str, cursor: Option<str>, limit: u64) -> Workout.Page fails { Workout.Error }
+    /// Every appended revision (or one workout), newest appended first.
+    fn history(person: str, id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64) -> Workout.Page fails { Workout.Error }
+}

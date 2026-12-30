@@ -385,3 +385,195 @@ test("medication tool schemas accept exact doses and document unsupported keywor
     false,
   );
 });
+
+test("workout tool schemas accept declared effort, load and measurement shapes", () => {
+  const simple = {
+    day: "2026-03-01",
+    time: "08:30:15",
+    kind: "simple",
+    notes: "Synthetic session",
+    efforts: [{ type: "simple", name: "Synthetic stretch" }],
+  };
+  const mixed = {
+    day: "2026-03-02",
+    kind: "mixed",
+    measurements: { durationSeconds: 1800, distanceM: 1500.5, avgHeartRateBpm: 120, caloriesKcal: 250 },
+    efforts: [
+      { type: "simple", name: "Synthetic warm-up" },
+      { type: "cardio", name: "Synthetic run", measurements: { durationSeconds: 600, distanceM: 1500 } },
+      {
+        type: "strength",
+        name: "Synthetic squat",
+        sets: [
+          { reps: 5, load: { type: "external", kg: 60 } },
+          { reps: 5, load: { type: "bodyweight" } },
+          { durationSeconds: 30, load: { type: "added", kg: 10 } },
+          { distanceM: 20, load: { type: "assisted", kg: 15 } },
+        ],
+      },
+    ],
+  };
+  assert.equal(validateToolInput("record_workout", { requestId: "w1", workout: simple }), true);
+  assert.equal(validateToolInput("record_workout", { requestId: "w2", workout: mixed }), true);
+  assert.equal(
+    validateToolInput("record_workout", { requestId: "w1", personId: "forged", workout: simple }),
+    false,
+  );
+  assert.equal(validateToolInput("record_workout", { requestId: "w1" }), false);
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: { ...simple, kind: "mobility" },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: { ...simple, day: "2026-02-30" },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", { requestId: "w1", workout: { ...simple, efforts: [] } }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: { ...simple, measurements: { durationSeconds: 0 } },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: { ...simple, measurements: { caloriesKcal: 0 } },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: {
+        day: "2026-03-01",
+        kind: "strength",
+        efforts: [{ type: "strength", name: "Synthetic squat", sets: [] }],
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: {
+        day: "2026-03-01",
+        kind: "strength",
+        efforts: [{
+          type: "strength",
+          name: "Synthetic squat",
+          sets: [{ reps: 5, load: { type: "bodyweight", kg: 0 } }],
+        }],
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: {
+        day: "2026-03-01",
+        kind: "strength",
+        efforts: [{
+          type: "strength",
+          name: "Synthetic squat",
+          sets: [{ reps: 5, load: { type: "external" } }],
+        }],
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("record_workout", {
+      requestId: "w1",
+      workout: {
+        day: "2026-03-01",
+        kind: "strength",
+        efforts: [{
+          type: "strength",
+          name: "Synthetic squat",
+          sets: [{ reps: 5, load: { type: "external", kg: 0 } }],
+        }],
+      },
+    }),
+    false,
+  );
+
+  assert.equal(
+    validateToolInput("correct_workout", {
+      requestId: "w2",
+      id: "1",
+      revision: 1,
+      reason: "Synthetic correction",
+      workout: mixed,
+    }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("correct_workout", {
+      requestId: "w2",
+      id: "1",
+      revision: 0,
+      workout: mixed,
+    }),
+    false,
+  );
+  assert.equal(
+    validateToolInput("retract_workout", {
+      requestId: "w3",
+      id: "1",
+      revision: 2,
+      reason: "Synthetic retraction",
+    }),
+    true,
+  );
+  assert.equal(
+    validateToolInput("list_workouts", { day: "2026-03-02", cursor: "1", limit: 100 }),
+    true,
+  );
+  assert.equal(validateToolInput("list_workouts", { day: "2026-03-02", limit: 101 }), false);
+  assert.equal(validateToolInput("list_workouts", { day: "2026-03-02", limit: 0 }), false);
+  assert.equal(validateToolInput("workout_history", {}), true);
+  assert.equal(
+    validateToolInput("workout_history", { id: "1", includeRetracted: false, cursor: "2", limit: 25 }),
+    true,
+  );
+  assert.equal(validateToolInput("workout_history", { includeRetracted: "false" }), false);
+  assert.equal(validateToolInput("record_workout", { requestId: "w1", workout: simple, extra: true }), false);
+});
+
+test("parseRpc preserves workout decimal tokens only in declared contexts", () => {
+  const args = parseRpc(
+    '{"requestId":"precise","workout":{"day":"2026-08-01","kind":"mixed","measurements":{"distanceM":123.450000000000000001,"caloriesKcal":250.500000000000000002},"efforts":[{"type":"simple","name":"Synthetic"},{"type":"strength","name":"Synthetic","sets":[{"reps":1,"distanceM":10.000000000000000004,"load":{"type":"external","kg":60.250000000000000003}},{"load":{"type":"added","kg":2.500000000000000005}},{"load":{"type":"assisted","kg":15.000000000000000006}}]}]}}',
+  );
+  assert.equal(args.workout.measurements.distanceM, "123.450000000000000001");
+  assert.equal(args.workout.measurements.caloriesKcal, "250.500000000000000002");
+  const sets = args.workout.efforts[1].sets;
+  assert.equal(sets[0].distanceM, "10.000000000000000004");
+  assert.equal(sets[0].load.kg, "60.250000000000000003");
+  assert.equal(sets[1].load.kg, "2.500000000000000005");
+  assert.equal(sets[2].load.kg, "15.000000000000000006");
+  assert.equal(validateToolInput("record_workout", args), true);
+
+  const weight = parseRpc('{"personId":"demo","kg":70.125000000000000001}');
+  assert.equal(typeof weight.kg, "number");
+  assert.equal(weight.kg, 70.125);
+  const bodyweight = parseRpc('{"type":"bodyweight","kg":70.5}');
+  assert.equal(typeof bodyweight.kg, "number");
+  assert.equal(bodyweight.kg, 70.5);
+  const strings = parseRpc(
+    '{"requestId":"s","workout":{"day":"2026-08-02","kind":"strength","measurements":{"distanceM":"1.2300","caloriesKcal":"20.5000"},"efforts":[{"type":"strength","name":"Synthetic","sets":[{"reps":1,"load":{"type":"external","kg":"60.2500"}}]}]}}',
+  );
+  assert.equal(strings.workout.measurements.distanceM, "1.2300");
+  assert.equal(strings.workout.efforts[0].sets[0].load.kg, "60.2500");
+});

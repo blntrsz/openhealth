@@ -714,3 +714,263 @@ test("dashboard overview shows the selected day's medications with a stable View
   assert.equal(await hungarianViewAll.isVisible(), true);
   assert.equal(await hungarianViewAll.getAttribute("href"), "#medications");
 });
+
+test("cloud dashboard daily workout diary covers EN/HU, narrow/wide, empty and failure states", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const strengthRecord = {
+    id: "w1",
+    revision: 1,
+    retracted: false,
+    workout: {
+      day: "2026-12-27",
+      time: "07:30",
+      kind: "strength",
+      notes: "Synthetic leg day",
+      measurements: { durationSeconds: 2700, caloriesKcal: "280" },
+      efforts: [
+        {
+          type: "strength",
+          name: "Synthetic back squat",
+          sets: [
+            { reps: 5, load: { type: "external", kg: "62.5" } },
+            { reps: 5, load: { type: "bodyweight" } },
+          ],
+        },
+      ],
+    },
+  };
+  const cardioRecord = {
+    id: "w2",
+    revision: 2,
+    retracted: false,
+    workout: {
+      day: "2026-12-27",
+      time: "18:15",
+      kind: "cardio",
+      efforts: [
+        {
+          type: "cardio",
+          name: "Synthetic row",
+          measurements: {
+            durationSeconds: 600,
+            distanceM: "2000",
+            avgHeartRateBpm: 132,
+            caloriesKcal: "140",
+          },
+        },
+      ],
+    },
+  };
+  const setup = async (viewport, language) => {
+    const context = await browser.newContext({ reducedMotion: "reduce", viewport, timezoneId: "UTC" });
+    context.setDefaultTimeout(10000);
+    const calls = [];
+    const hooks = { failWorkouts: false, gate: null };
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/language") return route.fulfill({ json: { language } });
+      if (url.pathname === "/api/account") {
+        return route.fulfill({
+          json: { auth: "openhealth", status: "active", email: "workouts@example.test" },
+        });
+      }
+      if (url.pathname === "/api/view") {
+        const query = req.postDataJSON();
+        calls.push(query);
+        if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+        if (query.view === "summary") return route.fulfill({ json: { total: null } });
+        if (query.view === "medicationSchedule") return route.fulfill({ json: { items: [] } });
+        if (query.view === "workouts") {
+          if (hooks.gate) await hooks.gate.promise;
+          if (hooks.failWorkouts) return route.fulfill({ status: 500, json: { error: "Storage" } });
+          if (query.start !== "2026-12-27") {
+            return route.fulfill({ json: { items: [], nextCursor: null } });
+          }
+          if (!query.cursor) {
+            return route.fulfill({ json: { items: [strengthRecord], nextCursor: "workout-cursor-2" } });
+          }
+          if (query.cursor === "workout-cursor-2") {
+            return route.fulfill({ json: { items: [cardioRecord], nextCursor: null } });
+          }
+          return route.fulfill({ status: 400, json: { error: "InvalidCursor" } });
+        }
+        return route.fulfill({ json: { items: [], nextCursor: null } });
+      }
+      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      const file = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+    });
+    const page = await context.newPage();
+    await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+    return { context, page, calls, hooks };
+  };
+
+  const narrow = await setup({ width: 375, height: 760 }, "en");
+  t.after(() => narrow.context.close());
+  const gate = Promise.withResolvers();
+  narrow.hooks.gate = gate;
+  await narrow.page.goto(origin + "/#overview");
+  await narrow.page.locator("#content .workoutDiaryCard.skeleton").waitFor();
+  assert.equal(await narrow.page.getByText("No completed workouts on this day.").count(), 0);
+  assert.equal(await narrow.page.getByText("Could not load workouts.").count(), 0);
+  narrow.hooks.gate = null;
+  gate.resolve();
+  const narrowHeading = narrow.page.getByRole("heading", { name: "Workout diary", exact: true });
+  await narrowHeading.waitFor();
+  const narrowCard = narrow.page.locator("#content section.card").filter({ has: narrowHeading });
+  await narrowCard.getByText("Synthetic back squat").waitFor();
+  await narrowCard.getByText("Synthetic row").waitFor();
+  const narrowText = await narrowCard.innerText();
+  assert.match(narrowText, /2 completed/);
+  assert.match(narrowText, /Strength workout/);
+  assert.match(narrowText, /07:30/);
+  assert.match(narrowText, /45 min · 280 kcal/);
+  assert.match(narrowText, /External load · 62\.5 kg/);
+  assert.match(narrowText, /Bodyweight/);
+  assert.match(narrowText, /5 reps/);
+  assert.match(narrowText, /Synthetic leg day/);
+  assert.match(narrowText, /Cardio workout/);
+  assert.match(narrowText, /18:15/);
+  assert.match(narrowText, /10 min · 2000 m · 132 bpm · 140 kcal/);
+  assert.match(narrowText, /Completed/);
+  assert.deepEqual(
+    await narrowCard.locator(".workoutEntry").evaluateAll((els) => els.map((el) => el.dataset.workout)),
+    ["w1", "w2"],
+  );
+  assert.equal(await narrowCard.locator("button, input, textarea, select, form").count(), 0);
+  assert.equal(await narrow.page.locator("nav").isVisible(), false);
+  assert.deepEqual(
+    narrow.calls.filter((query) => query.view === "workouts"),
+    [
+      { view: "workouts", start: "2026-12-27" },
+      { view: "workouts", start: "2026-12-27", cursor: "workout-cursor-2" },
+    ],
+  );
+  assert.equal(narrow.calls.some((query) => "personId" in query || "tenantId" in query), false);
+  assert.equal(
+    await narrow.page.evaluate(() => {
+      const card = document.querySelector(".workoutDiaryCard");
+      const box = card.getBoundingClientRect();
+      return (
+        document.documentElement.scrollWidth <= window.innerWidth &&
+        box.left >= 0 &&
+        box.right <= window.innerWidth &&
+        [...card.querySelectorAll(".effortRow, .setRow")].every((row) => {
+          const rect = row.getBoundingClientRect();
+          return rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5;
+        })
+      );
+    }),
+    true,
+  );
+
+  await narrow.page.click("#prev");
+  await narrowCard.getByText("No completed workouts on this day.").waitFor();
+  assert.equal(await narrowCard.getByText("Could not load workouts.").count(), 0);
+  assert.equal(await narrowCard.locator(".skeleton").count(), 0);
+  assert.deepEqual(narrow.calls.filter((query) => query.view === "workouts").at(-1), {
+    view: "workouts",
+    start: "2026-12-26",
+  });
+  await narrow.page.waitForSelector("#next:enabled");
+  await narrow.page.click("#next");
+  await narrowCard.getByText("Synthetic back squat").waitFor();
+  narrow.hooks.failWorkouts = true;
+  await narrow.page.click("#refresh");
+  await narrowCard.getByText("Could not load workouts.").waitFor();
+  assert.equal(await narrowCard.getByText("No completed workouts on this day.").count(), 0);
+  assert.equal(await narrowCard.locator(".skeleton").count(), 0);
+  assert.equal(await narrow.page.locator("[data-retry]").count(), 0);
+  const retry = narrowCard.getByRole("button", { name: "Try again" });
+  assert.equal(await retry.isVisible(), true);
+  narrow.hooks.failWorkouts = false;
+  await retry.click();
+  await narrowCard.getByText("Synthetic back squat").waitFor();
+  await narrowCard.getByText("Synthetic row").waitFor();
+  assert.equal(await narrowCard.getByText("Could not load workouts.").count(), 0);
+
+  const hungarian = await setup({ width: 375, height: 760 }, "hu");
+  t.after(() => hungarian.context.close());
+  await hungarian.page.goto(origin + "/#overview");
+  const huHeading = hungarian.page.getByRole("heading", { name: "Edzésnapló", exact: true });
+  await huHeading.waitFor();
+  const huCard = hungarian.page.locator("#content section.card").filter({ has: huHeading });
+  await huCard.getByText("Synthetic back squat").waitFor();
+  await huCard.getByText("Synthetic row").waitFor();
+  const huText = await huCard.innerText();
+  assert.match(huText, /2 befejezve/);
+  assert.match(huText, /Erőedzés/);
+  assert.match(huText, /Kardióedzés/);
+  assert.match(huText, /45 perc · 280 kcal/);
+  assert.match(huText, /Külső terhelés · 62,5 kg/);
+  assert.match(huText, /Saját testsúly/);
+  assert.match(huText, /5 ismétlés/);
+  assert.match(huText, /10 perc · 2000 m · 132 ütés\/perc · 140 kcal/);
+  assert.match(huText, /Befejezve/);
+  assert.doesNotMatch(
+    huText,
+    /Workout diary|Strength workout|Cardio workout|External load|Bodyweight|reps|Completed/,
+  );
+  assert.equal(await huCard.locator("button, input, textarea, select, form").count(), 0);
+  await hungarian.page.click("#prev");
+  await huCard.getByText("Ezen a napon nincs befejezett edzés.").waitFor();
+  assert.equal(await huCard.getByText("No completed workouts on this day.").count(), 0);
+  await hungarian.page.waitForSelector("#next:enabled");
+  await hungarian.page.click("#next");
+  await huCard.getByText("Synthetic back squat").waitFor();
+  hungarian.hooks.failWorkouts = true;
+  await hungarian.page.click("#refresh");
+  await huCard.getByText("Nem sikerült betölteni az edzéseket.").waitFor();
+  assert.equal(await huCard.getByText("Ezen a napon nincs befejezett edzés.").count(), 0);
+  assert.equal(await huCard.getByRole("button", { name: "Próbáld újra" }).isVisible(), true);
+
+  const wide = await setup({ width: 1280, height: 900 }, "en");
+  t.after(() => wide.context.close());
+  await wide.page.goto(origin + "/#overview");
+  const wideHeading = wide.page.getByRole("heading", { name: "Workout diary", exact: true });
+  await wideHeading.waitFor();
+  const wideCard = wide.page.locator("#content section.card").filter({ has: wideHeading });
+  await wideCard.getByText("Synthetic row").waitFor();
+  assert.equal(await wide.page.locator("nav").isVisible(), true);
+  const wideLayout = await wideCard.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      width: box.width,
+      fits: [...el.querySelectorAll(".effortRow, .setRow")].every(
+        (row) => row.getBoundingClientRect().right <= box.right + 0.5,
+      ),
+    };
+  });
+  assert.equal(wideLayout.fits, true);
+  assert.ok(wideLayout.width > 400);
+  assert.equal(
+    await wide.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    true,
+  );
+
+  const wideHungarian = await setup({ width: 1280, height: 900 }, "hu");
+  t.after(() => wideHungarian.context.close());
+  await wideHungarian.page.goto(origin + "/#overview");
+  const wideHuHeading = wideHungarian.page.getByRole("heading", { name: "Edzésnapló", exact: true });
+  await wideHuHeading.waitFor();
+  const wideHuCard = wideHungarian.page.locator("#content section.card").filter({ has: wideHuHeading });
+  await wideHuCard.getByText("Synthetic row").waitFor();
+  assert.match(await wideHuCard.innerText(), /Erőedzés[\s\S]*Kardióedzés/);
+  assert.match(await wideHuCard.innerText(), /Befejezve/);
+  assert.equal(await wideHungarian.page.locator("nav").isVisible(), true);
+  const wideHuLayout = await wideHuCard.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      width: box.width,
+      fits: [...el.querySelectorAll(".effortRow, .setRow")].every(
+        (row) => row.getBoundingClientRect().right <= box.right + 0.5,
+      ),
+    };
+  });
+  assert.equal(wideHuLayout.fits, true);
+  assert.ok(wideHuLayout.width > 400);
+});

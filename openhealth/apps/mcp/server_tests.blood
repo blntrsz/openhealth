@@ -1,7 +1,7 @@
 namespace openhealth.mcp
 
 priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, lang: Lang) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else { assert false; return "" }
@@ -12,7 +12,7 @@ priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, lang: L
 }
 
 priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
     invoke_lang(mut session, name, arguments, .En)?
 }
 
@@ -33,7 +33,7 @@ test "language code selects Hungarian or falls back to English at startup" {
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db") } {
         let session = new_session(.En)?
         let person = r#"{"personId":"demo"}"#
         let log = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?
@@ -63,7 +63,7 @@ priv struct LabPayload {
 }
 
 test "lab tools share a file with weight and preserve the original report on retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db"), core.Workout.Sqlite("/shared.db") } {
         let session = new_session(.En)?
         let person = r#"{"personId":"demo"}"#
         let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
@@ -93,7 +93,7 @@ test "lab tools share a file with weight and preserve the original report on ret
 }
 
 test "MCP meal tools preserve pinned portions and retry without double counting" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db"), core.Workout.Sqlite("/all.db") } {
         let session = new_session(.En)?
         let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
         assert invoke(mut session, "ingredient.create", food)?.contains(r#""revision":1"#)
@@ -195,7 +195,7 @@ test "MCP list and initialize include medication tools" {
 }
 
 test "MCP medication tools track synthetic plans, outcomes, adherence and history" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), core.Workout.Sqlite("/medication.db") } {
         std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
         let session = new_session(.En)?
         let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","strength":"10 mg","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
@@ -343,7 +343,7 @@ test "Hungarian catalog localizes descriptions and keeps schemas stable" {
 }
 
 test "Hungarian tool errors are human readable and preserve error wire shape" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db"), core.Workout.Sqlite("/hu.db") } {
         let session = new_session(.Hu)?
         let weight = invoke_lang(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#, .Hu)?
         assert weight.contains(r#""isError":true"#)
@@ -354,5 +354,78 @@ test "Hungarian tool errors are human readable and preserve error wire shape" {
         let meal = invoke_lang(mut session, "meal.log", r#"{"personId":"demo"}"#, .Hu)?
         assert meal.contains(r#""isError":true"#)
         assert meal.contains("Érvénytelen argumentumok. Ellenőrizd az eszköz sémáját és a tizedesértékeket.")
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WorkoutReply {
+    priv result: WorkoutPayload
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WorkoutPayload {
+    priv structured_content: core.Workout.Record
+}
+
+test "MCP workout tools register localized schemas" {
+    let hu_session = new_session(.Hu)?
+    let hu = tool_listing(mut hu_session)?
+    let names: [str; 5] = ["record_workout", "correct_workout", "retract_workout", "list_workouts", "workout_history"]
+    for name in names {
+        assert hu.contains(name)
+    }
+    assert hu.contains("Rögzíts egy befejezett edzést.")
+    assert hu.contains("Testsúlyterhelés külső vagy hozzáadott ellenállás nélkül.")
+    assert hu.contains("Az edzések maximális száma oldalanként (1–100). Alapérték: 25.")
+    assert hu.contains(r#""required":["personId","requestId","workout"]"#)
+    assert !hu.contains("Record one completed workout")
+    assert !hu.contains("__")
+
+    let en_session = new_session(.En)?
+    let en = tool_listing(mut en_session)?
+    assert en.contains("Record one completed workout.")
+    assert en.contains("Bodyweight load without added or external resistance.")
+    assert en.contains(r#""required":["personId","day"]"#)
+    assert en.contains(r#""oneOf":[{"type":"number","exclusiveMinimum":0},{"type":"string","minLength":1}]"#)
+    assert en.contains(r#""additionalProperties":false"#)
+    assert !en.contains("Rögzíts egy befejezett edzést.")
+    assert !en.contains("__")
+}
+
+test "MCP workout tools record, correct, retract and page with localized errors" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/workout.db"), core.Lab.Sqlite("/workout.db"), core.Meal.Sqlite("/workout.db"), core.Medication.Sqlite("/workout.db"), core.Workout.Sqlite("/workout.db") } {
+        let session = new_session(.En)?
+        let record_args = r#"{"personId":"demo","requestId":"w1","workout":{"day":"2026-03-01","time":"08:30","kind":"strength","efforts":[{"type":"strength","name":"Synthetic squat","sets":[{"reps":5,"load":{"type":"external","kg":"60.125000000000000001"}}]}]}}"#
+        let logged = invoke(mut session, "record_workout", record_args)?
+        assert logged.contains(r#""kg":"60.125000000000000001""#)
+        let payload = std.json.decode<WorkoutReply>(logged)?
+        assert payload.result.structured_content.revision == 1
+        let id = payload.result.structured_content.id.clone()
+        assert invoke(mut session, "record_workout", record_args)? == logged
+
+        let correct_args = r#"{"personId":"demo","requestId":"w2","id":"__ID__","revision":1,"workout":{"day":"2026-03-02","kind":"simple","measurements":{"distanceM":"1500.123456789012345678","caloriesKcal":"123.456789012345678901"},"efforts":[{"type":"simple","name":"Synthetic stretch"}]}}"#.replace("__ID__", id)
+        let corrected = invoke(mut session, "correct_workout", correct_args)?
+        assert std.json.decode<WorkoutReply>(corrected)?.result.structured_content.revision == 2
+        assert corrected.contains(r#""distanceM":"1500.123456789012345678""#)
+        assert corrected.contains(r#""caloriesKcal":"123.456789012345678901""#)
+        assert invoke(mut session, "list_workouts", r#"{"personId":"demo","day":"2026-03-01"}"#)?.contains(r#""items":[]"#)
+        assert invoke(mut session, "list_workouts", r#"{"personId":"demo","day":"2026-03-02"}"#)?.contains("Synthetic stretch")
+
+        let retract_args = r#"{"personId":"demo","requestId":"w3","id":"__ID__","revision":2,"reason":"Synthetic retraction"}"#.replace("__ID__", id)
+        let retracted = invoke(mut session, "retract_workout", retract_args)?
+        assert std.json.decode<WorkoutReply>(retracted)?.result.structured_content.revision == 3
+        assert invoke(mut session, "workout_history", r#"{"personId":"demo"}"#)?.contains("Synthetic squat")
+        let active = r#"{"personId":"demo","id":"__ID__","includeRetracted":false}"#.replace("__ID__", id)
+        let active_history = invoke(mut session, "workout_history", active)?
+        assert !active_history.contains(r#""retracted":true"#)
+
+        let missing = r#"{"personId":"demo","requestId":"missing","id":"999","revision":1}"#
+        let en_error = invoke(mut session, "retract_workout", missing)?
+        assert en_error.contains(r#""isError":true"#)
+        assert en_error.contains("Workout not found for this person.")
+        let hu_error = invoke_lang(mut session, "retract_workout", missing, .Hu)?
+        assert hu_error.contains("Nem található edzés ehhez a személyhez.")
     }
 }

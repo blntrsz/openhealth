@@ -9,6 +9,24 @@ import { createCloud } from "../test/harness.mjs";
 const binary = process.argv[2];
 if (!binary) throw new Error("Usage: node scripts/check-parity.mjs /path/to/openhealth-mcp");
 const personId = "synthetic";
+
+function fnv1a64(value) {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(value)) {
+    hash ^= BigInt(byte);
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(10);
+}
+
+function reviewCursor(person, day, value) {
+  return `${fnv1a64(`workout|review|${person}|${day}`)}:${value}`;
+}
+
+function historyCursor(person, id, includeRetracted, value) {
+  const scope = `workout|history|${person}|${id ?? ""}|${includeRetracted ? 1 : 0}`;
+  return `${fnv1a64(scope)}:${value}`;
+}
 const ingredient = {
   name: "Rice",
   nutrition: { kcal: "120.00", protein: "2.123456789012345678", carbs: "26", fat: "1" },
@@ -21,6 +39,49 @@ const meal = {
 const report = {
   laboratory: "Synthetic", externalId: "A", collectedAt: "2026-03-01T08:00:00.000000001Z",
   observations: [{ id: "one", source: { label: "Example", value: "1.230" }, value: { type: "quantity", amount: "1.230" } }],
+};
+const workoutStrength = {
+  day: "2026-03-01",
+  time: "08:30",
+  kind: "strength",
+  notes: "Synthetic session",
+  measurements: {
+    durationSeconds: 1800,
+    distanceM: 320.5,
+    avgHeartRateBpm: 120,
+    caloriesKcal: 250.5,
+  },
+  efforts: [
+    {
+      type: "strength",
+      name: "Synthetic squat",
+      sets: [
+        { reps: 5, load: { type: "external", kg: 60.25 } },
+        { reps: 5, load: { type: "bodyweight" } },
+      ],
+    },
+  ],
+};
+const workoutMoved = {
+  day: "2026-03-02",
+  time: "09:00:15",
+  kind: "mixed",
+  efforts: [
+    { type: "simple", name: "Synthetic warm-up" },
+    { type: "cardio", name: "Synthetic run", measurements: { durationSeconds: 600, distanceM: 1500.5 } },
+  ],
+};
+const workoutCardio = {
+  day: "2026-03-02",
+  kind: "cardio",
+  efforts: [
+    { type: "cardio", name: "Synthetic row", measurements: { durationSeconds: 300, distanceM: 1000 } },
+  ],
+};
+const workoutSimple = {
+  day: "2026-03-02",
+  kind: "simple",
+  efforts: [{ type: "simple", name: "Synthetic stretch" }],
 };
 const medRegimen = {
   name: "Synthetic Med",
@@ -105,6 +166,110 @@ const calls = [
   ["medication_schedule", { from: "2026-01-01", to: "2026-01-08" }],
   ["medication_end_regimen", { requestId: "med-end", id: "1", revision: 1, endsOn: "2026-01-05" }],
   ["medication_schedule", { from: "2026-01-01", to: "2026-01-08" }],
+  ["record_workout", { requestId: "workout-1", workout: workoutStrength }],
+  ["record_workout", { requestId: "workout-1", workout: workoutStrength }],
+  ["list_workouts", { day: "2026-03-01" }],
+  ["correct_workout", {
+    requestId: "workout-2", id: "1", revision: 1, reason: "Synthetic move", workout: workoutMoved,
+  }],
+  ["correct_workout", {
+    requestId: "workout-2", id: "1", revision: 1, reason: "Synthetic move", workout: workoutMoved,
+  }],
+  ["list_workouts", { day: "2026-03-01" }],
+  ["record_workout", { requestId: "workout-3", workout: workoutCardio }],
+  ["record_workout", { requestId: "workout-4", workout: workoutSimple }],
+  ["list_workouts", { day: "2026-03-02" }],
+  ["list_workouts", { day: "2026-03-02", limit: 1 }],
+  ["list_workouts", {
+    day: "2026-03-02", cursor: reviewCursor(personId, "2026-03-02", "1"), limit: 1,
+  }],
+  ["list_workouts", {
+    day: "2026-03-02", cursor: reviewCursor(personId, "2026-03-02", "2"), limit: 1,
+  }],
+  ["workout_history", { id: "1" }],
+  ["retract_workout", {
+    requestId: "workout-5", id: "1", revision: 2, reason: "Synthetic retraction",
+  }],
+  ["retract_workout", {
+    requestId: "workout-5", id: "1", revision: 2, reason: "Synthetic retraction",
+  }],
+  ["list_workouts", { day: "2026-03-02" }],
+  ["workout_history", { id: "1" }],
+  ["workout_history", { id: "1", includeRetracted: false }],
+  ["workout_history", {}],
+  ["workout_history", { limit: 2 }],
+  ["workout_history", {
+    cursor: historyCursor(personId, null, true, "4"), limit: 2,
+  }],
+  ["workout_history", {
+    cursor: historyCursor(personId, null, true, "2"), limit: 2,
+  }],
+  ["record_workout", { requestId: "workout-1", workout: workoutStrength }],
+  ["record_workout", {
+    requestId: "workout-err-time",
+    workout: { ...workoutSimple, day: "2026-03-03", time: "24:00" },
+  }],
+  ["record_workout", {
+    requestId: "workout-err-measure",
+    workout: {
+      ...workoutSimple,
+      day: "2026-03-03",
+      measurements: { distanceM: 1000000001 },
+    },
+  }],
+  ["record_workout", {
+    requestId: "workout-err-effort",
+    workout: {
+      day: "2026-03-03",
+      kind: "simple",
+      efforts: [{ type: "strength", name: "Synthetic mismatch", sets: [{ reps: 1 }] }],
+    },
+  }],
+  ["record_workout", {
+    requestId: "workout-err-load",
+    workout: {
+      day: "2026-03-03",
+      kind: "strength",
+      efforts: [{
+        type: "strength",
+        name: "Synthetic load",
+        sets: [{ reps: 1, load: { type: "external", kg: 1000001 } }],
+      }],
+    },
+  }],
+  ["correct_workout", {
+    requestId: "workout-err-id",
+    id: "abc",
+    revision: 1,
+    workout: workoutSimple,
+  }],
+  ["correct_workout", {
+    requestId: "workout-err-stale",
+    id: "3",
+    revision: 99,
+    workout: workoutSimple,
+  }],
+  ["retract_workout", { requestId: "workout-err-missing", id: "999", revision: 1 }],
+  ["list_workouts", { day: "2026-03-02", cursor: "999" }],
+  ["workout_history", { id: "999" }],
+  ["workout_history", {
+    id: "1", cursor: historyCursor(personId, null, true, "4"), limit: 2,
+  }],
+  ["list_workouts", {
+    day: "2026-03-02", cursor: reviewCursor(personId, "2026-03-01", "1"), limit: 1,
+  }],
+  ["record_workout", {
+    requestId: "workout-1",
+    workout: { ...workoutStrength, notes: "Synthetic changed payload" },
+  }],
+  ["record_workout", {
+    requestId: "workout-err-day",
+    workout: { ...workoutSimple, day: "2026-02-30" },
+  }, { looseError: true }],
+  ["record_workout", {
+    requestId: "workout-err-extra",
+    workout: { ...workoutSimple, extra: true },
+  }, { looseError: true }],
 ];
 const scheduleIndex = calls.findIndex(([name, args]) =>
   name === "medication_schedule" && args.from === "2026-01-01" && args.to === "2026-01-08",
@@ -134,11 +299,23 @@ try {
   const token = cloud.auth.sign(email);
   // Wall times differ between processes. Compare everything else, including IDs.
   const normalize = value => JSON.parse(JSON.stringify(value, (k, v) => k === "loggedAtMs" ? undefined : v));
-  for (const [i, [name, args]] of calls.entries()) {
+  for (const [i, [name, args, options]] of calls.entries()) {
     const expected = responses[i];
     assert.equal(expected.id, i + 2);
-    assert.ok(expected.result?.structuredContent, JSON.stringify(expected));
     const actual = await cloud.mcpCall(token, name, args);
+    const expectedError = expected.result?.isError === true;
+    const actualError = actual.isError === true;
+    assert.equal(actualError, expectedError, name + ": " + JSON.stringify({ expected, actual }));
+    if (expectedError) {
+      if (options?.looseError) continue;
+      assert.equal(
+        actual.content?.[0]?.text,
+        expected.result?.content?.[0]?.text,
+        name + " error text",
+      );
+      continue;
+    }
+    assert.ok(expected.result?.structuredContent, JSON.stringify(expected));
     assert.ok(actual.structuredContent, JSON.stringify(actual));
     assert.deepEqual(normalize(actual.structuredContent), normalize(expected.result.structuredContent), name);
     if (i === scheduleIndex) {

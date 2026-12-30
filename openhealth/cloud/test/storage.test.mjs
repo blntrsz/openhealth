@@ -85,6 +85,35 @@ export class StorageProbe extends TenantStore {
     return { inserted, result };
   }
 
+  workoutRecord(person, requestId, workout, now) {
+    return this.run(() => this.dispatch(person, "record_workout", { requestId, workout }, now));
+  }
+  workoutCorrect(person, requestId, id, revision, workout, now) {
+    return this.run(() => this.dispatch(person, "correct_workout", {
+      requestId, id, revision, workout,
+    }, now));
+  }
+  workoutList(person, args = {}) {
+    return this.tool(person, "list_workouts", args);
+  }
+  workoutHistory(person, args = {}) {
+    return this.tool(person, "workout_history", args);
+  }
+  failAfterWorkoutInsert(person, requestId, workout, now) {
+    const sql = this.ctx.storage.sql;
+    let inserted = false;
+    const dispatch = createStore({
+      exec(statement, ...args) {
+        if (inserted) throw new Error("Injected failure reading workout insert receipt");
+        const result = sql.exec(statement, ...args);
+        if (statement.startsWith("INSERT OR IGNORE INTO workout_events")) inserted = true;
+        return result;
+      },
+    });
+    const result = this.run(() => dispatch(person, "record_workout", { requestId, workout }, now));
+    return { inserted, result };
+  }
+
   weightLog(person, kg, now) {
     return this.run(() => this.dispatch(person, "weight.log", { kg }, now));
   }
@@ -371,4 +400,197 @@ test("medication storage uses integer time columns, rolls back failed inserts an
   assert.equal(bodies[1].name, "Synthetic Storage Med v2");
   assert.equal(bodies[1].revision, 2);
   assert.deepEqual((await stub.medHistory(person, {})).value.items, []);
+});
+
+test("workout storage uses integer time columns, rolls back failed inserts and maps errors", async (t) => {
+  const { mf, stub } = await createProbe();
+  t.after(async () => { await mf.dispose(); });
+
+  const columns = await stub.sql("PRAGMA table_info(workout_events)");
+  for (const key of ["seq", "person_seq", "revision", "recorded_ns", "retracted"]) {
+    assert.equal(columns.find((column) => column.name === key).type, "INTEGER", key);
+  }
+  for (const key of ["person", "request", "command", "entity", "day", "body"]) {
+    assert.equal(columns.find((column) => column.name === key).type, "TEXT", key);
+  }
+
+  const simple = (name, day = "2026-07-01") => ({
+    day,
+    kind: "simple",
+    efforts: [{ type: "simple", name }],
+  });
+
+  await t.test("Wasm dispatch maps every workout error variant", async () => {
+    const person = "person-workout-errors";
+    const path = (extra = {}) => ({
+      day: "2026-07-01",
+      kind: "simple",
+      efforts: [{ type: "simple", name: "Synthetic valid" }],
+      ...extra,
+    });
+    const cases = [
+      ["InvalidInput", { requestId: " ", workout: simple("Synthetic") }],
+      ["InvalidDay", { requestId: "e-day", workout: path({ day: "2026-02-30" }) }],
+      ["InvalidTime", { requestId: "e-time", workout: path({ time: "24:00" }) }],
+      ["InvalidMeasurement", {
+        requestId: "e-measure",
+        workout: path({ measurements: { distanceM: -1 } }),
+      }],
+      ["InvalidEffort", {
+        requestId: "e-effort",
+        workout: {
+          day: "2026-07-01",
+          kind: "simple",
+          efforts: [{ type: "strength", name: "Synthetic", sets: [{ reps: 1 }] }],
+        },
+      }],
+      ["InvalidLoad", {
+        requestId: "e-load",
+        workout: {
+          day: "2026-07-01",
+          kind: "strength",
+          efforts: [{
+            type: "strength",
+            name: "Synthetic",
+            sets: [{ reps: 1, load: { type: "external" } }],
+          }],
+        },
+      }],
+    ];
+    for (const [code, args] of cases) {
+      const result = await stub.workoutRecord(person, args.requestId, args.workout, 1700000000000);
+      assert.deepEqual(result, { ok: false, error: code }, JSON.stringify(args));
+    }
+    const recorded = await stub.workoutRecord(
+      person,
+      "workout-errors-ok",
+      simple("Synthetic error base"),
+      1700000000001,
+    );
+    assert.equal(recorded.ok, true, JSON.stringify(recorded));
+    const id = recorded.value.id;
+    const conflict = await stub.workoutRecord(
+      person,
+      "workout-errors-ok",
+      simple("Synthetic different"),
+      1700000000002,
+    );
+    assert.deepEqual(conflict, { ok: false, error: "Conflict" });
+    assert.deepEqual(
+      await stub.workoutCorrect(person, "e-stale", id, 9, simple("Synthetic stale"), 1700000000003),
+      { ok: false, error: "Conflict" },
+    );
+    assert.deepEqual(await stub.workoutHistory(person, { id: "999" }), { ok: false, error: "NotFound" });
+    assert.deepEqual(await stub.workoutHistory(person, { cursor: "999" }), { ok: false, error: "InvalidCursor" });
+    assert.deepEqual(await stub.workoutList(person, { day: "2026-07-01", cursor: "999" }), {
+      ok: false, error: "InvalidCursor",
+    });
+    assert.deepEqual(await stub.workoutList(person, { day: "2026-07-01", limit: 101 }), {
+      ok: false, error: "InvalidInput",
+    });
+  });
+
+  await t.test("failed insert rolls back workout history and leaves no partial revision", async () => {
+    const person = "person-workout-rollback";
+    const failed = await stub.failAfterWorkoutInsert(
+      person,
+      "workout-rollback",
+      simple("Synthetic rolled back"),
+      1700000000123,
+    );
+    assert.equal(failed.inserted, true);
+    assert.deepEqual(failed.result, { ok: false, error: "Storage" });
+    assert.equal(
+      Number((await stub.sql("SELECT COUNT(*) AS n FROM workout_events WHERE person=?", [person]))[0].n),
+      0,
+    );
+    assert.deepEqual((await stub.workoutHistory(person, {})).value.items, []);
+  });
+
+  await t.test("workout numbers, revisions and high sequence cursors stay exact", async () => {
+    const person = "person-workout-storage";
+    const workout = {
+      day: "2026-07-02",
+      time: "18:00",
+      kind: "strength",
+      measurements: { durationSeconds: 3600, distanceM: 1234.5, caloriesKcal: 321.25 },
+      efforts: [{
+        type: "strength",
+        name: "Synthetic deadlift",
+        sets: [{ reps: 5, distanceM: 12.5, load: { type: "external", kg: 100.25 } }],
+      }],
+    };
+    const first = await stub.workoutRecord(person, "workout-a", workout, 1700000000200);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const firstId = first.value.id;
+    assert.equal(firstId, "1");
+    assert.deepEqual(first.value, {
+      id: firstId,
+      revision: 1,
+      retracted: false,
+      workout: {
+        day: "2026-07-02",
+        time: "18:00",
+        kind: "strength",
+        measurements: {
+          durationSeconds: 3600,
+          distanceM: "1234.5",
+          caloriesKcal: "321.25",
+        },
+        efforts: [{
+          type: "strength",
+          name: "Synthetic deadlift",
+          sets: [{ reps: 5, distanceM: "12.5", load: { type: "external", kg: "100.25" } }],
+        }],
+      },
+    });
+    const corrected = await stub.workoutCorrect(
+      person,
+      "workout-a-correct",
+      firstId,
+      1,
+      { ...workout, notes: "Synthetic corrected" },
+      1700000000300,
+    );
+    assert.equal(corrected.ok, true, JSON.stringify(corrected));
+    assert.equal(corrected.value.revision, 2);
+    assert.equal(corrected.value.workout.measurements.distanceM, "1234.5");
+
+    const second = await stub.workoutRecord(person, "workout-b", simple("Synthetic second", "2026-07-02"), 1700000000400);
+    assert.equal(second.ok, true, JSON.stringify(second));
+    const secondId = second.value.id;
+    const rowTypes = await stub.sql(
+      "SELECT typeof(seq) AS seq, typeof(person_seq) AS person_seq, typeof(revision) AS revision, typeof(recorded_ns) AS recorded_type, typeof(retracted) AS retracted FROM workout_events WHERE person=? ORDER BY person_seq",
+      [person],
+    );
+    assert.ok(rowTypes.every((row) =>
+      row.seq === "integer" && row.person_seq === "integer"
+      && row.revision === "integer"
+      && row.recorded_type === "integer" && row.retracted === "integer"));
+
+    const highA = "9007199254740993";
+    const highB = "9223372036854775800";
+    await stub.sql(
+      "UPDATE workout_events SET person_seq=CAST(? AS INTEGER) WHERE person=? AND entity=? AND revision=2",
+      [highA, person, firstId],
+    );
+    await stub.sql(
+      "UPDATE workout_events SET person_seq=CAST(? AS INTEGER) WHERE person=? AND entity=? AND revision=1",
+      [highB, person, secondId],
+    );
+    const page1 = await stub.workoutHistory(person, { limit: 1, includeRetracted: true });
+    assert.equal(page1.ok, true, JSON.stringify(page1));
+    assert.equal(page1.value.items[0].id, secondId);
+    assert.ok(page1.value.nextCursor.endsWith(":" + highB));
+    const page2 = await stub.workoutHistory(person, { limit: 1, cursor: page1.value.nextCursor });
+    assert.equal(page2.ok, true, JSON.stringify(page2));
+    assert.equal(page2.value.items[0].id, firstId);
+    assert.equal(page2.value.items[0].revision, 2);
+    assert.ok(page2.value.nextCursor.endsWith(":" + highA));
+    const page3 = await stub.workoutHistory(person, { limit: 1, cursor: page2.value.nextCursor });
+    assert.equal(page3.ok, true, JSON.stringify(page3));
+    assert.equal(page3.value.items[0].id, firstId);
+    assert.equal(page3.value.items[0].revision, 1);
+    assert.equal(page3.value.nextCursor, null);
+  });
 });

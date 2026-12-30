@@ -39,7 +39,8 @@ test "preview needs no database and only exposes settings and assets" {
 
 test "dashboard only reads the configured person's current records" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"),
-        core.Lab.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), Profile("a"), Dashboard("/", "/prefs") } {
+        core.Lab.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db"),
+        Profile("a"), Dashboard("/", "/prefs") } {
         let w = core.weight.Weight.log("a", 68.0)?
         let _ = core.weight.Weight.adjust("a", w.id, 69.0)?
         let _ = core.weight.Weight.log("b", 77.0)?
@@ -56,9 +57,65 @@ test "dashboard only reads the configured person's current records" {
     }
 }
 
+test "workout view serves the configured person's active daily records in recorded order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/workout-web.db"), core.Meal.Sqlite("/workout-web.db"),
+        core.Lab.Sqlite("/workout-web.db"), core.Medication.Sqlite("/workout-web.db"),
+        core.Workout.Sqlite("/workout-web.db"), Profile("a"), Dashboard("/", "/prefs") } {
+        let first = std.json.decode<core.Workout.Entry>(r#"{
+            "day":"2026-12-27","time":"07:30","kind":"strength","notes":"Synthetic notes",
+            "measurements":{"durationSeconds":2520,"caloriesKcal":"320"},
+            "efforts":[{"type":"strength","name":"Synthetic squat","sets":[
+                {"reps":5,"load":{"type":"external","kg":"80"}},
+                {"reps":3,"load":{"type":"added","kg":"10"}}
+            ]}]
+        }"#)?
+        let second = std.json.decode<core.Workout.Entry>(r#"{
+            "day":"2026-12-27","kind":"cardio",
+            "efforts":[{"type":"cardio","name":"Synthetic row","measurements":{"durationSeconds":600,"distanceM":"2000"}}]
+        }"#)?
+        let other_day = std.json.decode<core.Workout.Entry>(r#"{
+            "day":"2026-12-28","kind":"simple","efforts":[{"type":"simple","name":"Synthetic walk"}]
+        }"#)?
+        let other_person = std.json.decode<core.Workout.Entry>(r#"{
+            "day":"2026-12-27","kind":"simple","efforts":[{"type":"simple","name":"Synthetic other person"}]
+        }"#)?
+        let _ = core.Workout.write("a", "req-first", core.Workout.Change.Log { workout: first })?
+        let _ = core.Workout.write("a", "req-second", core.Workout.Change.Log { workout: second })?
+        let _ = core.Workout.write("a", "req-other-day", core.Workout.Change.Log { workout: other_day })?
+        let _ = core.Workout.write("b", "req-other-person", core.Workout.Change.Log { workout: other_person })?
+
+        let .Text(body) = post(r#"{"view":"workouts","start":"2026-12-27"}"#).body else { assert false; return }
+        let page = std.json.decode<core.Workout.Page>(body)?
+        assert page.items.len() == 2
+        assert page.next_cursor.is_none()
+        let .Some(one) = page.items[0].workout.clone() else { assert false; return }
+        let .Some(two) = page.items[1].workout.clone() else { assert false; return }
+        assert one.kind == .Strength
+        assert one.time == .Some("07:30")
+        assert two.kind == .Cardio
+        let .Strength { name, sets } = one.efforts[0] else { assert false; return }
+        assert name == "Synthetic squat"
+        assert sets.len() == 2
+        let .Some(load) = sets[0].load else { assert false; return }
+        assert load.kind == .External
+        assert load.kg.is_some()
+        assert two.efforts[0] is .Cardio { .. }
+
+        let .Text(empty_body) = post(r#"{"view":"workouts","start":"2026-12-26"}"#).body else { assert false; return }
+        assert std.json.decode<core.Workout.Page>(empty_body)?.items.is_empty()
+        assert post(r#"{"view":"workouts"}"#).status == 400
+        assert post(r#"{"view":"workouts","start":"2026-12-27","cursor":"bogus"}"#).status == 400
+        assert post(r#"{"view":"workouts","start":"bad"}"#).status == 400
+        assert post(r#"{"view":"workouts","start":"2026-12-27","personId":"b"}"#).status == 400
+        let .Text(other_body) = post(r#"{"view":"workouts","start":"2026-12-27"}"#).body else { assert false; return }
+        assert !other_body.contains("Synthetic other person")
+    }
+}
+
 test "medication views serve the configured person's synthetic records" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"),
-        core.Lab.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), Profile("a"), Dashboard("/", "/prefs") } {
+        core.Lab.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), core.Workout.Sqlite("/medication.db"),
+        Profile("a"), Dashboard("/", "/prefs") } {
         std.sys.Clock.Test.advance(std.time.seconds(1781524800))
         let regimen = std.json.decode<core.Medication.Regimen>(r#"{
             "name":"Synthetic daily supplement",
@@ -145,7 +202,8 @@ test "medication views serve the configured person's synthetic records" {
 
 test "medication views are empty for a person with no records" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/empty-medication.db"), core.Meal.Sqlite("/empty-medication.db"),
-        core.Lab.Sqlite("/empty-medication.db"), core.Medication.Sqlite("/empty-medication.db"), Profile("nobody"), Dashboard("/", "/prefs") } {
+        core.Lab.Sqlite("/empty-medication.db"), core.Medication.Sqlite("/empty-medication.db"),
+        core.Workout.Sqlite("/empty-medication.db"), Profile("nobody"), Dashboard("/", "/prefs") } {
         std.sys.Clock.Test.advance(std.time.seconds(1781524800))
         let .Text(meds_body) = post(r#"{"view":"medications"}"#).body else { assert false; return }
         assert std.json.decode<core.Medication.RegimenList>(meds_body)?.items.is_empty()

@@ -143,6 +143,22 @@ priv fn medication_error_name(error: core.Medication.Error) -> str {
     }
 }
 
+priv fn workout_error_name(error: core.Workout.Error) -> str {
+    match error {
+        .InvalidInput => "InvalidInput"
+        .InvalidDay => "InvalidDay"
+        .InvalidTime => "InvalidTime"
+        .InvalidMeasurement => "InvalidMeasurement"
+        .InvalidEffort => "InvalidEffort"
+        .InvalidLoad => "InvalidLoad"
+        .InvalidCursor => "InvalidCursor"
+        .TooLarge => "TooLarge"
+        .NotFound => "NotFound"
+        .Conflict => "Conflict"
+        .Storage => "Storage"
+    }
+}
+
 priv fn run_weight_validate(input: [u8]) -> str {
     let request = match decode_input<WeightInput>(input) {
         .Ok(value) => value,

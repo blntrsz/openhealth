@@ -1,0 +1,315 @@
+namespace openhealth.mcp
+
+priv fn workout_person_id(lang: Lang) -> str {
+    let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Person identifier that owns the record.",
+        "A rekord tulajdonosának személyazonosítója.",
+    ))
+}
+
+priv fn workout_request_id(lang: Lang) -> str {
+    let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Required replay key. Identical retries return the original receipt.",
+        "Kötelező kulcs az ismételt kérések azonosításához. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.",
+    ))
+}
+
+priv fn workout_id(lang: Lang) -> str {
+    let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Workout identifier returned by record_workout.",
+        "A record_workout által visszaadott edzésazonosító.",
+    ))
+}
+
+priv fn workout_revision(lang: Lang) -> str {
+    let s = r#"{"type":"integer","minimum":1,"description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Current revision for optimistic concurrency.",
+        "Aktuális verzió az egyidejű módosítások ellenőrzéséhez.",
+    ))
+}
+
+priv fn workout_reason(lang: Lang) -> str {
+    let s = r#"{"type":"string","description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Optional reason for the correction or retraction.",
+        "A javítás vagy visszavonás indoka. Nem kötelező.",
+    ))
+}
+
+priv fn workout_day(lang: Lang) -> str {
+    let s = r#"{"type":"string","format":"date","description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Workout local date in YYYY-MM-DD format.",
+        "Az edzés helyi dátuma YYYY-MM-DD formátumban.",
+    ))
+}
+
+priv fn workout_cursor(lang: Lang) -> str {
+    let s = r#"{"type":"string","description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Opaque nextCursor returned by the previous page.",
+        "Az előző oldal által visszaadott átlátszatlan nextCursor.",
+    ))
+}
+
+priv fn workout_limit(lang: Lang) -> str {
+    let s = r#"{"type":"integer","minimum":1,"maximum":100,"default":25,"description":"__DESC__"}"#
+    s.replace("__DESC__", lang.pick(
+        "Maximum workouts per page (1-100). Defaults to 25.",
+        "Az edzések maximális száma oldalanként (1–100). Alapérték: 25.",
+    ))
+}
+
+priv fn workout_quantity(description: str) -> str {
+    let s = r#"{"description":"__DESC__","oneOf":[{"type":"number","exclusiveMinimum":0},{"type":"string","minLength":1}]}"#
+    s.replace("__DESC__", description)
+}
+
+priv fn workout_measurements(lang: Lang) -> str {
+    let s = r#"{"type":"object","additionalProperties":false,"properties":{
+        "durationSeconds":{"type":"integer","minimum":1,"description":"__DURATION__"},
+        "distanceM":__DISTANCE__,
+        "avgHeartRateBpm":{"type":"integer","minimum":1,"description":"__HEART__"},
+        "caloriesKcal":__CALORIES__
+    }}"#
+    s = s.replace("__DURATION__", lang.pick(
+        "Optional positive duration in seconds.",
+        "Opcionális pozitív időtartam másodpercben.",
+    ))
+    s = s.replace("__DISTANCE__", workout_quantity(lang.pick(
+        "Optional positive distance in meters.",
+        "Opcionális pozitív távolság méterben.",
+    )))
+    s = s.replace("__HEART__", lang.pick(
+        "Average heart rate in beats per minute.",
+        "Átlagos pulzusszám percenkénti ütésben.",
+    ))
+    s.replace("__CALORIES__", workout_quantity(lang.pick(
+        "Energy in kilocalories.",
+        "Energia kilokalóriában.",
+    )))
+}
+
+priv fn workout_load(lang: Lang) -> str {
+    let kg = workout_quantity(lang.pick(
+        "Positive load in kilograms. Required unless load type is bodyweight.",
+        "Pozitív terhelés kilogrammban. A bodyweight típus kivételével kötelező.",
+    ))
+    let s = r#"{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+            "type":{"const":"bodyweight","description":"__BODYWEIGHT__"}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type","kg"],"properties":{
+            "type":{"const":"external","description":"__EXTERNAL__"},"kg":__KG__
+        }},
+        {"type":"object","additionalProperties":false,"required":["type","kg"],"properties":{
+            "type":{"const":"added","description":"__ADDED__"},"kg":__KG__
+        }},
+        {"type":"object","additionalProperties":false,"required":["type","kg"],"properties":{
+            "type":{"const":"assisted","description":"__ASSISTED__"},"kg":__KG__
+        }}
+    ]}"#
+    s = s.replace("__BODYWEIGHT__", lang.pick(
+        "Bodyweight load without added or external resistance.",
+        "Testsúlyterhelés külső vagy hozzáadott ellenállás nélkül.",
+    ))
+    s = s.replace("__EXTERNAL__", lang.pick(
+        "External load in kilograms.",
+        "Külső terhelés kilogrammban.",
+    ))
+    s = s.replace("__ADDED__", lang.pick(
+        "Added load in kilograms on a bodyweight movement.",
+        "Testsúlygyakorlathoz hozzáadott terhelés kilogrammban.",
+    ))
+    s = s.replace("__ASSISTED__", lang.pick(
+        "Assisted load in kilograms that reduces resistance.",
+        "Az ellenállást csökkentő támogató terhelés kilogrammban.",
+    ))
+    s.replace("__KG__", kg)
+}
+
+priv fn workout_set(lang: Lang) -> str {
+    let load = workout_load(lang)
+    let s = r#"{"type":"object","additionalProperties":false,"properties":{
+        "reps":{"type":"integer","minimum":1,"description":"__REPS__"},
+        "durationSeconds":{"type":"integer","minimum":1,"description":"__DURATION__"},
+        "distanceM":__DISTANCE__,
+        "load":__LOAD__
+    }}"#
+    s = s.replace("__REPS__", lang.pick(
+        "Optional positive repetition count.",
+        "Opcionális pozitív ismétlésszám.",
+    ))
+    s = s.replace("__DURATION__", lang.pick(
+        "Optional positive duration in seconds.",
+        "Opcionális pozitív időtartam másodpercben.",
+    ))
+    s = s.replace("__DISTANCE__", workout_quantity(lang.pick(
+        "Optional positive distance in meters.",
+        "Opcionális pozitív távolság méterben.",
+    )))
+    s.replace("__LOAD__", load)
+}
+
+priv fn workout_effort(lang: Lang) -> str {
+    let name = r#"{"type":"string","minLength":1,"description":"__NAME__"}"#
+        .replace("__NAME__", lang.pick(
+            "Name of the exercise or activity.",
+            "A gyakorlat vagy tevékenység neve.",
+        ))
+    let measurements = workout_measurements(lang)
+    let sets = r#"{"type":"array","minItems":1,"maxItems":100,"description":"__SETS__","items":__SET__}"#
+        .replace("__SETS__", lang.pick(
+            "Strength sets in submitted order (1-100).",
+            "Erőnléti sorozatok a megadott sorrendben (1–100).",
+        ))
+        .replace("__SET__", workout_set(lang))
+    let s = r#"{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["type","name"],"properties":{
+            "type":{"const":"simple"},"name":__NAME__
+        }},
+        {"type":"object","additionalProperties":false,"required":["type","name"],"properties":{
+            "type":{"const":"cardio"},"name":__NAME__,"measurements":__MEASUREMENTS__
+        }},
+        {"type":"object","additionalProperties":false,"required":["type","name","sets"],"properties":{
+            "type":{"const":"strength"},"name":__NAME__,"sets":__SETS__
+        }}
+    ]}"#
+    s = s.replace("__NAME__", name)
+    s = s.replace("__MEASUREMENTS__", measurements)
+    s.replace("__SETS__", sets)
+}
+
+priv fn workout_entry(lang: Lang) -> str {
+    let day = workout_day(lang)
+    let time = r#"{"type":"string","description":"__DESC__"}"#
+        .replace("__DESC__", lang.pick(
+            "Optional local time in 24-hour HH:MM or HH:MM:SS format.",
+            "Opcionális helyi időpont 24 órás HH:MM vagy HH:MM:SS formátumban.",
+        ))
+    let kind = r#"{"enum":["simple","strength","cardio","mixed"],"description":"__DESC__"}"#
+        .replace("__DESC__", lang.pick(
+            "Workout kind: simple, strength, cardio or mixed. Mixed requires at least two effort types.",
+            "Edzés típusa: simple, strength, cardio vagy mixed. A mixed legalább két erőfeszítéstípust igényel.",
+        ))
+    let notes = r#"{"type":"string","description":"__DESC__"}"#
+        .replace("__DESC__", lang.pick(
+            "Optional notes preserved as recorded.",
+            "Opcionális, változtatás nélkül megőrzött megjegyzések.",
+        ))
+    let measurements = workout_measurements(lang)
+    let efforts = r#"{"type":"array","minItems":1,"maxItems":100,"description":"__DESC__","items":__ITEM__}"#
+        .replace("__DESC__", lang.pick(
+            "Ordered efforts (1-100).",
+            "Sorrendben megadott erőfeszítések (1–100).",
+        ))
+        .replace("__ITEM__", workout_effort(lang))
+    let s = r#"{"type":"object","additionalProperties":false,"required":["day","kind","efforts"],"properties":{
+        "day":__DAY__,
+        "time":__TIME__,
+        "kind":__KIND__,
+        "notes":__NOTES__,
+        "measurements":__MEASUREMENTS__,
+        "efforts":__EFFORTS__
+    }}"#
+    s = s.replace("__DAY__", day)
+    s = s.replace("__TIME__", time)
+    s = s.replace("__KIND__", kind)
+    s = s.replace("__NOTES__", notes)
+    s = s.replace("__MEASUREMENTS__", measurements)
+    s.replace("__EFFORTS__", efforts)
+}
+
+priv fn workout_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+    let raw = r#"{"type":"object","additionalProperties":false,"required":__REQUIRED__,"properties":{__FIELDS__}}"#
+    mcp.Schema.parse(raw.replace("__REQUIRED__", required).replace("__FIELDS__", fields))?
+}
+
+priv fn add_workout_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+    let person = workout_person_id(lang)
+    let request = workout_request_id(lang)
+    let id = workout_id(lang)
+    let revision = workout_revision(lang)
+    let reason = workout_reason(lang)
+    let day = workout_day(lang)
+    let cursor = workout_cursor(lang)
+    let limit = workout_limit(lang)
+    let entry = workout_entry(lang)
+
+    let record_fields = r#""personId":__PERSON__,"requestId":__REQUEST__,"workout":__WORKOUT__"#
+        .replace("__PERSON__", person)
+        .replace("__REQUEST__", request)
+        .replace("__WORKOUT__", entry)
+    let correct_fields = r#""personId":__PERSON__,"requestId":__REQUEST__,"id":__ID__,"revision":__REVISION__,"workout":__WORKOUT__,"reason":__REASON__"#
+        .replace("__PERSON__", person)
+        .replace("__REQUEST__", request)
+        .replace("__ID__", id)
+        .replace("__REVISION__", revision)
+        .replace("__WORKOUT__", entry)
+        .replace("__REASON__", reason)
+    let retract_fields = r#""personId":__PERSON__,"requestId":__REQUEST__,"id":__ID__,"revision":__REVISION__,"reason":__REASON__"#
+        .replace("__PERSON__", person)
+        .replace("__REQUEST__", request)
+        .replace("__ID__", id)
+        .replace("__REVISION__", revision)
+        .replace("__REASON__", reason)
+    let review_fields = r#""personId":__PERSON__,"day":__DAY__,"cursor":__CURSOR__,"limit":__LIMIT__"#
+        .replace("__PERSON__", person)
+        .replace("__DAY__", day)
+        .replace("__CURSOR__", cursor)
+        .replace("__LIMIT__", limit)
+    let history_fields = r#""personId":__PERSON__,"id":__ID__,"includeRetracted":{"type":"boolean","default":true,"description":"__INCLUDE__"},"cursor":__CURSOR__,"limit":__LIMIT__"#
+        .replace("__PERSON__", person)
+        .replace("__ID__", id)
+        .replace("__INCLUDE__", lang.pick(
+            "Include retracted workouts when true. Defaults to true.",
+            "Ha true, a visszavont edzéseket is tartalmazza. Alapérték: true.",
+        ))
+        .replace("__CURSOR__", cursor)
+        .replace("__LIMIT__", limit)
+
+    tools.push(mcp.Tool.new(
+        "record_workout",
+        lang.pick(
+            "Record one completed workout. Use requestId as the replay key. Identical retries return the original receipt.",
+            "Rögzíts egy befejezett edzést. Az ismételt kérések azonosítására használd a requestId értékét. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.",
+        ),
+        workout_schema(r#"["personId","requestId","workout"]"#, record_fields)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "correct_workout",
+        lang.pick(
+            "Replace a workout using its current revision. Give a new requestId for each distinct write.",
+            "Teljes edzés cseréje az aktuális revízió használatával. Minden különböző íráshoz adj meg új requestId-t.",
+        ),
+        workout_schema(r#"["personId","requestId","id","revision","workout"]"#, correct_fields)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "retract_workout",
+        lang.pick(
+            "Retract a workout using its current revision and preserve its event history. Identical requestId retries return the original receipt.",
+            "Edzés visszavonása az aktuális revízióval, az eseményelőzmények megőrzésével. Azonos requestId esetén az eredeti visszaigazolást kapod vissza.",
+        ),
+        workout_schema(r#"["personId","requestId","id","revision"]"#, retract_fields)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "list_workouts",
+        lang.pick(
+            "List active workouts for one local day in recorded order. Pass nextCursor as cursor for the next page.",
+            "Aktív edzések listázása egy helyi napra a rögzítés sorrendjében. A következő oldalhoz add át a nextCursor értékét cursor paraméterként.",
+        ),
+        workout_schema(r#"["personId","day"]"#, review_fields)?,
+    ))
+    tools.push(mcp.Tool.new(
+        "workout_history",
+        lang.pick(
+            "List workout revisions newest first with optional id and retraction filters. Pass nextCursor as cursor for the next page.",
+            "Edzésrevíziók listázása a legfrissebbel kezdve, opcionális azonosító- és visszavonásszűrővel. A következő oldalhoz add át a nextCursor értékét cursor paraméterként.",
+        ),
+        workout_schema(r#"["personId"]"#, history_fields)?,
+    ))
+}

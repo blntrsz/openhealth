@@ -3559,5 +3559,783 @@ export const toolSchemas = [
         }
       }
     }
+  },
+  {
+    "name": "record_workout",
+    "description": "Record one completed workout. Use requestId as the replay key. Identical retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "workout"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "workout": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "day",
+            "kind",
+            "efforts"
+          ],
+          "properties": {
+            "day": {
+              "type": "string",
+              "format": "date",
+              "description": "Workout local date in YYYY-MM-DD format."
+            },
+            "time": {
+              "type": "string",
+              "description": "Optional local time in 24-hour HH:MM or HH:MM:SS format."
+            },
+            "kind": {
+              "enum": [
+                "simple",
+                "strength",
+                "cardio",
+                "mixed"
+              ],
+              "description": "Workout kind: simple, strength, cardio or mixed. Mixed requires at least two effort types."
+            },
+            "notes": {
+              "type": "string",
+              "description": "Optional notes preserved as recorded."
+            },
+            "measurements": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "durationSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Optional positive duration in seconds."
+                },
+                "distanceM": {
+                  "description": "Optional positive distance in meters.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                },
+                "avgHeartRateBpm": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Average heart rate in beats per minute."
+                },
+                "caloriesKcal": {
+                  "description": "Energy in kilocalories.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                }
+              }
+            },
+            "efforts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Ordered efforts (1-100).",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "simple"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "cardio"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      },
+                      "measurements": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "durationSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional positive duration in seconds."
+                          },
+                          "distanceM": {
+                            "description": "Optional positive distance in meters.",
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            ]
+                          },
+                          "avgHeartRateBpm": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Average heart rate in beats per minute."
+                          },
+                          "caloriesKcal": {
+                            "description": "Energy in kilocalories.",
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name",
+                      "sets"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "strength"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      },
+                      "sets": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "description": "Strength sets in submitted order (1-100).",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "reps": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "description": "Optional positive repetition count."
+                            },
+                            "durationSeconds": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "description": "Optional positive duration in seconds."
+                            },
+                            "distanceM": {
+                              "description": "Optional positive distance in meters.",
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              ]
+                            },
+                            "load": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "bodyweight",
+                                      "description": "Bodyweight load without added or external resistance."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "external",
+                                      "description": "External load in kilograms."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "added",
+                                      "description": "Added load in kilograms on a bodyweight movement."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "assisted",
+                                      "description": "Assisted load in kilograms that reduces resistance."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "correct_workout",
+    "description": "Replace a workout using its current revision. Give a new requestId for each distinct write.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision",
+        "workout"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workout identifier returned by record_workout."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current revision for optimistic concurrency."
+        },
+        "workout": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "day",
+            "kind",
+            "efforts"
+          ],
+          "properties": {
+            "day": {
+              "type": "string",
+              "format": "date",
+              "description": "Workout local date in YYYY-MM-DD format."
+            },
+            "time": {
+              "type": "string",
+              "description": "Optional local time in 24-hour HH:MM or HH:MM:SS format."
+            },
+            "kind": {
+              "enum": [
+                "simple",
+                "strength",
+                "cardio",
+                "mixed"
+              ],
+              "description": "Workout kind: simple, strength, cardio or mixed. Mixed requires at least two effort types."
+            },
+            "notes": {
+              "type": "string",
+              "description": "Optional notes preserved as recorded."
+            },
+            "measurements": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "durationSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Optional positive duration in seconds."
+                },
+                "distanceM": {
+                  "description": "Optional positive distance in meters.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                },
+                "avgHeartRateBpm": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Average heart rate in beats per minute."
+                },
+                "caloriesKcal": {
+                  "description": "Energy in kilocalories.",
+                  "oneOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                }
+              }
+            },
+            "efforts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Ordered efforts (1-100).",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "simple"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "cardio"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      },
+                      "measurements": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "durationSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional positive duration in seconds."
+                          },
+                          "distanceM": {
+                            "description": "Optional positive distance in meters.",
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            ]
+                          },
+                          "avgHeartRateBpm": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Average heart rate in beats per minute."
+                          },
+                          "caloriesKcal": {
+                            "description": "Energy in kilocalories.",
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0
+                              },
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "name",
+                      "sets"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "strength"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the exercise or activity."
+                      },
+                      "sets": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "description": "Strength sets in submitted order (1-100).",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "reps": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "description": "Optional positive repetition count."
+                            },
+                            "durationSeconds": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "description": "Optional positive duration in seconds."
+                            },
+                            "distanceM": {
+                              "description": "Optional positive distance in meters.",
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              ]
+                            },
+                            "load": {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "bodyweight",
+                                      "description": "Bodyweight load without added or external resistance."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "external",
+                                      "description": "External load in kilograms."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "added",
+                                      "description": "Added load in kilograms on a bodyweight movement."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "object",
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "type",
+                                    "kg"
+                                  ],
+                                  "properties": {
+                                    "type": {
+                                      "const": "assisted",
+                                      "description": "Assisted load in kilograms that reduces resistance."
+                                    },
+                                    "kg": {
+                                      "description": "Positive load in kilograms. Required unless load type is bodyweight.",
+                                      "oneOf": [
+                                        {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional reason for the correction or retraction."
+        }
+      }
+    }
+  },
+  {
+    "name": "retract_workout",
+    "description": "Retract a workout using its current revision and preserve its event history. Identical requestId retries return the original receipt.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required replay key. Identical retries return the original receipt."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workout identifier returned by record_workout."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current revision for optimistic concurrency."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional reason for the correction or retraction."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_workouts",
+    "description": "List active workouts for one local day in recorded order. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "day"
+      ],
+      "properties": {
+        "day": {
+          "type": "string",
+          "format": "date",
+          "description": "Workout local date in YYYY-MM-DD format."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25,
+          "description": "Maximum workouts per page (1-100). Defaults to 25."
+        }
+      }
+    }
+  },
+  {
+    "name": "workout_history",
+    "description": "List workout revisions newest first with optional id and retraction filters. Pass nextCursor as cursor for the next page.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workout identifier returned by record_workout."
+        },
+        "includeRetracted": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include retracted workouts when true. Defaults to true."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25,
+          "description": "Maximum workouts per page (1-100). Defaults to 25."
+        }
+      }
+    }
   }
 ];
