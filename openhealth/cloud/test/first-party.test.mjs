@@ -141,12 +141,25 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
     assert.equal(res.headers.get("location"), null);
   }
   assert.equal((await send(authorize() + "&client_id=opencode")).status, 400);
-  async function consent(decision = "allow") {
+  async function consentPage() {
     const page = await send(authorize(), { headers: browser });
     assert.equal(page.status, 200);
-    const proof = (await page.text()).match(/name="proof" value="([^"]+)"/)[1];
-    const headers = { Cookie: session + "; " + cookie(page), Origin: origin };
-    const result = await post(authorize(), { proof, decision }, headers);
+    const html = await page.text();
+    const fields = Object.create(null);
+    for (const input of html.match(/<input\b[^>]*>/g) ?? []) {
+      if (!/type="hidden"/.test(input)) continue;
+      const name = input.match(/name="([^"]+)"/)?.[1];
+      const value = input.match(/value="([^"]*)"/)?.[1];
+      if (name !== undefined && value !== undefined) fields[name] = value;
+    }
+    assert.ok(fields.proof, html);
+    const pageCookie = cookie(page);
+    return { html, fields, pageCookie, nonce: pageCookie.split("=")[1] };
+  }
+  async function consent(decision = "allow") {
+    const { fields, pageCookie } = await consentPage();
+    const headers = { Cookie: session + "; " + pageCookie, Origin: origin };
+    const result = await post(authorize(), { ...fields, decision }, headers);
     assert.equal(result.status, 303, await result.text());
     const location = new URL(result.headers.get("location"));
     assert.equal(location.origin + location.pathname, redirect);
@@ -156,6 +169,23 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
   assert.equal((await post(authorize(), { decision: "allow" }, browser)).status, 403);
   assert.equal((await post(authorize(), { decision: "allow" }, { ...browser, Origin: origin })).status, 403);
   assert.equal((await consent("deny")).get("error"), "access_denied");
+  {
+    const { fields, pageCookie, nonce } = await consentPage();
+    const familyCount = await d1.prepare("SELECT count(*) AS n FROM oauth_families").first();
+    const legacyProof = createHash("sha256")
+      .update(JSON.stringify([nonce, email, origin + authorize()]))
+      .digest("base64url");
+    const stale = await post(
+      authorize(),
+      { ...fields, proof: legacyProof, decision: "allow" },
+      { Cookie: session + "; " + pageCookie, Origin: origin },
+    );
+    assert.equal(stale.status, 303, await stale.text());
+    const location = new URL(stale.headers.get("location"), origin);
+    assert.equal(location.pathname + location.search, authorize());
+    assert.equal(location.searchParams.get("code"), null);
+    assert.equal((await d1.prepare("SELECT count(*) AS n FROM oauth_families").first()).n, familyCount.n);
+  }
   const grant = (await consent()).get("code");
   for (const bad of [
     { code_verifier: "z".repeat(43) },

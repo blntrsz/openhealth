@@ -11,6 +11,7 @@ const CALLBACK = "http://127.0.0.1:19876/callback";
 const RESOURCE_METADATA = "/.well-known/oauth-protected-resource/mcp";
 const OPAQUE = /^[A-Za-z0-9_-]{43}$/;
 const FORM = "application/x-www-form-urlencoded";
+const CONSENT_PROOF_VERSION = 2;
 const invalid = (error = "invalid_request") => json({ error }, 400);
 
 function fields(params, allowed) {
@@ -82,9 +83,11 @@ async function authorize(request, env, url) {
     return redirect("/?authorize=" + encodeURIComponent(url.pathname + url.search));
   }
 
-  // Bind the confirmation to the exact request, user and a short-lived
-  // browser nonce. Opening a second prompt invalidates the first.
-  const proof = (nonce) => digest(JSON.stringify([nonce, email, url.href]));
+  // Bind the confirmation to the exact request, user, consent version and a
+  // short-lived browser nonce. Opening a second prompt invalidates the first.
+  const proof = (nonce) =>
+    digest(JSON.stringify([CONSENT_PROOF_VERSION, nonce, email, url.href]));
+  const legacyProof = (nonce) => digest(JSON.stringify([nonce, email, url.href]));
   if (request.method === "GET") {
     const hu = (await getLanguage(env.REGISTRY, email)) === "hu";
     const nonce = secret();
@@ -95,7 +98,7 @@ async function authorize(request, env, url) {
       <title>${hu ? "Az OpenCode csatlakoztatása" : "Connect OpenCode"} · OpenHealth</title><link rel="stylesheet" href="/app.css">
       <main class="wrap"><div id="auth"><section class="authcard">
       <p class="authKicker">OpenHealth · ${label}</p><h1>${hu ? "Csatlakoztatod az OpenCode-ot?" : "Connect OpenCode?"}</h1>
-      <p class="authText">${hu ? "Az OpenCode legfeljebb 24 órán át olvashatja és módosíthatja az egészségügyi adatokat minden olyan profilban, amelyhez hozzáférsz. Csak akkor engedélyezd, ha te kezdeményezted a csatlakozást ezen az eszközön." : "OpenCode will be able to read and change health records in every profile you can access for up to 24 hours. Approve only if you started this connection on this device."}</p>
+      <p class="authText">${hu ? "Az OpenCode minden olyan profilban, amelyhez hozzáférsz, olvashatja és módosíthatja az egészségügyi adatokat. Ez a kapcsolat nem jár le automatikusan; a hozzáférés visszavonásáig aktív marad. Csak akkor engedélyezd, ha te kezdeményezted a csatlakozást ezen az eszközön." : "OpenCode will be able to read and change health records in every profile you can access. This connection does not expire automatically; it stays active until access is revoked. Approve only if you started this connection on this device."}</p>
       <form method="post"><input type="hidden" name="proof" value="${await proof(nonce)}">
       <button class="authPrimary" name="decision" value="allow">${hu ? "Hozzáférés engedélyezése" : "Allow access"}</button>
       <button class="action" name="decision" value="deny">${hu ? "Mégse" : "Cancel"}</button></form>
@@ -114,7 +117,15 @@ async function authorize(request, env, url) {
   }
   const nonce = request.headers.get("Cookie")?.match(/(?:^|;\s*)__Host-oh-consent=([\w-]{43})(?:;|$)/)?.[1];
   const body = fields(new URLSearchParams(await readText(request, FORM)), ["proof", "decision"]);
-  if (!nonce || !body || !["allow", "deny"].includes(body.decision) || body.proof !== (await proof(nonce))) {
+  if (!nonce || !body || !["allow", "deny"].includes(body.decision)) {
+    return json({ error: "access_denied" }, 403);
+  }
+  if (body.proof !== (await proof(nonce))) {
+    // Refresh a consent page issued before the proof was versioned instead of
+    // honoring its stale 24-hour wording. Any other mismatch is rejected.
+    if (body.proof === (await legacyProof(nonce))) {
+      return redirect(url.pathname + url.search);
+    }
     return json({ error: "access_denied" }, 403);
   }
   const callback = new URL(CALLBACK);

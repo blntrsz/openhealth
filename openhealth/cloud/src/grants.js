@@ -2,23 +2,88 @@ import { digest, secret } from "./identity.js";
 
 const DAY = 86_400_000;
 const ACCESS_SECONDS = 900;
+// expires_at is a non-null epoch-millisecond timestamp. -1 explicitly marks
+// a grant family or refresh token that does not expire.
+const NO_EXPIRY = -1;
 
 // One grant family per consent, tied to the exact issuer. This deployment
 // has one client (opencode), one callback and one resource (issuer + /mcp).
-// Keep spent credentials until the family expires for replay and revocation.
+// New families and refresh tokens use NO_EXPIRY; legacy finite families keep
+// their original deadline. Spent refresh tokens and spent codes stay for
+// replay detection.
+function cleanupIssued(db, now, issuer) {
+  return [
+    db
+      .prepare(
+        "DELETE FROM oauth_families WHERE issuer = ?1 AND expires_at != ?2 AND expires_at <= ?3",
+      )
+      .bind(issuer, NO_EXPIRY, now),
+    db
+      .prepare(
+        `DELETE FROM oauth_credentials
+        WHERE kind = 'access' AND expires_at != ?1 AND expires_at <= ?2
+          AND family IN (SELECT id FROM oauth_families WHERE issuer = ?3)`,
+      )
+      .bind(NO_EXPIRY, now, issuer),
+    db
+      .prepare(
+        `DELETE FROM oauth_credentials
+        WHERE kind = 'code' AND spent_by IS NULL AND expires_at != ?1 AND expires_at <= ?2
+          AND family IN (SELECT id FROM oauth_families WHERE issuer = ?3)`,
+      )
+      .bind(NO_EXPIRY, now, issuer),
+    db
+      .prepare(
+        `DELETE FROM oauth_families
+        WHERE expires_at = ?1 AND issuer = ?2
+          AND NOT EXISTS (
+            SELECT 1 FROM oauth_credentials c WHERE c.family = oauth_families.id
+          )`,
+      )
+      .bind(NO_EXPIRY, issuer),
+  ];
+}
+
+function cleanupRedeem(db, now, issuer, hash, kind) {
+  return [
+    db
+      .prepare(
+        `DELETE FROM oauth_credentials
+        WHERE kind = 'access' AND expires_at != ?1 AND expires_at <= ?2
+          AND family IN (
+            SELECT c.family FROM oauth_credentials c
+            JOIN oauth_families f ON f.id = c.family
+            WHERE c.hash = ?3 AND c.kind = ?4 AND f.issuer = ?5
+          )`,
+      )
+      .bind(NO_EXPIRY, now, hash, kind, issuer),
+    db
+      .prepare(
+        `DELETE FROM oauth_families
+        WHERE issuer = ?1 AND expires_at != ?2 AND expires_at <= ?3
+          AND id IN (
+            SELECT c.family FROM oauth_credentials c
+            JOIN oauth_families f ON f.id = c.family
+            WHERE c.hash = ?4 AND c.kind = ?5 AND f.issuer = ?1
+          )`,
+      )
+      .bind(issuer, NO_EXPIRY, now, hash, kind),
+  ];
+}
+
 export async function issueCode(env, email, challenge) {
   const db = env.REGISTRY;
   const now = Date.now();
   const id = crypto.randomUUID();
   const code = secret();
   await db.batch([
-    db.prepare("DELETE FROM oauth_families WHERE expires_at <= ?").bind(now),
+    ...cleanupIssued(db, now, env.AUTH_ORIGIN),
     db
       .prepare(
         `INSERT INTO oauth_families (id, issuer, email, expires_at)
       VALUES (?, ?, ?, ?)`,
       )
-      .bind(id, env.AUTH_ORIGIN, email, now + DAY),
+      .bind(id, env.AUTH_ORIGIN, email, NO_EXPIRY),
     db
       .prepare(
         `INSERT INTO oauth_credentials (hash, family, kind, challenge, expires_at)
@@ -47,15 +112,24 @@ async function redeem(env, credential, verifier) {
   const accessHash = await digest(access);
   const marker = crypto.randomUUID();
   const now = Date.now();
+  const accessExpiry = now + ACCESS_SECONDS * 1000;
+  const refreshExpiry = now + DAY;
 
   // D1 serializes batches. A replay revokes the family inside the same
   // transaction. The per-request marker ensures only the winning request
   // can mint tokens, including when two requests arrive simultaneously.
-  const insert = db.prepare(`INSERT INTO oauth_credentials (hash, family, kind, expires_at)
-    SELECT ?1, family, ?2, MIN(?3, f.expires_at)
+  const insertAccess = db.prepare(`INSERT INTO oauth_credentials (hash, family, kind, expires_at)
+    SELECT ?1, family, 'access',
+      CASE WHEN f.expires_at = ?2 THEN ?3 ELSE MIN(?3, f.expires_at) END
+    FROM oauth_credentials c JOIN oauth_families f ON c.family = f.id
+    WHERE c.hash = ?4 AND c.spent_by = ?5`);
+  const insertRefresh = db.prepare(`INSERT INTO oauth_credentials (hash, family, kind, expires_at)
+    SELECT ?1, family, 'refresh',
+      CASE WHEN f.expires_at = ?2 THEN ?2 ELSE MIN(?3, f.expires_at) END
     FROM oauth_credentials c JOIN oauth_families f ON c.family = f.id
     WHERE c.hash = ?4 AND c.spent_by = ?5`);
   const result = await db.batch([
+    ...cleanupRedeem(db, now, env.AUTH_ORIGIN, hash, kind),
     db
       .prepare(
         `DELETE FROM oauth_families WHERE issuer = ? AND id IN (
@@ -68,17 +142,18 @@ async function redeem(env, credential, verifier) {
       .prepare(
         `UPDATE oauth_credentials SET spent_by = ?1
       WHERE hash = ?2 AND kind = ?3 AND challenge IS ?4 AND spent_by IS NULL
-        AND expires_at > ?5 AND family IN (
-          SELECT id FROM oauth_families f WHERE issuer = ?6 AND expires_at > ?5
+        AND (expires_at = ?7 OR expires_at > ?5) AND family IN (
+          SELECT id FROM oauth_families f WHERE issuer = ?6
+            AND (f.expires_at = ?7 OR f.expires_at > ?5)
             AND EXISTS (SELECT 1 FROM memberships m WHERE m.email = f.email)
         )`,
       )
-      .bind(marker, hash, kind, challenge, now, env.AUTH_ORIGIN),
-    insert.bind(accessHash, "access", now + ACCESS_SECONDS * 1000, hash, marker),
-    insert.bind(await digest(refresh), "refresh", now + DAY, hash, marker),
+      .bind(marker, hash, kind, challenge, now, env.AUTH_ORIGIN, NO_EXPIRY),
+    insertAccess.bind(accessHash, NO_EXPIRY, accessExpiry, hash, marker),
+    insertRefresh.bind(await digest(refresh), NO_EXPIRY, refreshExpiry, hash, marker),
     db.prepare("SELECT expires_at FROM oauth_credentials WHERE hash = ?").bind(accessHash),
   ]);
-  const expires = result[4].results[0]?.expires_at;
+  const expires = result.at(-1).results[0]?.expires_at;
   if (!expires) return null;
   return {
     access_token: access,
@@ -94,10 +169,11 @@ export async function bearerEmail(env, token) {
     `SELECT f.email FROM oauth_credentials c
     JOIN oauth_families f ON f.id = c.family
     WHERE c.hash = ?1 AND c.kind = 'access' AND f.issuer = ?2
-      AND c.expires_at > ?3 AND f.expires_at > ?3
+      AND c.expires_at > ?3
+      AND (f.expires_at = ?4 OR f.expires_at > ?3)
       AND EXISTS (SELECT 1 FROM memberships m WHERE m.email = f.email)`,
   )
-    .bind(await digest(token), env.AUTH_ORIGIN, Date.now())
+    .bind(await digest(token), env.AUTH_ORIGIN, Date.now(), NO_EXPIRY)
     .first();
   return row?.email ?? null;
 }

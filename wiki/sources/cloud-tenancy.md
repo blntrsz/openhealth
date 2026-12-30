@@ -61,3 +61,7 @@ The owner selected useopenhealth.com for production. The [deployment config](../
 ## Language preference 2026-12-28
 
 The owner requested language selection during onboarding and a user preference shared by the application and MCP. [BR-005](../concepts/cloud-tenancy.md#br-005-user-language) records the scope and initial implementation choices. The owner subsequently specified English and Hungarian as the only supported languages.
+
+## Non-expiring MCP authorization (2026-12-30)
+
+The owner decided that new MCP authorizations never expire, including during idle periods, with no grant or refresh-token TTL. Access tokens still last up to 15 minutes; refresh-token rotation, replay protection, explicit revocation, membership invalidation and the separate browser dashboard session remain unchanged. Consent states that the connection does not expire automatically and stays active until access is revoked. Cleanup runs during authorization code issuance and redemption, retaining spent codes and refresh tokens for replay detection. Grants issued before the change keep their original 24-hour cap and are not extended; clients reauthorize once after release to obtain a non-expiring authorization. See the [owner decision](../../raw/mcp-authorization.md), [BR-006](../concepts/cloud-tenancy.md#br-006-non-expiring-mcp-authorizations), [lifetime tests](../../openhealth/cloud/test/mcp-lifetime.test.mjs) and [first-party tests](../../openhealth/cloud/test/first-party.test.mjs).

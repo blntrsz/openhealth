@@ -4,7 +4,7 @@
 
 - [Medications](concepts/medication.md) — vitamin habits, prescription courses, dose history and recorded adherence.
 
-- [Cloud tenancy](concepts/cloud-tenancy.md) — deployed Worker, MCP OAuth, authorization boundaries, limits and migration gates.
+- [Cloud tenancy](concepts/cloud-tenancy.md) — deployed Worker, non-expiring MCP authorizations, authorization boundaries, limits and migration gates.
 - [Meals](concepts/meal.md) — food portions, recipe yield, nutritional estimates and diary history.
 - [Weight](concepts/weight.md) — current body weight, measurement history, corrections and pagination.
 - [Laboratory reports](concepts/lab.md) — observations, ranges, corrections, history and [accepted limitations](concepts/lab.md#accepted-limitations).
@@ -14,7 +14,7 @@
 
 - [Medication requirements](sources/medication.md) — owner request for habit tracking and fixed courses.
 
-- [Cloud tenancy evidence](sources/cloud-tenancy.md) — Blood Wasm, Durable Objects, D1 and PostgreSQL experiments.
+- [Cloud tenancy evidence](sources/cloud-tenancy.md) — Blood Wasm, Durable Objects, D1, PostgreSQL and OAuth decision evidence.
 - [Meal requirements](sources/meal.md) — requested model and references for portion calculations.
 - [Weight requirements](sources/weight.md) — the project owner's request for a SQLite-backed weight history.
 - [Workout diary requirements](sources/workout.md) — approved scope for workouts, MCP, parity and dashboard.
