@@ -1,0 +1,35 @@
+namespace i18n
+
+test "English provider exposes all typed labels" {
+    provide { Text.En } {
+        let labels = Text.labels()
+        assert labels.log_weight == "Log current body weight in kilograms. Returns id, kg and loggedAtMs (Unix milliseconds)."
+        assert labels.web_overview == "Overview"
+        assert labels.web_sign_out == "Sign out"
+        assert labels.cloud_tool_error_invalid_date == "Use valid YYYY-MM-DD dates within supported bounds, with start not after end."
+        assert labels.medication_record_intake == "Record a taken intake for an existing scheduled occurrence or as a standalone intake. Supply exactly one of occurrenceId or standalone; dose may override the planned dose only with occurrenceId. Identical requestId retries return the original receipt."
+    }
+}
+
+test "Hungarian provider exposes all typed labels" {
+    provide { Text.Hu } {
+        let labels = Text.labels()
+        assert labels.log_weight == "Rögzíti az aktuális testsúlyt kilogrammban. A visszaadott mezők: id, kg és loggedAtMs (Unix-idő ezredmásodpercben)."
+        assert labels.web_overview == "Áttekintés"
+        assert labels.web_sign_out == "Kijelentkezés"
+        assert labels.cloud_tool_error_invalid_date == "Adj meg érvényes dátumokat YYYY-MM-DD formátumban a támogatott tartományon belül. A kezdőnap nem lehet későbbi a zárónapnál."
+        assert labels.medication_record_intake == "Bevétel rögzítése ütemezett adaghoz vagy önállóan. Az occurrenceId és a standalone közül pontosan egyet adj meg. A dose csak occurrenceId mellett írhatja felül a tervezett adagot. Azonos requestId esetén az eredeti visszaigazolást kapod."
+    }
+}
+
+test "providers switch at the layer boundary without shared mutable state" {
+    provide { Text.En } {
+        assert Text.labels().web_overview == "Overview"
+    }
+    provide { Text.Hu } {
+        assert Text.labels().web_overview == "Áttekintés"
+    }
+    provide { Text.En } {
+        assert Text.labels().web_overview == "Overview"
+    }
+}

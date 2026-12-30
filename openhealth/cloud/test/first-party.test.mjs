@@ -81,6 +81,12 @@ test("OpenHealth sign-in and MCP authorization", async (t) => {
   await d1.prepare("INSERT INTO auth_invites VALUES (?)").bind(email).run();
 
   assert.equal((await account("")).status, "signed_out");
+  for (const path of ["/", "/app.css", "/app.js", "/labels.js"]) {
+    const shell = await send(path);
+    assert.equal(shell.status, 200, path);
+    assert.equal(shell.headers.get("Cache-Control"), "private, no-store", path);
+  }
+  assert.equal((await send("/labels.js", { method: "POST" })).status, 401);
   assert.equal((await auth("email", { email }, "", { Origin: "https://other.example" })).status, 403);
   const unknown = await start("unknown@example.test");
   assert.equal(inbox.length, 0);

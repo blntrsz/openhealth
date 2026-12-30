@@ -224,7 +224,8 @@ async function firstParty(request, env, url, ctx) {
 }
 
 function isShell(request, path) {
-  return ["GET", "HEAD"].includes(request.method) && ["/", "/app.css", "/app.js"].includes(path);
+  return ["GET", "HEAD"].includes(request.method) &&
+    ["/", "/app.css", "/app.js", "/labels.js"].includes(path);
 }
 
 async function shell(request, env) {

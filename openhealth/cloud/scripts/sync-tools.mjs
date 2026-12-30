@@ -16,7 +16,11 @@ const dir = await mkdtemp(join(tmpdir(), "openhealth-schemas-"));
 const result = spawnSync(binary, [], {
   input: messages.map(message => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n").join(""),
   encoding: "utf8",
-  env: { ...process.env, OPENHEALTH_DB: join(dir, "schema.sqlite3") },
+  env: {
+    ...process.env,
+    OPENHEALTH_DB: join(dir, "schema.sqlite3"),
+    OPENHEALTH_CONFIG_DIR: join(dir, "config"),
+  },
 });
 await rm(dir, { recursive: true, force: true });
 if (result.error || result.status !== 0) throw result.error ?? new Error(result.stderr);

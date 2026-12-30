@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { chromium } from "../../../cloud/node_modules/playwright-core/index.mjs";
 
@@ -30,8 +30,11 @@ async function openDashboard(browser, { language = "en", viewport = { width: 375
     if (url.pathname === "/app.js") {
       const body =
         (await readFile(asset("app.js"), "utf8")) +
-        "\nwindow.__workoutTest = { workoutDiaryCard, normalizeWorkoutDiary, dashboardSkeleton };\n";
+        "\nwindow.__workoutTest = { workoutDiaryCard, normalizeWorkoutDiary, dashboardSkeleton, t, setLanguage };\n";
       return route.fulfill({ body, contentType: "text/javascript; charset=utf-8" });
+    }
+    if (url.pathname === "/labels.js") {
+      return route.fulfill({ path: asset("labels.js"), contentType: "text/javascript; charset=utf-8" });
     }
     if (url.pathname === "/app.css") {
       return route.fulfill({ path: asset("app.css"), contentType: "text/css; charset=utf-8" });
@@ -77,6 +80,9 @@ function connectedDashboard(browser, hooks) {
       }
       if (url.pathname === "/app.js") {
         return route.fulfill({ path: asset("app.js"), contentType: "text/javascript; charset=utf-8" });
+      }
+      if (url.pathname === "/labels.js") {
+        return route.fulfill({ path: asset("labels.js"), contentType: "text/javascript; charset=utf-8" });
       }
       if (url.pathname === "/app.css") {
         return route.fulfill({ path: asset("app.css"), contentType: "text/css; charset=utf-8" });
@@ -565,4 +571,51 @@ test("connected workout diary paginates by day and separates empty, loading and 
   await card.getByText("Synthetic first page").waitFor();
   await card.getByText("Synthetic second page").waitFor();
   assert.equal(await card.getByText("Could not load workouts.").count(), 0);
+});
+
+test("dashboard builds Hungarian lookups from generated labels and localizes onboarding", async (t) => {
+  const browser = await chromium.launch(launchOptions);
+  t.after(() => browser.close());
+  const { labels } = await import(pathToFileURL(asset("labels.js")).href);
+
+  const opened = await openDashboard(browser, { language: "hu" });
+  t.after(() => opened.context.close());
+  await opened.page.goto(origin + "/#overview");
+  await opened.page.waitForFunction(() => Boolean(window.__workoutTest?.t));
+  const result = await opened.page.evaluate((labels) => {
+    window.__workoutTest.setLanguage("hu");
+    const mismatches = [];
+    let checked = 0;
+    for (const [field, english] of Object.entries(labels.en)) {
+      if (!field.startsWith("web_")) continue;
+      checked++;
+      const got = window.__workoutTest.t(english);
+      const expected = labels.hu[field].replace(/\{(\w+)\}/g, "");
+      if (got !== expected) mismatches.push([field, english, got, expected]);
+    }
+    return {
+      checked,
+      mismatches,
+      placeholder: window.__workoutTest.t("{count} reps", { count: 3 }),
+      unknown: window.__workoutTest.t("Synthetic unknown key"),
+    };
+  }, labels);
+  assert.equal(result.checked > 200, true);
+  assert.deepEqual(result.mismatches, []);
+  assert.equal(result.placeholder, labels.hu.web_reps_count.replace("{count}", "3"));
+  assert.equal(result.unknown, "Synthetic unknown key");
+
+  const onboarding = await openDashboard(browser, { language: "" });
+  t.after(() => onboarding.context.close());
+  await onboarding.page.goto(origin + "/#overview");
+  await onboarding.page.locator("#auth .authcard h1").waitFor();
+  const onboardingSpans = await onboarding.page
+    .locator("#auth .authcard h1 span, #auth .authcard p.authText span")
+    .evaluateAll((els) => els.map((el) => [el.lang, el.textContent]));
+  assert.deepEqual(onboardingSpans, [
+    ["en", labels.en.web_choose_language],
+    ["hu", labels.hu.web_choose_language],
+    ["en", labels.en.web_language_picker_help],
+    ["hu", labels.hu.web_language_picker_help],
+  ]);
 });

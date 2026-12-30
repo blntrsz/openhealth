@@ -1,0 +1,17 @@
+namespace openhealth.labels
+
+/// Deterministic JSON catalog for the generated web and cloud label modules.
+pub fn catalog_json() -> str {
+    let en = en_json()
+    let hu = hu_json()
+    "{\"en\":$en,\"hu\":$hu}"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let catalog = catalog_json()
+    let output = "$catalog\n"
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => return 1
+    }
+    0
+}

@@ -1,58 +1,19 @@
 namespace openhealth.mcp
 
-priv fn handle_workout(call: mcp.Tool.Call, lang: Lang) -> mcp.Tool.Result needs { core.Workout } {
+priv fn handle_workout(call: mcp.Tool.Call, t: i18n.Labels) -> mcp.Tool.Result needs { core.Workout } {
     try { structured(tools.workout(call.name, call.arguments_raw)?)? } catch {
-        std.json.Bad { .. } => mcp.Tool.Result.error(lang.pick(
-            "Invalid workout arguments. Check the input schema.",
-            "Érvénytelen edzésargumentumok. Ellenőrizd a bemeneti sémát.",
-        ))
-        mcp.Error { .. } => mcp.Tool.Result.error(lang.pick(
-            "Cannot encode workout result.",
-            "Az edzés eredménye nem kódolható.",
-        ))
-        core.Workout.Error.InvalidInput => mcp.Tool.Result.error(lang.pick(
-            "Invalid workout input. Check identifiers and fields against the tool schema.",
-            "Érvénytelen edzésbemenet. Ellenőrizd az azonosítókat és a mezőket az eszköz sémája alapján.",
-        ))
-        core.Workout.Error.InvalidDay => mcp.Tool.Result.error(lang.pick(
-            "Use a valid YYYY-MM-DD local workout day.",
-            "Használj érvényes YYYY-MM-DD formátumú helyi edzésnapot.",
-        ))
-        core.Workout.Error.InvalidTime => mcp.Tool.Result.error(lang.pick(
-            "Use 24-hour HH:MM or HH:MM:SS local time.",
-            "Használj 24 órás HH:MM vagy HH:MM:SS formátumú helyi időpontot.",
-        ))
-        core.Workout.Error.InvalidMeasurement => mcp.Tool.Result.error(lang.pick(
-            "Measurement values must be positive where required.",
-            "A mérési értékeknek a kötelező esetekben pozitívnak kell lenniük.",
-        ))
-        core.Workout.Error.InvalidEffort => mcp.Tool.Result.error(lang.pick(
-            "Check the workout kind and efforts, including at least one effort and mixed types.",
-            "Ellenőrizd az edzés típusát és erőfeszítéseit, beleértve legalább egy erőfeszítést és a mixed típusokat.",
-        ))
-        core.Workout.Error.InvalidLoad => mcp.Tool.Result.error(lang.pick(
-            "Use bodyweight without kg, or external, added or assisted with positive kg.",
-            "A bodyweight típushoz ne adj meg kg értéket; az external, added vagy assisted típushoz pozitív kg szükséges.",
-        ))
-        core.Workout.Error.InvalidCursor => mcp.Tool.Result.error(lang.pick(
-            "Invalid cursor for this person or workout list.",
-            "Érvénytelen kurzor ehhez a személyhez vagy edzéslistához.",
-        ))
-        core.Workout.Error.TooLarge => mcp.Tool.Result.error(lang.pick(
-            "Workout request exceeds size, effort, set or result limits.",
-            "Az edzéskérés túllépi a méretre, erőfeszítésre, sorozatra vagy találatokra vonatkozó korlátot.",
-        ))
-        core.Workout.Error.NotFound => mcp.Tool.Result.error(lang.pick(
-            "Workout not found for this person.",
-            "Nem található edzés ehhez a személyhez.",
-        ))
-        core.Workout.Error.Conflict => mcp.Tool.Result.error(lang.pick(
-            "Conflicting workout write or stale revision. Review current data before retrying.",
-            "Ütköző edzésmódosítás vagy elavult revízió. Újrapróbálkozás előtt ellenőrizd az aktuális adatokat.",
-        ))
-        core.Workout.Error.Storage => mcp.Tool.Result.error(lang.pick(
-            "Workout database operation failed.",
-            "Az edzésadatbázis-művelet sikertelen.",
-        ))
+        std.json.Bad { .. } => mcp.Tool.Result.error(t.workout_invalid_arguments.clone())
+        mcp.Error { .. } => mcp.Tool.Result.error(t.workout_encode_error.clone())
+        core.Workout.Error.InvalidInput => mcp.Tool.Result.error(t.workout_invalid_input.clone())
+        core.Workout.Error.InvalidDay => mcp.Tool.Result.error(t.workout_invalid_day.clone())
+        core.Workout.Error.InvalidTime => mcp.Tool.Result.error(t.workout_invalid_time.clone())
+        core.Workout.Error.InvalidMeasurement => mcp.Tool.Result.error(t.workout_invalid_measurement.clone())
+        core.Workout.Error.InvalidEffort => mcp.Tool.Result.error(t.workout_invalid_effort.clone())
+        core.Workout.Error.InvalidLoad => mcp.Tool.Result.error(t.workout_invalid_load.clone())
+        core.Workout.Error.InvalidCursor => mcp.Tool.Result.error(t.workout_invalid_cursor.clone())
+        core.Workout.Error.TooLarge => mcp.Tool.Result.error(t.workout_too_large.clone())
+        core.Workout.Error.NotFound => mcp.Tool.Result.error(t.workout_not_found.clone())
+        core.Workout.Error.Conflict => mcp.Tool.Result.error(t.workout_conflict.clone())
+        core.Workout.Error.Storage => mcp.Tool.Result.error(t.workout_storage_error.clone())
     }
 }

@@ -108,7 +108,7 @@ export async function createCloud({ owned = false, origin = "https://health.exam
         },
         serviceBindings: { ASSETS: preview ? async request => {
           const path = new URL(request.url).pathname;
-          const file = { "/": "index.html", "/app.js": "app.js", "/app.css": "app.css" }[path];
+          const file = { "/": "index.html", "/app.js": "app.js", "/labels.js": "labels.js", "/app.css": "app.css" }[path];
           if (!file) return new Response(null, { status: 404 });
           const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html";
           return new Response(await readFile(resolve(cloudDir, "../apps/web/public", file)),

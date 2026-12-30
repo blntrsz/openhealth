@@ -70,12 +70,17 @@ test "dashboard routes expose only registered methods and paths" {
         assert missing.header("cache-control") == .Some("private, no-store")
         std.sys.write_text("/app.css", "body {}")?
         std.sys.write_text("/app.js", "console.log(1)")?
+        std.sys.write_text("/labels.js", "export const labels = { en: {}, hu: {} }")?
         std.sys.write_text("/sample.js", "console.log(2)")?
         assert http.call(.Get, "/", "Host: localhost:8787").status == 200
         assert http.call(.Get, "/app.css", "Host: localhost:8787").status == 200
         let js = http.call(.Get, "/app.js", "Host: localhost:8787")
         assert js.status == 200
         assert text_body(move js) == "console.log(1)"
+        let labels = http.call(.Get, "/labels.js", "Host: localhost:8787")
+        assert labels.status == 200
+        assert labels.header("content-type") == .Some("text/javascript; charset=utf-8")
+        assert text_body(move labels) == "export const labels = { en: {}, hu: {} }"
         let sample = http.call(.Get, "/sample.js", "Host: localhost:8787")
         assert sample.status == 200
         assert text_body(move sample) == "console.log(2)"
@@ -86,6 +91,7 @@ test "dashboard routes expose only registered methods and paths" {
         let language = http.call(.Post, "/api/language", headers, r#"{"language":"hu"}"#)
         assert language.status == 200
         assert http.call(.Post, "/app.js", "Host: localhost:8787", "{}").status == 405
+        assert http.call(.Post, "/labels.js", "Host: localhost:8787", "{}").status == 405
         assert http.call(.Get, "/api/view", "Host: localhost:8787").status == 405
         assert http.call(.Post, "/api/account", "Host: localhost:8787", "{}").status == 405
         assert http.call(.Get, "/api/register", "Host: localhost:8787").status == 404

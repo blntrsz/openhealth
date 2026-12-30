@@ -1,0 +1,9 @@
+Package {
+    name: "openhealth.labels"
+    version: "0.1.0"
+    entry: "openhealth.labels.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "i18n" }
+    ]
+}

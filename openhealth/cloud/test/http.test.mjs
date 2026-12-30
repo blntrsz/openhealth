@@ -260,6 +260,11 @@ test("cloud HTTP: bounded bodies, MCP protocol and dashboard security headers", 
       assert.match(script.headers.get("Content-Type") ?? "", /javascript/);
       assertDashboardHeaders(script);
 
+      const labels = await c.request("/labels.js", { token: user.token });
+      assert.equal(labels.status, 200);
+      assert.match(labels.headers.get("Content-Type") ?? "", /javascript/);
+      assertDashboardHeaders(labels);
+
       const head = await c.mf.dispatchFetch("http://localhost/app.css", {
         method: "HEAD",
         headers: { Authorization: "Bearer " + user.token },

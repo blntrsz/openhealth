@@ -60,6 +60,7 @@ jobs:
           (cd .. && blood pkg fetch)
           npm ci
           npm run build:wasm
+          node scripts/sync-labels.mjs --check
           npm run sync:web
           npm test
       - id: target
