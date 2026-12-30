@@ -8,6 +8,7 @@ priv const ROUTE_VIEW: u32 = 4
 priv const ROUTE_ACCOUNT: u32 = 5
 priv const ROUTE_LANGUAGE_GET: u32 = 6
 priv const ROUTE_LANGUAGE_POST: u32 = 7
+priv const ROUTE_LABELS: u32 = 8
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -246,6 +247,7 @@ priv fn respond(req: http.Request, root: str, dir: str) -> http.Response
     }
     let file = if req.route_id == ROUTE_CSS { "app.css" }
         else if req.route_id == ROUTE_JS { "app.js" }
+        else if req.route_id == ROUTE_LABELS { "labels.js" }
         else if req.route_id == ROUTE_SAMPLE { "sample.js" }
         else { return http.Response.status(404) }
     let text = std.sys.Fs.read_text(std.path.join(root, file)) catch {
@@ -261,6 +263,7 @@ priv layer Dashboard(root: str, dir: str): http.App
         b.add(.Get, "/", ROUTE_INDEX)?
         b.add(.Get, "/app.css", ROUTE_CSS)?
         b.add(.Get, "/app.js", ROUTE_JS)?
+        b.add(.Get, "/labels.js", ROUTE_LABELS)?
         b.add(.Get, "/sample.js", ROUTE_SAMPLE)?
         b.add(.Post, "/api/view", ROUTE_VIEW)?
         b.add(.Get, "/api/account", ROUTE_ACCOUNT)?

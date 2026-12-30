@@ -1,7 +1,7 @@
 namespace openhealth.mcp
 
 // Reuse the exact observation schema for importing and correcting a row.
-priv fn observation_schema(lang: Lang) -> str {
+priv fn observation_schema(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["id","source","value"],"properties":{
         "id":{"type":"string","description":"__ID_DESC__"},
         "biomarker":{"type":"string","description":"__BIOMARKER_DESC__"},
@@ -25,22 +25,10 @@ priv fn observation_schema(lang: Lang) -> str {
         "links":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","target"],"properties":{
             "kind":{"enum":["derived_from","equivalent_representation","component_of"]},"target":{"type":"string"}}}}
     }}"#
-    s = s.replace("__ID_DESC__", json_text(lang.pick(
-        "Stable row identifier within this report.",
-        "Stabil sorazonosító ezen a laborleleten belül.",
-    )))
-    s = s.replace("__BIOMARKER_DESC__", json_text(lang.pick(
-        "Stable specimen- and method-specific key. Omit for unmapped tests.",
-        "Stabil, mintára és módszerre jellemző kulcs. Nem leképezett vizsgálatoknál hagyd ki.",
-    )))
-    s = s.replace("__INTERPRETATION_DESC__", json_text(lang.pick(
-        "Only the flag printed by the laboratory.",
-        "Csak a laboratórium által a leleten feltüntetett jelölés.",
-    )))
-    s.replace("__AMOUNT_DESC__", json_text(lang.pick(
-        "Exact signed decimal using a dot, no exponent.",
-        "Pontos előjeles tizedes szám ponttal, kitevő nélkül.",
-    )))
+    s = s.replace("__ID_DESC__", json_text(t.lab_row_id))
+    s = s.replace("__BIOMARKER_DESC__", json_text(t.lab_biomarker_key))
+    s = s.replace("__INTERPRETATION_DESC__", json_text(t.lab_interpretation_flag))
+    s.replace("__AMOUNT_DESC__", json_text(t.lab_amount))
 }
 
 priv fn lab_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
@@ -48,148 +36,79 @@ priv fn lab_schema(required: str, fields: str) -> mcp.Schema fails { mcp.Error }
     mcp.Schema.parse(schema.replace("REQUIRED", required).replace("FIELDS", fields))?
 }
 
-priv fn add_lab_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+priv fn add_lab_tools(t: i18n.Labels, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
     let report_raw = r#","report":{"type":"object","additionalProperties":false,"required":["laboratory","externalId","collectedAt","observations"],"properties":{
         "laboratory":{"type":"string"},"externalId":{"type":"string","description":"__EXTERNAL_ID_DESC__"},
         "collectedAt":{"type":"string","format":"date-time"},"validatedAt":{"type":"string","format":"date-time"},
         "documentRef":{"type":"string"},"notes":{"type":"string"},
         "observations":{"type":"array","minItems":1,"maxItems":500,"items":OBS}}}"#
-    let report = report_raw.replace("__EXTERNAL_ID_DESC__", json_text(lang.pick(
-        "Stable lab report identifier; unique per laboratory and person.",
-        "Stabil laborlelet-azonosító; laboratóriumonként és személyenként egyedi.",
-    )))
-    let row = observation_schema(lang)
+    let report = report_raw.replace("__EXTERNAL_ID_DESC__", json_text(t.lab_report_external_id))
+    let row = observation_schema(t)
     let id = r#","reportId":{"type":"string"}"#
     let change = r#","reportId":{"type":"string"},"revision":{"type":"integer","minimum":1},"reason":{"type":"string"}"#
     let page = r#","cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}"#
     let marker = r#","biomarker":{"type":"string"}"#
     tools.push(mcp.Tool.new(
         "lab.log",
-        lang.pick(
-            "Record one reviewed report atomically. Use RFC 3339 timestamps. Identical retries return the original receipt.",
-            "Rögzíts atomikusan egy áttekintett laborleletet. Használj RFC 3339 időbélyegeket. Azonos újrapróbálkozások esetén az eredeti visszaigazolást kapod vissza.",
-        ),
+        t.log_lab.clone(),
         lab_schema(r#","report""#, report.replace("OBS", row))?,
     ))
     tools.push(mcp.Tool.new(
         "lab.get",
-        lang.pick(
-            "Read an active report and its current revision.",
-            "Olvass be egy aktív laborleletet és annak aktuális revízióját.",
-        ),
+        t.get_lab.clone(),
         lab_schema(r#","reportId""#, id)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.adjust",
-        lang.pick(
-            "Replace a complete observation by its existing id. Use the current report revision and give a reason.",
-            "Cserélj le egy teljes megfigyelést a meglévő azonosítója alapján. Használd az aktuális laborlelet-revíziót, és adj meg indokot.",
-        ),
+        t.adjust_lab.clone(),
         lab_schema(r#","reportId","revision","reason","observation""#, "$change,\"observation\":$row")?,
     ))
     tools.push(mcp.Tool.new(
         "lab.retract",
-        lang.pick(
-            "Remove a report from active views, preserving its event history. Requires the current revision.",
-            "Távolíts el egy laborleletet az aktív nézetekből úgy, hogy az eseményelőzményei megmaradjanak. Ehhez az aktuális revízió szükséges.",
-        ),
+        t.retract_lab.clone(),
         lab_schema(r#","reportId","revision","reason""#, change)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.list",
-        lang.pick(
-            "List active report summaries newest collection first. Pass nextCursor as cursor.",
-            "Listázd az aktív laborleletek összefoglalóit a mintavétel időpontja szerint, a legfrissebbel kezdve. A nextCursor értékét add át cursor paraméterként.",
-        ),
+        t.list_labs.clone(),
         lab_schema("", page)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.history",
-        lang.pick(
-            "Find all observations for an exact biomarker key, grouped by report, newest first.",
-            "Keresd meg egy pontos biomarkerkulcs összes megfigyelését, laborlelet szerint csoportosítva, a legfrissebbel kezdve.",
-        ),
+        t.lab_history.clone(),
         lab_schema(r#","biomarker""#, "$marker$page")?,
     ))
     tools.push(mcp.Tool.new(
         "lab.getLatest",
-        lang.pick(
-            "Get the newest report entry for a biomarker including all matching rows, or null.",
-            "Kérd le a biomarker legfrissebb laborlelet-bejegyzését az összes egyező sorral együtt. Ha nincs ilyen bejegyzés, a visszatérési érték null.",
-        ),
+        t.get_latest_lab.clone(),
         lab_schema(r#","biomarker""#, marker)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.flagged",
-        lang.pick(
-            "List observations explicitly flagged by the laboratory, grouped by report.",
-            "Listázd a laboratórium által kifejezetten megjelölt megfigyeléseket, laborlelet szerint csoportosítva.",
-        ),
+        t.list_flagged_labs.clone(),
         lab_schema("", page)?,
     ))
     tools.push(mcp.Tool.new(
         "lab.search",
-        lang.pick(
-            "Find stored observations by label, biomarker key or LOINC substring, grouped by report.",
-            "Keresd meg a tárolt megfigyeléseket címke, biomarkerkulcs vagy LOINC-részlet alapján, laborlelet szerint csoportosítva.",
-        ),
+        t.search_labs.clone(),
         lab_schema(r#","query""#, "$page,\"query\":{\"type\":\"string\"}")?,
     ))
 }
 
-priv fn handle_lab(call: mcp.Tool.Call, lang: Lang) -> mcp.Tool.Result needs { core.Lab } {
+priv fn handle_lab(call: mcp.Tool.Call, t: i18n.Labels) -> mcp.Tool.Result needs { core.Lab } {
     try { structured(tools.lab(call.name, call.arguments_raw)?)? } catch {
-        std.json.Bad { .. } => mcp.Tool.Result.error(lang.pick(
-            "Invalid lab arguments. Check the input schema.",
-            "Érvénytelen laborargumentumok. Ellenőrizd a bemeneti sémát.",
-        ))
-        mcp.Error { .. } => mcp.Tool.Result.error(lang.pick(
-            "Cannot encode lab result.",
-            "A laboreredmény nem kódolható.",
-        ))
-        core.Lab.Error.InvalidInput => mcp.Tool.Result.error(lang.pick(
-            "Invalid identifiers, fields, reason or page limit.",
-            "Érvénytelen azonosítók, mezők, indok vagy oldalkorlát.",
-        ))
-        core.Lab.Error.InvalidTime => mcp.Tool.Result.error(lang.pick(
-            "Use RFC 3339 timestamps with an offset. Validation cannot precede collection.",
-            "Használj időzóna-eltolást tartalmazó RFC 3339 szerinti időbélyegeket. Az érvényesítés nem előzheti meg a mintavételt.",
-        ))
-        core.Lab.Error.InvalidDecimal => mcp.Tool.Result.error(lang.pick(
-            "Expected an exact decimal string with a dot and no exponent.",
-            "Pontos tizedes karakterláncot vártunk, ponttal és kitevő nélkül.",
-        ))
-        core.Lab.Error.InvalidRange => mcp.Tool.Result.error(lang.pick(
-            "Invalid reference range.",
-            "Érvénytelen referenciatartomány.",
-        ))
-        core.Lab.Error.InvalidObservation => mcp.Tool.Result.error(lang.pick(
-            "Check observation ids, values and flags.",
-            "Ellenőrizd a megfigyelésazonosítókat, értékeket és jelzőket.",
-        ))
-        core.Lab.Error.InvalidLink => mcp.Tool.Result.error(lang.pick(
-            "Links must reference a different row in the same report.",
-            "A hivatkozásoknak egy másik sorra kell mutatniuk ugyanabban a laborleletben.",
-        ))
-        core.Lab.Error.InvalidCursor => mcp.Tool.Result.error(lang.pick(
-            "Invalid report cursor.",
-            "Érvénytelen laborlelet-kurzor.",
-        ))
-        core.Lab.Error.TooLarge => mcp.Tool.Result.error(lang.pick(
-            "Maximum 500 observations and 512 KiB per encoded report.",
-            "Egy laborlelet legfeljebb 500 megfigyelést tartalmazhat, és kódolva legfeljebb 512 KiB méretű lehet.",
-        ))
-        core.Lab.Error.NotFound => mcp.Tool.Result.error(lang.pick(
-            "Active report or observation not found for this person.",
-            "Nem található aktív laborlelet vagy megfigyelés ehhez a személyhez.",
-        ))
-        core.Lab.Error.Conflict => mcp.Tool.Result.error(lang.pick(
-            "Conflicting report or stale revision. Review the current report before retrying.",
-            "Ütköző laborlelet vagy elavult revízió. Az újrapróbálkozás előtt tekintsd át az aktuális laborleletet.",
-        ))
-        core.Lab.Error.Storage => mcp.Tool.Result.error(lang.pick(
-            "Lab database operation failed.",
-            "A laboradatbázis-művelet sikertelen volt.",
-        ))
+        std.json.Bad { .. } => mcp.Tool.Result.error(t.lab_invalid_arguments.clone())
+        mcp.Error { .. } => mcp.Tool.Result.error(t.lab_encode_error.clone())
+        core.Lab.Error.InvalidInput => mcp.Tool.Result.error(t.lab_invalid_input.clone())
+        core.Lab.Error.InvalidTime => mcp.Tool.Result.error(t.lab_invalid_time.clone())
+        core.Lab.Error.InvalidDecimal => mcp.Tool.Result.error(t.lab_invalid_decimal.clone())
+        core.Lab.Error.InvalidRange => mcp.Tool.Result.error(t.lab_invalid_range.clone())
+        core.Lab.Error.InvalidObservation => mcp.Tool.Result.error(t.lab_invalid_observation.clone())
+        core.Lab.Error.InvalidLink => mcp.Tool.Result.error(t.lab_invalid_link.clone())
+        core.Lab.Error.InvalidCursor => mcp.Tool.Result.error(t.lab_invalid_cursor.clone())
+        core.Lab.Error.TooLarge => mcp.Tool.Result.error(t.lab_too_large.clone())
+        core.Lab.Error.NotFound => mcp.Tool.Result.error(t.lab_not_found.clone())
+        core.Lab.Error.Conflict => mcp.Tool.Result.error(t.lab_conflict.clone())
+        core.Lab.Error.Storage => mcp.Tool.Result.error(t.lab_storage_error.clone())
     }
 }

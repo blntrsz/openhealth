@@ -56,7 +56,7 @@ test("cloud accounts: invite-only registration, isolation, revocation and return
       const initial = await c.request("/api/account", { headers: { "Cf-Access-Jwt-Assertion": token } });
       assertAccount(initial, email, "invited");
 
-      for (const path of ["/", "/app.js", "/app.css"]) {
+      for (const path of ["/", "/app.js", "/app.css", "/labels.js"]) {
         const asset = await c.request(path, { token });
         assert.equal(asset.status, 200, path + ": " + asset.text);
         assert.ok(asset.text.length > 0, path);

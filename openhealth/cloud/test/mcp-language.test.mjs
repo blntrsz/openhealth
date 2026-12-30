@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { handleMcp } from "../src/mcp.js";
+import { labels } from "../src/labels.js";
 import { toolSchemas } from "../src/tool-schemas.js";
 import { validateToolInput } from "../src/schema-validation.js";
 import {
@@ -72,6 +73,86 @@ test("MCP language defaults to English and accepts only supported codes", () => 
   assert.equal(rpcErrorMessage("parseError", "hu"), "Értelmezési hiba");
 });
 
+test("generated catalog supplies tool, workout and RPC messages", () => {
+  const toolFields = {
+    InvalidPerson: "weight_invalid_person",
+    InvalidWeight: "weight_invalid_weight",
+    InvalidInput: "cloud_tool_error_invalid_input",
+    InvalidTime: "cloud_tool_error_invalid_time",
+    InvalidDecimal: "lab_invalid_decimal",
+    InvalidRange: "lab_invalid_range",
+    InvalidObservation: "lab_invalid_observation",
+    InvalidLink: "lab_invalid_link",
+    InvalidNutrition: "meal_invalid_nutrition",
+    InvalidQuantity: "meal_invalid_quantity",
+    MissingDensity: "meal_missing_density",
+    MissingYield: "meal_missing_yield",
+    UnknownPortion: "meal_unknown_portion",
+    Overflow: "meal_overflow",
+    TooLarge: "cloud_tool_error_too_large",
+    NotFound: "cloud_tool_error_not_found",
+    Conflict: "cloud_tool_error_conflict",
+    InvalidCursor: "cloud_tool_error_invalid_cursor",
+    Storage: "cloud_tool_error_storage",
+    InvalidDate: "cloud_tool_error_invalid_date",
+    InvalidTimeZone: "medication_invalid_time_zone",
+    InvalidDose: "medication_invalid_dose",
+    InvalidSchedule: "cloud_tool_error_invalid_schedule",
+    InvalidOccurrence: "medication_invalid_occurrence",
+  };
+  const workoutFields = {
+    InvalidInput: "workout_invalid_input",
+    InvalidDay: "workout_invalid_day",
+    InvalidTime: "workout_invalid_time",
+    InvalidMeasurement: "workout_invalid_measurement",
+    InvalidEffort: "workout_invalid_effort",
+    InvalidLoad: "workout_invalid_load",
+    InvalidCursor: "workout_invalid_cursor",
+    TooLarge: "workout_too_large",
+    NotFound: "workout_not_found",
+    Conflict: "workout_conflict",
+    Storage: "workout_storage_error",
+  };
+  const rpcCodes = [
+    "parseError", "invalidRequest", "invalidParams", "methodNotFound", "toolExecutionFailed",
+  ];
+  const snake = (value) =>
+    value.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase()).replace(/^_/, "");
+  for (const language of ["en", "hu"]) {
+    for (const [code, field] of Object.entries(toolFields)) {
+      assert.equal(toolErrorMessage(code, language), labels[language][field], code);
+      assert.equal(toolErrorMessage(code, language, "weight.log"), labels[language][field], code);
+    }
+    for (const [code, field] of Object.entries(workoutFields)) {
+      assert.equal(
+        toolErrorMessage(code, language, "record_workout"),
+        labels[language][field],
+        code,
+      );
+      if (Object.hasOwn(toolFields, code)) {
+        assert.equal(
+          toolErrorMessage(code, language, "weight.log"),
+          labels[language][toolFields[code]],
+          code,
+        );
+      }
+    }
+    for (const code of rpcCodes) {
+      assert.equal(rpcErrorMessage(code, language), labels[language][`cloud_rpc_${snake(code)}`]);
+    }
+    assert.equal(
+      toolErrorMessage("NotACode", language),
+      labels[language].cloud_error_fallback.replace("{code}", "NotACode"),
+    );
+    assert.equal(
+      toolErrorMessage(undefined, language),
+      labels[language].cloud_error_fallback.replace("{code}", "undefined"),
+    );
+  }
+  assert.equal(rpcErrorMessage("Missing", "hu"), "Missing");
+  assert.equal(toolErrorMessage("InvalidWeight", "fr"), labels.en.weight_invalid_weight);
+});
+
 test("tools/list localizes descriptions in Hungarian without changing protocol data", async () => {
   const english = await call({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const hungarian = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { language: "hu" });
@@ -93,7 +174,11 @@ test("tools/list localizes descriptions in Hungarian without changing protocol d
   const localizedDescriptions = descriptions(localizeToolSchemas(toolSchemas, "hu"));
   assert.equal(englishDescriptions.length, 343);
   assert.equal(hungarianDescriptions.length, englishDescriptions.length);
+  const englishLabels = new Set(Object.values(labels.en));
+  const hungarianLabels = new Set(Object.values(labels.hu));
   for (let i = 0; i < englishDescriptions.length; i += 1) {
+    assert.ok(englishLabels.has(englishDescriptions[i]), englishDescriptions[i]);
+    assert.ok(hungarianLabels.has(hungarianDescriptions[i]), hungarianDescriptions[i]);
     assert.notEqual(hungarianDescriptions[i], englishDescriptions[i]);
     assert.equal(hungarianDescriptions[i], localizedDescriptions[i]);
   }

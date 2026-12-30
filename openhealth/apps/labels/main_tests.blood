@@ -1,0 +1,10 @@
+namespace openhealth.labels
+
+test "catalog is deterministic JSON with English and Hungarian providers" {
+    let first = catalog_json()
+    let second = catalog_json()
+    assert first == second
+    assert first.starts_with(r#"{"en":{"#)
+    assert first.contains(",\"hu\":{")
+    assert first.ends_with("}}")
+}

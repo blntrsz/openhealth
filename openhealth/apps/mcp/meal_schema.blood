@@ -5,62 +5,41 @@ priv fn meal_decimal(description: str) -> str {
     s.replace("__DESC__", json_text(description))
 }
 
-priv fn meal_person_id(lang: Lang) -> str {
+priv fn meal_person_id(t: i18n.Labels) -> str {
     let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
-    s.replace("__DESC__", json_text(lang.pick(
-        "Person identifier that owns the record.",
-        "A rekord tulajdonosának személyazonosítója.",
-    )))
+    s.replace("__DESC__", json_text(t.person_id))
 }
 
-priv fn meal_request_id(lang: Lang) -> str {
+priv fn meal_request_id(t: i18n.Labels) -> str {
     let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
-    s.replace("__DESC__", json_text(lang.pick(
-        "Required replay key. Identical retries return the original receipt.",
-        "Kötelező kulcs az ismételt kérések azonosításához. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.",
-    )))
+    s.replace("__DESC__", json_text(t.request_id))
 }
 
-priv fn meal_id(lang: Lang) -> str {
+priv fn meal_id(t: i18n.Labels) -> str {
     let s = r#"{"type":"string","minLength":1,"description":"__DESC__"}"#
-    s.replace("__DESC__", json_text(lang.pick(
-        "Record identifier.",
-        "Rekordazonosító.",
-    )))
+    s.replace("__DESC__", json_text(t.meal_record_id))
 }
 
-priv fn meal_revision_required(lang: Lang) -> str {
+priv fn meal_revision_required(t: i18n.Labels) -> str {
     let s = r#"{"type":"integer","minimum":1,"description":"__DESC__"}"#
-    s.replace("__DESC__", json_text(lang.pick(
-        "Current record revision for optimistic concurrency.",
-        "A rekord aktuális revíziója az optimista konkurenciakezeléshez.",
-    )))
+    s.replace("__DESC__", json_text(t.record_revision))
 }
 
-priv fn meal_revision_optional(lang: Lang) -> str {
+priv fn meal_revision_optional(t: i18n.Labels) -> str {
     let s = r#"{"type":"integer","minimum":1,"description":"__DESC__"}"#
-    s.replace("__DESC__", json_text(lang.pick(
-        "Optional specific revision to read; omit for the current revision.",
-        "Opcionális konkrét revízió az olvasáshoz; hagyd el az aktuális revízióhoz.",
-    )))
+    s.replace("__DESC__", json_text(t.optional_revision))
 }
 
-priv fn meal_source(lang: Lang) -> str {
+priv fn meal_source(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["type"],"properties":{
         "type":{"enum":["llm_estimate","product_label","food_database","user_provided"],"description":"__TYPE_DESC__"},
         "note":{"type":"string","description":"__NOTE_DESC__"}
     }}"#
-    s = s.replace("__TYPE_DESC__", json_text(lang.pick(
-        "Provenance of the nutrition data: llm_estimate, product_label, food_database, or user_provided.",
-        "A tápértékadatok származása: llm_estimate, product_label, food_database vagy user_provided.",
-    )))
-    s.replace("__NOTE_DESC__", json_text(lang.pick(
-        "Optional provenance note such as a product or label reference.",
-        "Opcionális származási megjegyzés, például termék- vagy címkehivatkozás.",
-    )))
+    s = s.replace("__TYPE_DESC__", json_text(t.nutrition_provenance))
+    s.replace("__NOTE_DESC__", json_text(t.provenance_note))
 }
 
-priv fn meal_nutrition(lang: Lang) -> str {
+priv fn meal_nutrition(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["kcal","protein","carbs","fat"],"properties":{
         "kcal":__KCAL__,
         "protein":__PROTEIN__,
@@ -71,66 +50,30 @@ priv fn meal_nutrition(lang: Lang) -> str {
         "saturatedFat":__SATFAT__,
         "salt":__SALT__
     }}"#
-    s = s.replace("__KCAL__", meal_decimal(lang.pick(
-        "Energy in kilocalories per 100 g of edible ingredient.",
-        "Energia kilokalóriában 100 g ehető összetevőre.",
-    )))
-    s = s.replace("__PROTEIN__", meal_decimal(lang.pick(
-        "Protein in grams per 100 g of edible ingredient.",
-        "Fehérje grammban 100 g ehető összetevőre.",
-    )))
-    s = s.replace("__CARBS__", meal_decimal(lang.pick(
-        "Carbohydrate in grams per 100 g of edible ingredient.",
-        "Szénhidrát grammban 100 g ehető összetevőre.",
-    )))
-    s = s.replace("__FAT__", meal_decimal(lang.pick(
-        "Fat in grams per 100 g of edible ingredient.",
-        "Zsír grammban 100 g ehető összetevőre.",
-    )))
-    s = s.replace("__FIBER__", meal_decimal(lang.pick(
-        "Optional dietary fiber in grams per 100 g.",
-        "Opcionális élelmi rost grammban 100 g-ra.",
-    )))
-    s = s.replace("__SUGAR__", meal_decimal(lang.pick(
-        "Optional sugar in grams per 100 g.",
-        "Opcionális cukor grammban 100 g-ra.",
-    )))
-    s = s.replace("__SATFAT__", meal_decimal(lang.pick(
-        "Optional saturated fat in grams per 100 g.",
-        "Opcionális telített zsír grammban 100 g-ra.",
-    )))
-    s.replace("__SALT__", meal_decimal(lang.pick(
-        "Optional salt in grams per 100 g.",
-        "Opcionális só grammban 100 g-ra.",
-    )))
+    s = s.replace("__KCAL__", meal_decimal(t.energy_kcal_per_100g))
+    s = s.replace("__PROTEIN__", meal_decimal(t.protein_per_100g))
+    s = s.replace("__CARBS__", meal_decimal(t.carbs_per_100g))
+    s = s.replace("__FAT__", meal_decimal(t.fat_per_100g))
+    s = s.replace("__FIBER__", meal_decimal(t.fiber_per_100g))
+    s = s.replace("__SUGAR__", meal_decimal(t.sugar_per_100g))
+    s = s.replace("__SATFAT__", meal_decimal(t.saturated_fat_per_100g))
+    s.replace("__SALT__", meal_decimal(t.salt_per_100g))
 }
 
-priv fn meal_portion(lang: Lang) -> str {
+priv fn meal_portion(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["id","name","grams"],"properties":{
         "id":{"type":"string","minLength":1,"description":"__ID_DESC__"},
         "name":{"type":"string","minLength":1,"description":"__NAME_DESC__"},
         "grams":__GRAMS__,
         "estimated":{"type":"boolean","description":"__ESTIMATED_DESC__"}
     }}"#
-    s = s.replace("__ID_DESC__", json_text(lang.pick(
-        "Portion id, unique within the ingredient.",
-        "Adagazonosító, az összetevőn belül egyedi.",
-    )))
-    s = s.replace("__NAME_DESC__", json_text(lang.pick(
-        "Human-readable portion name such as slice or cup.",
-        "Emberi olvasásra szánt adagnév, például szelet vagy csésze.",
-    )))
-    s = s.replace("__GRAMS__", meal_decimal(lang.pick(
-        "Edible grams in one portion.",
-        "Egy adag ehető részének tömege grammban.",
-    )))
-    s.replace("__ESTIMATED_DESC__", json_text(lang.pick(
-        "Whether grams is estimated rather than measured.",
-        "Azt jelzi, hogy a grammban megadott tömeg becsült, nem pedig mért érték-e.",
-    )))
+    s = s.replace("__ID_DESC__", json_text(t.ingredient_portion_id))
+    s = s.replace("__NAME_DESC__", json_text(t.portion_name))
+    s = s.replace("__GRAMS__", meal_decimal(t.portion_grams))
+    s.replace("__ESTIMATED_DESC__", json_text(t.portion_grams_estimated))
 }
 
-priv fn meal_ingredient(lang: Lang) -> str {
+priv fn meal_ingredient(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["name","nutrition","source"],"properties":{
         "name":{"type":"string","minLength":1,"description":"__NAME_DESC__"},
         "nutrition":__NUTRITION__,
@@ -141,36 +84,18 @@ priv fn meal_ingredient(lang: Lang) -> str {
         "densityGPerMl":__DENSITY__,
         "densityEstimated":{"type":"boolean","description":"__DENSITY_ESTIMATED_DESC__"}
     }}"#
-    s = s.replace("__NAME_DESC__", json_text(lang.pick(
-        "Ingredient name.",
-        "Összetevő neve.",
-    )))
-    s = s.replace("__NUTRITION__", meal_nutrition(lang))
-    s = s.replace("__SOURCE__", meal_source(lang))
-    s = s.replace("__BRAND_DESC__", json_text(lang.pick(
-        "Optional brand name.",
-        "Opcionális márkanév.",
-    )))
-    s = s.replace("__ALIASES_DESC__", json_text(lang.pick(
-        "Optional alternate names or search aliases.",
-        "Opcionális alternatív nevek vagy keresési aliasok.",
-    )))
-    s = s.replace("__PORTION__", meal_portion(lang))
-    s = s.replace("__PORTIONS_DESC__", json_text(lang.pick(
-        "Optional household portions with gram weights.",
-        "Opcionális háztartási adagok grammban megadott súlyokkal.",
-    )))
-    s = s.replace("__DENSITY__", meal_decimal(lang.pick(
-        "Optional density in grams per milliliter for volume-to-mass conversion.",
-        "Opcionális sűrűség gramm per milliliter egységben a térfogatról tömegre történő átváltáshoz.",
-    )))
-    s.replace("__DENSITY_ESTIMATED_DESC__", json_text(lang.pick(
-        "Whether density is estimated rather than measured.",
-        "A sűrűség becsült, nem mért érték-e.",
-    )))
+    s = s.replace("__NAME_DESC__", json_text(t.ingredient_name))
+    s = s.replace("__NUTRITION__", meal_nutrition(t))
+    s = s.replace("__SOURCE__", meal_source(t))
+    s = s.replace("__BRAND_DESC__", json_text(t.ingredient_brand))
+    s = s.replace("__ALIASES_DESC__", json_text(t.ingredient_aliases))
+    s = s.replace("__PORTION__", meal_portion(t))
+    s = s.replace("__PORTIONS_DESC__", json_text(t.ingredient_portions))
+    s = s.replace("__DENSITY__", meal_decimal(t.ingredient_density))
+    s.replace("__DENSITY_ESTIMATED_DESC__", json_text(t.ingredient_density_estimated))
 }
 
-priv fn meal_ingredient_quantity(lang: Lang) -> str {
+priv fn meal_ingredient_quantity(t: i18n.Labels) -> str {
     let s = r#"{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
             "type":{"const":"grams"},"amount":__GRAMS__}},
@@ -185,33 +110,15 @@ priv fn meal_ingredient_quantity(lang: Lang) -> str {
             "portionId":{"type":"string","minLength":1,"description":"__PORTION_ID_DESC__"},
             "count":__COUNT__}}
     ]}"#
-    s = s.replace("__GRAMS__", meal_decimal(lang.pick(
-        "Amount in grams.",
-        "Mennyiség grammban.",
-    )))
-    s = s.replace("__KILOGRAMS__", meal_decimal(lang.pick(
-        "Amount in kilograms.",
-        "Mennyiség kilogrammban.",
-    )))
-    s = s.replace("__MILLILITERS__", meal_decimal(lang.pick(
-        "Volume in milliliters.",
-        "Térfogat milliliterben.",
-    )))
-    s = s.replace("__LITERS__", meal_decimal(lang.pick(
-        "Volume in liters.",
-        "Térfogat literben.",
-    )))
-    s = s.replace("__PORTION_ID_DESC__", json_text(lang.pick(
-        "Id of a portion declared on the ingredient.",
-        "Az összetevőn megadott adag azonosítója.",
-    )))
-    s.replace("__COUNT__", meal_decimal(lang.pick(
-        "Number of portions.",
-        "Adagok száma.",
-    )))
+    s = s.replace("__GRAMS__", meal_decimal(t.quantity_grams))
+    s = s.replace("__KILOGRAMS__", meal_decimal(t.quantity_kilograms))
+    s = s.replace("__MILLILITERS__", meal_decimal(t.quantity_milliliters))
+    s = s.replace("__LITERS__", meal_decimal(t.quantity_liters))
+    s = s.replace("__PORTION_ID_DESC__", json_text(t.portion_id_reference))
+    s.replace("__COUNT__", meal_decimal(t.portion_count))
 }
 
-priv fn meal_recipe_quantity(lang: Lang) -> str {
+priv fn meal_recipe_quantity(t: i18n.Labels) -> str {
     let s = r#"{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["type","amount"],"properties":{
             "type":{"const":"grams"},"amount":__GRAMS__}},
@@ -225,105 +132,60 @@ priv fn meal_recipe_quantity(lang: Lang) -> str {
             "type":{"const":"batch"},
             "fraction":{"type":"string","minLength":1,"description":"__FRACTION_DESC__"}}}
     ]}"#
-    s = s.replace("__GRAMS__", meal_decimal(lang.pick(
-        "Amount in grams.",
-        "Mennyiség grammban.",
-    )))
-    s = s.replace("__KILOGRAMS__", meal_decimal(lang.pick(
-        "Amount in kilograms.",
-        "Mennyiség kilogrammban.",
-    )))
-    s = s.replace("__PORTION_ID_DESC__", json_text(lang.pick(
-        "Id of a serving declared in the recipe yield.",
-        "A recept hozamában megadott tálalási adag azonosítója.",
-    )))
-    s = s.replace("__COUNT__", meal_decimal(lang.pick(
-        "Number of yield portions.",
-        "Hozamadagok száma.",
-    )))
-    s.replace("__FRACTION_DESC__", json_text(lang.pick(
-        "Fraction of the recipe batch, such as 1/2 or 0.5.",
-        "A recepttétel hányada, például 1/2 vagy 0.5.",
-    )))
+    s = s.replace("__GRAMS__", meal_decimal(t.quantity_grams))
+    s = s.replace("__KILOGRAMS__", meal_decimal(t.quantity_kilograms))
+    s = s.replace("__PORTION_ID_DESC__", json_text(t.serving_id_reference))
+    s = s.replace("__COUNT__", meal_decimal(t.yield_portion_count))
+    s.replace("__FRACTION_DESC__", json_text(t.batch_fraction))
 }
 
-priv fn meal_component(lang: Lang) -> str {
+priv fn meal_component(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["ingredientId","quantity"],"properties":{
         "ingredientId":{"type":"string","minLength":1,"description":"__INGREDIENT_ID_DESC__"},
         "revision":{"type":"integer","minimum":1,"description":"__REVISION_DESC__"},
         "quantity":__QUANTITY__
     }}"#
-    s = s.replace("__INGREDIENT_ID_DESC__", json_text(lang.pick(
-        "Ingredient id referenced by this recipe component.",
-        "Az összetevő azonosítója, amelyre ez a receptkomponens hivatkozik.",
-    )))
-    s = s.replace("__REVISION_DESC__", json_text(lang.pick(
-        "Optional ingredient revision; omit for the current revision.",
-        "Opcionális összetevő-revízió; hagyd ki az aktuális revíziónál.",
-    )))
-    s.replace("__QUANTITY__", meal_ingredient_quantity(lang))
+    s = s.replace("__INGREDIENT_ID_DESC__", json_text(t.recipe_component_ingredient_id))
+    s = s.replace("__REVISION_DESC__", json_text(t.optional_ingredient_revision))
+    s.replace("__QUANTITY__", meal_ingredient_quantity(t))
 }
 
-priv fn meal_serving(lang: Lang) -> str {
+priv fn meal_serving(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["id","name","count"],"properties":{
         "id":{"type":"string","minLength":1,"description":"__ID_DESC__"},
         "name":{"type":"string","minLength":1,"description":"__NAME_DESC__"},
         "count":__COUNT__
     }}"#
-    s = s.replace("__ID_DESC__", json_text(lang.pick(
-        "Serving id, unique within the recipe yield.",
-        "Tálalási adag azonosítója, egyedi a recept hozamán belül.",
-    )))
-    s = s.replace("__NAME_DESC__", json_text(lang.pick(
-        "Human-readable serving name such as bowl or slice.",
-        "Ember számára olvasható tálalási név, például tál vagy szelet.",
-    )))
-    s.replace("__COUNT__", meal_decimal(lang.pick(
-        "Number of servings represented by this yield portion.",
-        "Az e hozamadag által képviselt tálalási adagok száma.",
-    )))
+    s = s.replace("__ID_DESC__", json_text(t.serving_id))
+    s = s.replace("__NAME_DESC__", json_text(t.serving_name))
+    s.replace("__COUNT__", meal_decimal(t.serving_count))
 }
 
-priv fn meal_yield(lang: Lang) -> str {
+priv fn meal_yield(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"properties":{
         "grams":__GRAMS__,
         "portions":{"type":"array","items":__SERVING__,"description":"__PORTIONS_DESC__"},
         "estimated":{"type":"boolean","description":"__ESTIMATED_DESC__"}
     }}"#
-    s = s.replace("__GRAMS__", meal_decimal(lang.pick(
-        "Optional total edible yield in grams.",
-        "Opcionális teljes ehető hozam grammban.",
-    )))
-    s = s.replace("__SERVING__", meal_serving(lang))
-    s = s.replace("__PORTIONS_DESC__", json_text(lang.pick(
-        "Optional named serving portions produced by the recipe.",
-        "A recept által előállított opcionális, elnevezett tálalási adagok.",
-    )))
-    s.replace("__ESTIMATED_DESC__", json_text(lang.pick(
-        "Whether the yield is estimated rather than measured.",
-        "A hozam becsült, nem mért érték-e.",
-    )))
+    s = s.replace("__GRAMS__", meal_decimal(t.recipe_yield_grams))
+    s = s.replace("__SERVING__", meal_serving(t))
+    s = s.replace("__PORTIONS_DESC__", json_text(t.recipe_servings))
+    s.replace("__ESTIMATED_DESC__", json_text(t.recipe_yield_estimated))
 }
 
-priv fn meal_recipe(lang: Lang) -> str {
+priv fn meal_recipe(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["name","ingredients","yield"],"properties":{
         "name":{"type":"string","minLength":1,"description":"__NAME_DESC__"},
         "ingredients":{"type":"array","minItems":1,"items":__COMPONENT__,"description":"__INGREDIENTS_DESC__"},
         "yield":__YIELD__
     }}"#
-    s = s.replace("__NAME_DESC__", json_text(lang.pick(
-        "Recipe name.",
-        "Recept neve.",
-    )))
-    s = s.replace("__COMPONENT__", meal_component(lang))
-    s = s.replace("__INGREDIENTS_DESC__", json_text(lang.pick(
-        "Ingredient components in the recipe.",
-        "A recept összetevői.",
-    )))
-    s.replace("__YIELD__", meal_yield(lang))
+    s = s.replace("__NAME_DESC__", json_text(t.recipe_name))
+    s = s.replace("__COMPONENT__", meal_component(t))
+    s = s.replace("__INGREDIENTS_DESC__", json_text(t.recipe_ingredients))
+    s.replace("__YIELD__", meal_yield(t))
 }
 
-priv fn meal_item(lang: Lang) -> str {
+priv fn meal_item(t: i18n.Labels) -> str {
     let s = r#"{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["type","ingredientId","quantity"],"properties":{
             "type":{"const":"ingredient"},
@@ -336,284 +198,179 @@ priv fn meal_item(lang: Lang) -> str {
             "revision":{"type":"integer","minimum":1,"description":"__RECIPE_REVISION_DESC__"},
             "quantity":__RECIPE_QUANTITY__}}
     ]}"#
-    s = s.replace("__INGREDIENT_ID_DESC__", json_text(lang.pick(
-        "Ingredient id consumed directly.",
-        "Közvetlenül fogyasztott összetevő azonosítója.",
-    )))
-    s = s.replace("__INGREDIENT_REVISION_DESC__", json_text(lang.pick(
-        "Optional ingredient revision; omit for the current revision.",
-        "Opcionális összetevő-revízió; hagyd ki az aktuális revíziónál.",
-    )))
-    s = s.replace("__INGREDIENT_QUANTITY__", meal_ingredient_quantity(lang))
-    s = s.replace("__RECIPE_ID_DESC__", json_text(lang.pick(
-        "Recipe id consumed as part of the meal.",
-        "Az étkezés részeként fogyasztott recept azonosítója.",
-    )))
-    s = s.replace("__RECIPE_REVISION_DESC__", json_text(lang.pick(
-        "Optional recipe revision; omit for the current revision.",
-        "Opcionális receptrevízió; hagyd ki az aktuális revíziónál.",
-    )))
-    s.replace("__RECIPE_QUANTITY__", meal_recipe_quantity(lang))
+    s = s.replace("__INGREDIENT_ID_DESC__", json_text(t.meal_ingredient_id))
+    s = s.replace("__INGREDIENT_REVISION_DESC__", json_text(t.optional_ingredient_revision))
+    s = s.replace("__INGREDIENT_QUANTITY__", meal_ingredient_quantity(t))
+    s = s.replace("__RECIPE_ID_DESC__", json_text(t.meal_recipe_id))
+    s = s.replace("__RECIPE_REVISION_DESC__", json_text(t.optional_recipe_revision))
+    s.replace("__RECIPE_QUANTITY__", meal_recipe_quantity(t))
 }
 
-priv fn meal_entry(lang: Lang) -> str {
+priv fn meal_entry(t: i18n.Labels) -> str {
     let s = r#"{"type":"object","additionalProperties":false,"required":["type","eatenAt","items"],"properties":{
         "type":{"enum":["breakfast","lunch","dinner","snack"],"description":"__TYPE_DESC__"},
         "eatenAt":{"type":"string","format":"date-time","description":"__EATEN_AT_DESC__"},
         "items":{"type":"array","minItems":1,"items":__ITEM__,"description":"__ITEMS_DESC__"}
     }}"#
-    s = s.replace("__TYPE_DESC__", json_text(lang.pick(
-        "Meal type: breakfast, lunch, dinner, or snack.",
-        "Az étkezés típusa: breakfast, lunch, dinner vagy snack.",
-    )))
-    s = s.replace("__EATEN_AT_DESC__", json_text(lang.pick(
-        "When the meal was eaten as an RFC 3339 timestamp with an offset.",
-        "Az étkezés időpontja RFC 3339 időbélyegként, eltolással.",
-    )))
-    s = s.replace("__ITEM__", meal_item(lang))
-    s.replace("__ITEMS_DESC__", json_text(lang.pick(
-        "Ingredients and recipes consumed in this meal.",
-        "Az ebben az étkezésben fogyasztott összetevők és receptek.",
-    )))
+    s = s.replace("__TYPE_DESC__", json_text(t.meal_type))
+    s = s.replace("__EATEN_AT_DESC__", json_text(t.meal_eaten_at))
+    s = s.replace("__ITEM__", meal_item(t))
+    s.replace("__ITEMS_DESC__", json_text(t.meal_items))
 }
 
-priv fn meal_search_fields(lang: Lang) -> str {
+priv fn meal_search_fields(t: i18n.Labels) -> str {
     let s = r#","query":{"type":"string","description":"__QUERY_DESC__"},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"__LIMIT_DESC__"},"cursor":{"type":"string","description":"__CURSOR_DESC__"}"#
-    s = s.replace("__QUERY_DESC__", json_text(lang.pick(
-        "Search text. May be empty to list all records.",
-        "Keresési szöveg. Az összes adat listázásához üres is lehet.",
-    )))
-    s = s.replace("__LIMIT_DESC__", json_text(lang.pick(
-        "Maximum number of items per page (1-100).",
-        "Egy oldalon lévő elemek maximális száma (1-100).",
-    )))
-    s.replace("__CURSOR_DESC__", json_text(lang.pick(
-        "Opaque nextCursor returned by the previous page.",
-        "Az előző oldal által visszaadott átlátszatlan nextCursor.",
-    )))
+    s = s.replace("__QUERY_DESC__", json_text(t.search_query))
+    s = s.replace("__LIMIT_DESC__", json_text(t.page_limit))
+    s.replace("__CURSOR_DESC__", json_text(t.cursor))
 }
 
-priv fn meal_get_fields(lang: Lang) -> str {
+priv fn meal_get_fields(t: i18n.Labels) -> str {
     r#","id":__ID__,"revision":__REVISION__"#
-        .replace("__ID__", meal_id(lang))
-        .replace("__REVISION__", meal_revision_optional(lang))
+        .replace("__ID__", meal_id(t))
+        .replace("__REVISION__", meal_revision_optional(t))
 }
 
-priv fn meal_archive_fields(lang: Lang) -> str {
+priv fn meal_archive_fields(t: i18n.Labels) -> str {
     r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
-        .replace("__ID__", meal_id(lang))
-        .replace("__REVISION__", meal_revision_required(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
+        .replace("__ID__", meal_id(t))
+        .replace("__REVISION__", meal_revision_required(t))
 }
 
-priv fn meal_schema(lang: Lang, required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
+priv fn meal_schema(t: i18n.Labels, required: str, fields: str) -> mcp.Schema fails { mcp.Error } {
     let schema = r#"{"type":"object","additionalProperties":false,"required":["personId"__REQUIRED__],"properties":{"personId":__PERSON_ID____FIELDS__}}"#
     mcp.Schema.parse(
         schema
             .replace("__REQUIRED__", required)
-            .replace("__PERSON_ID__", meal_person_id(lang))
+            .replace("__PERSON_ID__", meal_person_id(t))
             .replace("__FIELDS__", fields),
     )?
 }
 
-priv fn add_meal_tools(lang: Lang, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
-    let ingredient = meal_ingredient(lang)
-    let recipe = meal_recipe(lang)
-    let entry = meal_entry(lang)
+priv fn add_meal_tools(t: i18n.Labels, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+    let ingredient = meal_ingredient(t)
+    let recipe = meal_recipe(t)
+    let entry = meal_entry(t)
     let write_ingredient = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"ingredient":__INGREDIENT__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
-        .replace("__ID__", meal_id(lang))
-        .replace("__REVISION__", meal_revision_required(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
+        .replace("__ID__", meal_id(t))
+        .replace("__REVISION__", meal_revision_required(t))
         .replace("__INGREDIENT__", ingredient)
     let write_recipe = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"recipe":__RECIPE__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
-        .replace("__ID__", meal_id(lang))
-        .replace("__REVISION__", meal_revision_required(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
+        .replace("__ID__", meal_id(t))
+        .replace("__REVISION__", meal_revision_required(t))
         .replace("__RECIPE__", recipe)
     let create_ingredient = r#","requestId":__REQUEST_ID__,"ingredient":__INGREDIENT__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
         .replace("__INGREDIENT__", ingredient)
     let create_recipe = r#","requestId":__REQUEST_ID__,"recipe":__RECIPE__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
         .replace("__RECIPE__", recipe)
     let log_meal = r#","requestId":__REQUEST_ID__,"meal":__MEAL__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
         .replace("__MEAL__", entry)
     let preview_meal = r#","meal":__MEAL__"#.replace("__MEAL__", entry)
     let adjust_meal = r#","requestId":__REQUEST_ID__,"id":__ID__,"revision":__REVISION__,"meal":__MEAL__"#
-        .replace("__REQUEST_ID__", meal_request_id(lang))
-        .replace("__ID__", meal_id(lang))
-        .replace("__REVISION__", meal_revision_required(lang))
+        .replace("__REQUEST_ID__", meal_request_id(t))
+        .replace("__ID__", meal_id(t))
+        .replace("__REVISION__", meal_revision_required(t))
         .replace("__MEAL__", entry)
     let list_meal = r#","from":{"type":"string","format":"date","description":"__FROM_DESC__"},"to":{"type":"string","format":"date","description":"__TO_DESC__"},"type":{"enum":["breakfast","lunch","dinner","snack"],"description":"__TYPE_DESC__"},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"__LIMIT_DESC__"},"cursor":{"type":"string","description":"__CURSOR_DESC__"}"#
-        .replace("__FROM_DESC__", json_text(lang.pick(
-            "Inclusive start local date in YYYY-MM-DD format.",
-            "Helyi kezdő dátum, a kezdőnapot is beleértve, YYYY-MM-DD formátumban.",
-        )))
-        .replace("__TO_DESC__", json_text(lang.pick(
-            "Exclusive end local date in YYYY-MM-DD format.",
-            "Helyi záródátum YYYY-MM-DD formátumban. A zárónap már nem tartozik bele az időszakba.",
-        )))
-        .replace("__TYPE_DESC__", json_text(lang.pick(
-            "Optional meal type filter.",
-            "Opcionális étkezéstípus-szűrő.",
-        )))
-        .replace("__LIMIT_DESC__", json_text(lang.pick(
-            "Maximum number of meals per page (1-100).",
-            "Maximális étkezésszám oldalanként (1-100).",
-        )))
-        .replace("__CURSOR_DESC__", json_text(lang.pick(
-            "Opaque nextCursor returned by the previous page.",
-            "Az előző oldal által visszaadott átlátszatlan nextCursor.",
-        )))
+        .replace("__FROM_DESC__", json_text(t.inclusive_start_date))
+        .replace("__TO_DESC__", json_text(t.exclusive_end_date))
+        .replace("__TYPE_DESC__", json_text(t.meal_type_filter))
+        .replace("__LIMIT_DESC__", json_text(t.meal_page_limit))
+        .replace("__CURSOR_DESC__", json_text(t.cursor))
     let summary_meal = r#","from":{"type":"string","format":"date","description":"__FROM_DESC__"},"to":{"type":"string","format":"date","description":"__TO_DESC__"},"groupBy":{"enum":["mealType","day"],"description":"__GROUP_BY_DESC__"}"#
-        .replace("__FROM_DESC__", json_text(lang.pick(
-            "Inclusive start local date in YYYY-MM-DD format.",
-            "Helyi kezdő dátum, a kezdőnapot is beleértve, YYYY-MM-DD formátumban.",
-        )))
-        .replace("__TO_DESC__", json_text(lang.pick(
-            "Exclusive end local date in YYYY-MM-DD format.",
-            "Helyi záródátum YYYY-MM-DD formátumban. A zárónap már nem tartozik bele az időszakba.",
-        )))
-        .replace("__GROUP_BY_DESC__", json_text(lang.pick(
-            "Optional grouping: mealType or day.",
-            "Opcionális csoportosítás: mealType vagy day.",
-        )))
+        .replace("__FROM_DESC__", json_text(t.inclusive_start_date))
+        .replace("__TO_DESC__", json_text(t.exclusive_end_date))
+        .replace("__GROUP_BY_DESC__", json_text(t.meal_group_by))
 
     tools.push(mcp.Tool.new(
         "ingredient.create",
-        lang.pick(
-            "Create a reusable ingredient with nutrients per 100 g, provenance, optional portions and density. Identical requestId retries replay the original receipt.",
-            "Hozz létre egy újra felhasználható összetevőt. Add meg a 100 g-ra vetített tápértékeket és az adatok forrását, valamint igény szerint az adagokat és a sűrűséget. Ha ugyanazzal a requestId értékkel ismétled meg a kérést, az eredeti visszaigazolást kapod vissza.",
-        ),
-        meal_schema(lang, r#","requestId","ingredient""#, create_ingredient)?,
+        t.create_ingredient.clone(),
+        meal_schema(t, r#","requestId","ingredient""#, create_ingredient)?,
     ))
     tools.push(mcp.Tool.new(
         "ingredient.update",
-        lang.pick(
-            "Replace a complete ingredient using the current revision. Give a new requestId for each distinct write.",
-            "Teljes összetevő cseréje az aktuális revízió használatával. Minden különböző íráshoz adj meg új requestId-t.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision","ingredient""#, write_ingredient)?,
+        t.update_ingredient.clone(),
+        meal_schema(t, r#","requestId","id","revision","ingredient""#, write_ingredient)?,
     ))
     tools.push(mcp.Tool.new(
         "ingredient.get",
-        lang.pick(
-            "Read an ingredient and its current revision, or a specific revision when provided.",
-            "Egy összetevő és az aktuális revíziója olvasása, vagy megadott esetben egy adott revízióé.",
-        ),
-        meal_schema(lang, r#","id""#, meal_get_fields(lang))?,
+        t.get_ingredient.clone(),
+        meal_schema(t, r#","id""#, meal_get_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "ingredient.search",
-        lang.pick(
-            "Search ingredients by name, aliases or brand. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
-            "Összetevők keresése név, aliasok vagy márka szerint. A lekérdezés lehet üres, hogy mindenre illeszkedjen. A következő oldalhoz add át a nextCursor-t cursor paraméterként.",
-        ),
-        meal_schema(lang, r#","query""#, meal_search_fields(lang))?,
+        t.search_ingredients.clone(),
+        meal_schema(t, r#","query""#, meal_search_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "ingredient.archive",
-        lang.pick(
-            "Archive an ingredient using its current revision, preserving history. Requires a replay requestId.",
-            "Összetevő archiválása az aktuális revízióval, az előzmények megőrzésével. Újrajátszási requestId szükséges.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision""#, meal_archive_fields(lang))?,
+        t.archive_ingredient.clone(),
+        meal_schema(t, r#","requestId","id","revision""#, meal_archive_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "recipe.create",
-        lang.pick(
-            "Create a reusable recipe from ingredient components and a yield. Quantities for ingredients use grams, kilograms, milliliters, liters or declared portions. Identical requestId retries replay the original receipt.",
-            "Hozz létre egy újra felhasználható receptet az összetevők és a hozam megadásával. Az összetevők mennyiségét grammban, kilogrammban, milliliterben, literben vagy előre megadott adagokban add meg. Ha ugyanazzal a requestId értékkel ismétled meg a kérést, az eredeti visszaigazolást kapod vissza.",
-        ),
-        meal_schema(lang, r#","requestId","recipe""#, create_recipe)?,
+        t.create_recipe.clone(),
+        meal_schema(t, r#","requestId","recipe""#, create_recipe)?,
     ))
     tools.push(mcp.Tool.new(
         "recipe.update",
-        lang.pick(
-            "Replace a complete recipe using the current revision. Give a new requestId for each distinct write.",
-            "Teljes recept cseréje az aktuális revízió használatával. Minden különböző íráshoz adj meg új requestId-t.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision","recipe""#, write_recipe)?,
+        t.update_recipe.clone(),
+        meal_schema(t, r#","requestId","id","revision","recipe""#, write_recipe)?,
     ))
     tools.push(mcp.Tool.new(
         "recipe.get",
-        lang.pick(
-            "Read a recipe and its current revision, or a specific revision when provided.",
-            "Egy recept és az aktuális revíziója olvasása, vagy megadott esetben egy adott revízióé.",
-        ),
-        meal_schema(lang, r#","id""#, meal_get_fields(lang))?,
+        t.get_recipe.clone(),
+        meal_schema(t, r#","id""#, meal_get_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "recipe.search",
-        lang.pick(
-            "Search recipes by name. The query may be empty to match all. Pass nextCursor as cursor for the next page.",
-            "Receptek keresése név szerint. A lekérdezés lehet üres, hogy mindenre illeszkedjen. A következő oldalhoz add át a nextCursor-t cursor paraméterként.",
-        ),
-        meal_schema(lang, r#","query""#, meal_search_fields(lang))?,
+        t.search_recipes.clone(),
+        meal_schema(t, r#","query""#, meal_search_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "recipe.archive",
-        lang.pick(
-            "Archive a recipe using its current revision, preserving history. Requires a replay requestId.",
-            "Recept archiválása az aktuális revízióval, az előzmények megőrzésével. Újrajátszási requestId szükséges.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision""#, meal_archive_fields(lang))?,
+        t.archive_recipe.clone(),
+        meal_schema(t, r#","requestId","id","revision""#, meal_archive_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "meal.log",
-        lang.pick(
-            "Record one meal atomically. Use RFC 3339 eatenAt with an offset, tagged ingredients or recipes, and requestId as the replay key. Identical retries return the original receipt.",
-            "Rögzíts egy étkezést egyetlen atomi művelettel. Az eatenAt mezőben adj meg egy időzóna-eltolást tartalmazó RFC 3339 szerinti időbélyeget. Használj címkézett összetevőket vagy recepteket, az ismételt kérések azonosítására pedig a requestId értékét. Azonos kérés megismétlésekor az eredeti visszaigazolást kapod vissza.",
-        ),
-        meal_schema(lang, r#","requestId","meal""#, log_meal)?,
+        t.log_meal.clone(),
+        meal_schema(t, r#","requestId","meal""#, log_meal)?,
     ))
     tools.push(mcp.Tool.new(
         "meal.preview",
-        lang.pick(
-            "Calculate meal lines and nutrient totals without saving the meal. Use the same meal input shape as meal.log.",
-            "Számítsd ki az étkezés egyes tételeinek tápértékét és a tápanyagok összmennyiségét az étkezés mentése nélkül. Az étkezés adatait a meal.log bemeneti formátumában add meg.",
-        ),
-        meal_schema(lang, r#","meal""#, preview_meal)?,
+        t.preview_meal.clone(),
+        meal_schema(t, r#","meal""#, preview_meal)?,
     ))
     tools.push(mcp.Tool.new(
         "meal.adjust",
-        lang.pick(
-            "Replace a complete meal by id using its current revision. Give a new requestId for each distinct write.",
-            "Teljes étkezés cseréje id alapján az aktuális revízió használatával. Minden különböző íráshoz adj meg új requestId-t.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision","meal""#, adjust_meal)?,
+        t.adjust_meal.clone(),
+        meal_schema(t, r#","requestId","id","revision","meal""#, adjust_meal)?,
     ))
     tools.push(mcp.Tool.new(
         "meal.retract",
-        lang.pick(
-            "Retract a meal from active views using its current revision, preserving event history. Requires a replay requestId.",
-            "Étkezés visszavonása az aktív nézetekből az aktuális revízióval, az eseményelőzmények megőrzésével. Újrajátszási requestId szükséges.",
-        ),
-        meal_schema(lang, r#","requestId","id","revision""#, meal_archive_fields(lang))?,
+        t.retract_meal.clone(),
+        meal_schema(t, r#","requestId","id","revision""#, meal_archive_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "meal.get",
-        lang.pick(
-            "Read a meal and its current revision, or a specific revision when provided.",
-            "Egy étkezés és az aktuális revíziója olvasása, vagy megadott esetben egy adott revízióé.",
-        ),
-        meal_schema(lang, r#","id""#, meal_get_fields(lang))?,
+        t.get_meal.clone(),
+        meal_schema(t, r#","id""#, meal_get_fields(t))?,
     ))
     tools.push(mcp.Tool.new(
         "meal.list",
-        lang.pick(
-            "List meals newest first. from is inclusive and to is exclusive; both are local YYYY-MM-DD days. Optionally filter by meal type and pass nextCursor as cursor for the next page.",
-            "Étkezések listázása legújabb elöl. A from inkluzív, a to exkluzív; mindkettő helyi YYYY-MM-DD formátumú nap. Opcionálisan szűrhetsz étkezéstípus szerint, és a következő oldalhoz add át a nextCursor-t cursor paraméterként.",
-        ),
-        meal_schema(lang, "", list_meal)?,
+        t.list_meals.clone(),
+        meal_schema(t, "", list_meal)?,
     ))
     tools.push(mcp.Tool.new(
         "meal.summary",
-        lang.pick(
-            "Summarize nutrients over the half-open local date range from inclusive to exclusive. Optionally group by mealType or day.",
-            "Tápanyagok összegzése a félig nyílt helyi dátumtartományban: from inkluzív, to exkluzív. Opcionálisan csoportosíts mealType vagy day szerint.",
-        ),
-        meal_schema(lang, r#","from","to""#, summary_meal)?,
+        t.summarize_meals.clone(),
+        meal_schema(t, r#","from","to""#, summary_meal)?,
     ))
 }

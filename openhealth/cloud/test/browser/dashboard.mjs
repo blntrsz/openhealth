@@ -41,7 +41,7 @@ test("dashboard skeletons, query reuse, invalidation and cross-tab logout", asyn
       }
       return route.fulfill({ json: { items: [], nextCursor: null } });
     }
-    if (!["/", "/app.js", "/app.css"].includes(url.pathname)) return route.abort();
+    if (!["/", "/app.js", "/labels.js", "/app.css"].includes(url.pathname)) return route.abort();
     const file = url.pathname === "/" ? "/index.html" : url.pathname;
     return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
   });
@@ -216,7 +216,7 @@ test("dashboard medications tab renders read-only synthetic sections and reports
       if (query.view === "medicationAdherence") return route.fulfill({ json: adherence });
       return route.fulfill({ status: 404, json: { error: "InvalidView" } });
     }
-    if (!["/", "/app.js", "/app.css"].includes(url.pathname)) return route.abort();
+    if (!["/", "/app.js", "/labels.js", "/app.css"].includes(url.pathname)) return route.abort();
     const file = url.pathname === "/" ? "/index.html" : url.pathname;
     return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
   });
@@ -365,7 +365,7 @@ test("mobile hides section navigation while desktop keeps it", async (t) => {
         const query = req.postDataJSON();
         return route.fulfill({ json: query.view === "settings" ? { connected: false } : { items: [], nextCursor: null } });
       }
-      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
       const file = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
     });
@@ -474,7 +474,7 @@ test("lab results open as full pages with filtering and history", async (t) => {
         if (query.view === "summary") return route.fulfill({ json: { total: null } });
         return route.fulfill({ json: { items: [], nextCursor: null } });
       }
-      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
       const file = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
     });
@@ -629,7 +629,7 @@ test("dashboard overview shows the selected day's medications with a stable View
         }
         return route.fulfill({ json: { items: [], nextCursor: null } });
       }
-      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
       const file = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
     });
@@ -800,7 +800,7 @@ test("cloud dashboard daily workout diary covers EN/HU, narrow/wide, empty and f
         }
         return route.fulfill({ json: { items: [], nextCursor: null } });
       }
-      if (!["/", "/app.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
+      if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) return route.abort();
       const file = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
     });
