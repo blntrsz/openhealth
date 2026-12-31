@@ -1,0 +1,192 @@
+namespace core
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Summary {
+    pub biomarker: str
+    pub latest: Lab.Measurement
+    pub previous: Option<Lab.Measurement>
+    pub count: u64
+    pub aliases: Vec<str>
+    pub favorite: bool
+    pub change: Option<str>
+    pub percent_change: Option<str>
+    pub minimum: Option<str>
+    pub maximum: Option<str>
+    pub sparkline: Vec<Lab.Measurement>
+}
+
+priv fn lab_summary_unit(item: Lab.Measurement) -> Option<str> {
+    match item.observation.value {
+        .Quantity { amount: _, comparator: _, unit } => match unit {
+            .Some(value) => {
+                if value.trim().is_empty() { .None } else { .Some(value.clone()) }
+            }
+            .None => .None,
+        }
+        _ => .None,
+    }
+}
+
+priv fn lab_summary_amount(item: Lab.Measurement) -> Option<str> {
+    match item.observation.value {
+        .Quantity { amount, comparator: _, unit: _ } => .Some(amount.clone())
+        _ => .None,
+    }
+}
+
+priv fn lab_summary_compatible(item: Lab.Measurement, anchor: Lab.Measurement, biomarker: str) -> bool {
+    let anchor_key = match anchor.observation.biomarker {
+        .Some(key) => key
+        .None => return false
+    }
+    let item_key = match item.observation.biomarker {
+        .Some(key) => key
+        .None => return false
+    }
+    if anchor_key != biomarker || item_key != biomarker { return false }
+    let anchor_unit = match lab_summary_unit(anchor) {
+        .Some(unit) => unit
+        .None => return false
+    }
+    let item_unit = match lab_summary_unit(item) {
+        .Some(unit) => unit
+        .None => return false
+    }
+    if anchor_unit != item_unit { return false }
+    let anchor_specimen = match anchor.observation.specimen {
+        .Some(value) => value
+        .None => return false
+    }
+    let item_specimen = match item.observation.specimen {
+        .Some(value) => value
+        .None => return false
+    }
+    if anchor_specimen.trim().is_empty() || item_specimen.trim().is_empty() { return false }
+    if anchor_specimen != item_specimen { return false }
+    let anchor_method = match anchor.observation.method {
+        .Some(value) => value
+        .None => return false
+    }
+    let item_method = match item.observation.method {
+        .Some(value) => value
+        .None => return false
+    }
+    if anchor_method.trim().is_empty() || item_method.trim().is_empty() { return false }
+    anchor_method == item_method
+}
+
+priv fn lab_summary_exact_value(item: Lab.Measurement, biomarker: str) -> Option<decimal.Decimal> {
+    let key = match item.observation.biomarker {
+        .Some(value) => value
+        .None => return .None
+    }
+    if key != biomarker { return .None }
+    match item.observation.value {
+        .Quantity { amount, comparator, unit: _ } => {
+            if comparator is .Some(value) {
+                if value != "=" { return .None }
+            }
+            summary_decimal_parse(amount)
+        }
+        _ => .None,
+    }
+}
+
+pub fn summarize(biomarker: str, items: Vec<Lab.Measurement>, favorite: bool) -> Lab.Summary {
+    let latest = items[0].clone()
+    let aliases: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for item in items {
+        let label = item.observation.source.label.clone()
+        if !label.trim().is_empty() {
+            if seen.insert(label.clone()) { aliases.push(label) }
+        }
+    }
+
+    let exact_items: Vec<Lab.Measurement> = []
+    let exact_values: Vec<decimal.Decimal> = []
+    let exact_amounts: Vec<str> = []
+    for item in items {
+        if lab_summary_compatible(item, latest, biomarker) {
+            if lab_summary_exact_value(item, biomarker) is .Some(value) {
+                let amount = match lab_summary_amount(item) {
+                    .Some(raw) => raw
+                    .None => continue
+                }
+                exact_items.push(item.clone())
+                exact_values.push(value)
+                exact_amounts.push(amount)
+            }
+        }
+    }
+
+    let previous: Option<Lab.Measurement> = .None
+    let latest_exact = lab_summary_exact_value(latest, biomarker)
+    if latest_exact is .Some(_) {
+        if exact_items.len() > 1 { previous = .Some(exact_items[1].clone()) }
+    } else if !exact_items.is_empty() {
+        previous = .Some(exact_items[0].clone())
+    }
+
+    let change: Option<str> = .None
+    let percent_change: Option<str> = .None
+    if latest_exact is .Some(current) {
+        if previous is .Some(prior) {
+            if lab_summary_exact_value(prior, biomarker) is .Some(base) {
+                change = summary_decimal_change(current, base)
+                let unit = lab_summary_unit(latest) ?? ""
+                if unit.trim() != "%" {
+                    percent_change = summary_decimal_percent(current, base)
+                }
+            }
+        }
+    }
+
+    let minimum: Option<str> = .None
+    let maximum: Option<str> = .None
+    let min_value = decimal.Decimal.ZERO
+    let max_value = decimal.Decimal.ZERO
+    let have_extrema = false
+    for i in 0..exact_values.len() {
+        let value = exact_values[i]
+        if !have_extrema {
+            have_extrema = true
+            min_value = value
+            max_value = value
+            minimum = .Some(exact_amounts[i].clone())
+            maximum = .Some(exact_amounts[i].clone())
+        } else {
+            if value.lt(min_value) {
+                min_value = value
+                minimum = .Some(exact_amounts[i].clone())
+            }
+            if value.gt(max_value) {
+                max_value = value
+                maximum = .Some(exact_amounts[i].clone())
+            }
+        }
+    }
+
+    let spark_count = if exact_items.len() > 12 { 12 } else { exact_items.len() }
+    let sparkline: Vec<Lab.Measurement> = []
+    let cursor = spark_count
+    while cursor > 0 {
+        cursor -= 1
+        sparkline.push(exact_items[cursor].clone())
+    }
+
+    Lab.Summary {
+        biomarker: biomarker.clone(),
+        latest,
+        previous,
+        count: items.len(),
+        aliases,
+        favorite,
+        change,
+        percent_change,
+        minimum,
+        maximum,
+        sparkline,
+    }
+}

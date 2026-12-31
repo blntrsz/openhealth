@@ -16,6 +16,8 @@ priv layer TestSqlHost: core.SqlHost {
     fn request(payload: str) -> str fails { core.SqlError } {
         if payload.contains("INSERT INTO weight_events") {
             r#"["1","1"]"#
+        } else if payload.contains("DELETE FROM lab_favorites") || payload.contains("INSERT OR IGNORE INTO lab_favorites") {
+            r#"["1","0"]"#
         } else if payload.contains("SELECT command,body FROM workout_events") {
             "[]"
         } else {
@@ -295,6 +297,17 @@ test "host dispatch routes tools and maps decode and domain errors" {
                 args: r#"{"personId":"p","requestId":"w","workout":{"day":"2026-13-01","kind":"simple","efforts":[{"type":"simple","name":"Synthetic"}]}}"#,
                 expected: r#"{"ok":false,"error":"InvalidDay"}"#,
             },
+            DispatchCase { name: "lab.biomarkers", args: r#"{"personId":"p","biomarker":"glucose"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.biomarkers", args: r#"{"personId":"p","query":"glucose"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.biomarkers", args: r#"{"personId":"p","limit":0}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.trend", args: r#"{"personId":"p"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.trend", args: r#"{"personId":"p","biomarker":""}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.trend", args: r#"{"personId":"p","biomarker":"glucose","query":"x"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.trend", args: r#"{"personId":"p","biomarker":"glucose","limit":0}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"","favorite":true}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose","favorite":true}"#, expected: r#"{"ok":true,"value":{"biomarker":"glucose","favorite":true}}"# },
+            DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose","favorite":false}"#, expected: r#"{"ok":true,"value":{"biomarker":"glucose","favorite":false}}"# },
             DispatchCase { name: "unknown.tool", args: "{}", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
         ]
         for c in cases {
@@ -326,4 +339,15 @@ test "ingredient validation returns the typed decimal representation for replay"
     assert response.contains(r#""kcal":"1.2300""#)
     assert response.contains(r#""protein":"0.123456789012345678""#)
     assert !response.contains("aliases")
+}
+
+test "biomarker projection and favorites schema is part of the shared lab schema" {
+    let schema = core.lab_schema()
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_observations")
+    assert schema.contains("CREATE INDEX IF NOT EXISTS lab_observation_marker")
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_projection_meta")
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_projection_keys")
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_projection_edges")
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_summary_cache")
+    assert schema.contains("CREATE TABLE IF NOT EXISTS lab_favorites")
 }

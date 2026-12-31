@@ -289,7 +289,9 @@ test("cloud workout view returns authenticated daily pages, isolates profiles an
       [{ view: "workouts", start: DAY, cursor: "999" }, "InvalidCursor"],
       [{ view: "workouts", start: DAY, cursor: bobWorkout.id }, "InvalidCursor"],
       [{ view: "workouts", start: DAY, cursor: 7 }, "InvalidRequest"],
-      [{ view: "workouts", start: DAY, limit: 1 }, "InvalidRequest"],
+      [{ view: "workouts", start: DAY, query: "synthetic" }, "InvalidRequest"],
+      [{ view: "workouts", start: DAY, limit: 0 }, "InvalidRequest"],
+      [{ view: "workouts", start: DAY, limit: 101 }, "InvalidRequest"],
     ];
     for (const [body, error] of cases) {
       const response = await c.request("/api/view", {

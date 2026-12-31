@@ -1,0 +1,71 @@
+namespace core
+
+// Profile-wide watchlist for laboratory biomarkers. The table lives in the
+// same SQL database as laboratory events so native and hosted adapters share
+// one persistence contract and profile isolation always filters by person_id.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Favorite {
+    pub biomarker: str
+    pub favorite: bool
+}
+
+pub fn lab_favorite_schema() -> str {
+    """
+        CREATE TABLE IF NOT EXISTS lab_favorites (
+            person_id TEXT NOT NULL,
+            biomarker TEXT NOT NULL,
+            PRIMARY KEY (person_id, biomarker)
+        );
+        """
+}
+
+pub fn lab_favorites(person: str) -> Vec<str> needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    let rows = Sql.query(
+        "SELECT biomarker FROM lab_favorites WHERE person_id=? ORDER BY biomarker ASC",
+        [bsqlite.OwnedVal.text(person)], "s",
+    ) catch { _ => fail .Storage }
+    let items: Vec<str> = []
+    for row in rows.rows {
+        let .Some(key) = row.vals[0].as_str() else { fail .Storage }
+        items.push(key)
+    }
+    items
+}
+
+pub fn lab_is_favorite(person: str, biomarker: str) -> bool needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    lab_key(biomarker)?
+    let rows = Sql.query(
+        "SELECT 1 FROM lab_favorites WHERE person_id=? AND biomarker=? LIMIT 1",
+        [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker)], "i",
+    ) catch { _ => fail .Storage }
+    !rows.is_empty()
+}
+
+/// Idempotently add or remove one biomarker for one profile. Callers own the
+/// transaction so a failed insert cannot leave a partially updated watchlist.
+pub fn lab_favorite_set(person: str, biomarker: str, favorite: bool) -> Lab.Favorite
+    needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    lab_key(biomarker)?
+    let remove: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(biomarker),
+    ]
+    let _ = Sql.execute(
+        "DELETE FROM lab_favorites WHERE person_id=? AND biomarker=?", remove,
+    ) catch { _ => fail .Storage }
+    if favorite {
+        let insert: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(person),
+            bsqlite.OwnedVal.text(biomarker),
+        ]
+        let _ = Sql.execute(
+            "INSERT OR IGNORE INTO lab_favorites(person_id, biomarker) VALUES(?, ?)",
+            insert,
+        ) catch { _ => fail .Storage }
+    }
+    Lab.Favorite { biomarker: biomarker.clone(), favorite }
+}

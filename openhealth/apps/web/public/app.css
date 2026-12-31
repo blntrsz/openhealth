@@ -1736,3 +1736,785 @@ body.booting main {
   background: var(--green);
   color: white;
 }
+
+/* Biomarker trends */
+select {
+  font: inherit;
+  color: inherit;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.labTabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  max-width: 100%;
+  padding: 4px;
+  background: #eef3f0;
+  border-radius: 12px;
+}
+.labTabs a.labTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  position: relative;
+}
+.labTabs a.labTab:hover {
+  color: var(--green);
+}
+.labTabs a.labTab[aria-current="page"] {
+  background: #fff;
+  color: var(--green);
+  box-shadow: 0 1px 4px #102e261a;
+}
+.trendsOverview {
+  display: grid;
+  gap: 18px;
+}
+.trendToolbar {
+  padding: 18px 20px;
+}
+.trendFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.field > span:first-child {
+  line-height: 1.3;
+}
+.field input,
+.field select,
+.customRange input {
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid #dce5df;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 0;
+}
+.field select {
+  padding-right: 28px;
+}
+.field select:focus-visible,
+.field input:focus-visible {
+  outline: 3px solid #6ec1ab;
+  outline-offset: 2px;
+}
+.trendSearchField {
+  flex: 1 1 250px;
+}
+.trendFilters .field:not(.trendSearchField) {
+  flex: 0 1 172px;
+}
+.searchInput {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid #dce5df;
+  border-radius: 10px;
+  background: #fff;
+}
+.searchInput:focus-within {
+  outline: 3px solid #6ec1ab;
+  outline-offset: 2px;
+}
+.searchInput svg {
+  color: var(--muted);
+}
+.searchInput input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+.searchInput input:focus-visible {
+  outline: none;
+}
+.checkField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding-bottom: 1px;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.checkField input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--green);
+}
+.trendError {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #f3d6bd;
+  border-radius: 10px;
+  background: #fff3e8;
+  color: #8a3c1a;
+  font-size: 13px;
+}
+.trendError[hidden] {
+  display: none;
+}
+.tableScroll {
+  overflow-x: auto;
+}
+.trendTable,
+.historyTable,
+.chart-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.trendTable th,
+.historyTable th,
+.chart-table th {
+  padding: 0 8px 9px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.trendTable td,
+.historyTable td,
+.chart-table td {
+  padding: 11px 8px;
+  border-top: 1px solid #edf0ed;
+  vertical-align: middle;
+}
+.trendTable tbody tr:first-child td,
+.historyTable tbody tr:first-child td,
+.chart-table tbody tr:first-child td {
+  border-top: 0;
+}
+.trendTable tbody tr:hover {
+  background: #fafcfb;
+}
+.trendTable .col-fav {
+  width: 34px;
+  padding-right: 0;
+}
+.favorite-toggle {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: #9aa8a3;
+}
+.favorite-toggle:hover {
+  background: #f5f9f7;
+  color: #b98520;
+}
+.favorite-toggle[aria-pressed="true"] {
+  color: #c28a17;
+}
+.favorite-toggle[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.col-name a {
+  display: block;
+}
+.biomarker-link b {
+  display: block;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.biomarker-link:hover b {
+  color: var(--green);
+}
+.biomarker-link small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.col-latest b,
+.col-prev,
+.col-change b {
+  font-weight: 600;
+}
+.col-latest .badge {
+  margin-left: 4px;
+}
+.unit {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.col-change {
+  white-space: nowrap;
+}
+.changeAbs {
+  display: inline-block;
+  font-weight: 600;
+}
+.changePct {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.col-date {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.col-spark {
+  width: 96px;
+  color: var(--green);
+}
+.sparkline {
+  overflow: visible;
+}
+.sparkEmpty {
+  color: var(--muted);
+}
+.col-count {
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+.trendTable th:last-child {
+  text-align: right;
+}
+.trendDetail {
+  display: grid;
+  gap: 18px;
+}
+.trendDetailBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.detailFav {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+}
+.trendIdent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.trendIdent b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.trend-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.trend-stat {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #e7efeb;
+  border-radius: 12px;
+  background: #f7faf8;
+}
+.trend-stat dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.trend-stat dd {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.trend-stat.statLatest {
+  grid-column: span 2;
+}
+.statLatest dd {
+  font-size: 19px;
+  line-height: 1.25;
+}
+.statBig {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+.statUnit {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.statMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.statMuted {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.trendNotes {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.trend-note {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid #e7efeb;
+  border-radius: 10px;
+  background: #f7faf8;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.trend-note[data-note="incompatible"],
+.trend-note[data-note="censored"],
+.trend-note[data-note="qualitative"] {
+  border-left: 3px solid #d9a14a;
+}
+.rangeControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+.rangeLabel {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.rangeSegments {
+  flex-wrap: wrap;
+}
+.customRange {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+  margin-top: 12px;
+}
+.customRange[hidden] {
+  display: none;
+}
+.rangeApply {
+  margin: 0;
+  padding: 9px 14px;
+}
+.chart-wrap {
+  position: relative;
+  margin-top: 14px;
+}
+.trend-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  border-radius: 8px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.trend-chart:focus-visible {
+  outline: 3px solid #6ec1ab;
+  outline-offset: 4px;
+}
+.chart-band {
+  fill: #14745c;
+  opacity: 0.075;
+}
+.chart-line {
+  pointer-events: none;
+}
+.chart-point {
+  cursor: pointer;
+  transition: r 0.12s ease;
+}
+.chart-point.active {
+  stroke-width: 3;
+}
+.axisLabel {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.chart-tooltip {
+  position: absolute;
+  z-index: 3;
+  min-width: 150px;
+  max-width: min(250px, 78vw);
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: none;
+  box-shadow: 0 5px 16px #0d261f33;
+  transform: translate(-50%, -115%);
+}
+.chart-tooltip[hidden] {
+  display: none;
+}
+.chart-tooltip.below {
+  transform: translate(-50%, 16px);
+}
+.chart-tooltip .tooltip-value {
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+}
+.chart-tooltip .tooltip-value span {
+  color: #cfe0da;
+  font-size: 12px;
+  font-weight: 400;
+}
+.chart-tooltip .tooltip-date,
+.chart-tooltip .tooltip-lab,
+.chart-tooltip .tooltip-range {
+  color: #d6e3df;
+}
+.chart-tooltip .tooltip-range {
+  margin-top: 2px;
+}
+.chart-tooltip .tooltip-flag {
+  margin-top: 5px;
+}
+.chart-empty {
+  margin-top: 14px;
+  padding: 34px 16px;
+  border: 1px dashed #dce5df;
+  border-radius: 12px;
+  background: #f7faf8;
+  color: var(--muted);
+  font-size: 13.5px;
+  text-align: center;
+}
+.chartDetails {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.chartDetails summary {
+  color: var(--green);
+  font-weight: 600;
+  cursor: pointer;
+}
+.chartDetails .tableScroll {
+  margin-top: 10px;
+}
+.chart-table {
+  font-size: 12.5px;
+}
+.chart-table td,
+.chart-table th {
+  padding: 8px 7px;
+}
+.field.historyOrder {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.historyOrder select {
+  min-width: auto;
+  min-height: 34px;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+.rangeCell {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.rangeCell b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.rangeCell > div + div {
+  margin-top: 2px;
+}
+.historyReason {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.history-row.secondary td {
+  background: #fbfcfb;
+}
+.report-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--green);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.report-link:hover {
+  text-decoration: underline;
+}
+.obsLinks {
+  flex-basis: 100%;
+  margin-top: -6px;
+}
+.obsTrendLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.trendSkStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.trendSkStats .sk {
+  height: 56px;
+  border-radius: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-point {
+    transition: none;
+  }
+}
+@media (max-width: 980px) {
+  .trend-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .trendFilters .field,
+  .trendFilters .field:not(.trendSearchField),
+  .trendSearchField {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .trendFilters .checkField {
+    flex: 1 1 100%;
+    min-height: 30px;
+  }
+  .field input,
+  .field select,
+  .customRange input {
+    font-size: 16px;
+  }
+  .trendTable,
+  .trendTable thead,
+  .trendTable tbody,
+  .trendTable tr,
+  .trendTable td {
+    display: block;
+    width: 100%;
+  }
+  .trendTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .trendTable tr.biomarker-row {
+    position: relative;
+    padding: 14px 4px 14px 42px;
+    border-top: 1px solid #edf0ed;
+  }
+  .trendTable tr.biomarker-row:first-child {
+    border-top: 0;
+  }
+  .trendTable tr.biomarker-row:hover {
+    background: transparent;
+  }
+  .trendTable td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 3px 0;
+    border: 0;
+    text-align: right;
+  }
+  .trendTable td::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+  }
+  .trendTable td.col-fav {
+    position: absolute;
+    left: 0;
+    top: 12px;
+    display: block;
+    width: 32px;
+    padding: 0;
+  }
+  .trendTable td.col-fav::before {
+    display: none;
+  }
+  .trendTable td.col-name {
+    display: block;
+    padding: 0 0 5px;
+    text-align: left;
+  }
+  .trendTable td.col-name::before {
+    display: none;
+  }
+  .trendTable td.col-name .biomarker-link b {
+    font-size: 15px;
+  }
+  .trendTable td.col-spark {
+    align-items: center;
+  }
+  .trendTable td.col-spark .sparkline {
+    margin-left: auto;
+  }
+  .trendTable td.col-change {
+    flex-wrap: wrap;
+  }
+  .trendTable td.col-change .changePct {
+    display: inline;
+    margin: 0 0 0 6px;
+  }
+  .trendTable td.col-date {
+    color: var(--ink);
+  }
+  .trendTable td.col-count {
+    color: var(--ink);
+  }
+  .trend-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .trend-stat.statLatest {
+    grid-column: span 2;
+  }
+  .trendHistoryCard .cardhead {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .historyTable,
+  .historyTable thead,
+  .historyTable tbody,
+  .historyTable tr,
+  .historyTable td {
+    display: block;
+    width: 100%;
+  }
+  .historyTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .historyTable tr.history-row {
+    padding: 13px 0;
+    border-top: 1px solid #edf0ed;
+  }
+  .historyTable tr.history-row:first-child {
+    border-top: 0;
+  }
+  .historyTable td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 3px 0;
+    border: 0;
+    text-align: right;
+  }
+  .historyTable td::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+  }
+  .historyTable td .rangeCell {
+    text-align: right;
+  }
+  .historyTable td .historyReason {
+    flex-basis: 100%;
+    text-align: right;
+  }
+  .history-row.secondary td {
+    background: transparent;
+  }
+}
+@media (max-width: 480px) {
+  .trendStat,
+  .trend-stat {
+    padding: 10px;
+  }
+  .trend-stat dd {
+    font-size: 14px;
+  }
+  .statBig {
+    font-size: 22px;
+  }
+  .rangeControls {
+    align-items: flex-start;
+  }
+  .rangeSegments button {
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+  .chart-tooltip {
+    min-width: 130px;
+  }
+  .trendTable tr.biomarker-row {
+    padding-left: 38px;
+  }
+}

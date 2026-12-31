@@ -38,6 +38,30 @@ pub struct Lab.Page {
     pub next_cursor: Option<str>
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Lab.Measurement {
+    pub report_id: str
+    pub collected_at: str
+    pub laboratory: str
+    pub observation: Lab.Observation
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Biomarkers {
+    pub items: Vec<Lab.Summary>
+    pub next_cursor: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Trend {
+    pub summary: Lab.Summary
+    pub items: Vec<Lab.Measurement>
+    pub next_cursor: Option<str>
+}
+
 pub enum Lab.Filter {
     Reports
     Biomarker(str)
@@ -54,4 +78,10 @@ pub service Lab {
     fn retract(person: str, id: str, revision: i64, reason: str) -> Lab.Receipt fails { Lab.Error }
     /// One item per report, newest collection first. Keep repeated results together.
     fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error }
+    /// One summary per recorded biomarker, ordered by biomarker key.
+    fn biomarkers(person: str, cursor: Option<str>, limit: u64) -> Lab.Biomarkers fails { Lab.Error }
+    /// One biomarker's active measurements newest first with a summary over all of them.
+    fn trend(person: str, biomarker: str, cursor: Option<str>, limit: u64) -> Lab.Trend fails { Lab.Error }
+    /// Add or remove one biomarker from a profile's watchlist.
+    fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error }
 }

@@ -974,3 +974,570 @@ test("cloud dashboard daily workout diary covers EN/HU, narrow/wide, empty and f
   assert.equal(wideHuLayout.fits, true);
   assert.ok(wideHuLayout.width > 400);
 });
+
+test("connected biomarker trends overview/detail use paginated views, strict favorite POST and recovery states", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const obs = (biomarker, id, label, value, unit, specimen, method, extra = {}) => ({
+    id,
+    biomarker,
+    source: { label, value, unit, section: extra.section || "Synthetic panel" },
+    value: { type: "quantity", amount: value, unit },
+    specimen,
+    method,
+    loinc: extra.loinc || "000-0",
+    origin: "reported",
+    ...(extra.interpretation ? { interpretation: extra.interpretation } : {}),
+    referenceRanges: extra.range ? [extra.range] : [],
+  });
+  const measurement = (biomarker, reportId, collectedAt, laboratory, observation) => ({
+    reportId,
+    collectedAt,
+    laboratory,
+    observation,
+  });
+  const hemoRange = { kind: "reference", low: "12", high: "16", sourceText: "12–16" };
+  const hemoOld = measurement(
+    "hemoglobin",
+    "trend-report-3",
+    "2025-06-15T09:00:00+02:00",
+    "Synthetic North Lab",
+    obs("hemoglobin", "h-old", "Hgb", "13.6", "g/dL", "blood", "photometric", { range: hemoRange, loinc: "718-7" }),
+  );
+  const hemoPrev = measurement(
+    "hemoglobin",
+    "trend-report-2",
+    "2026-11-18T10:05:00+01:00",
+    "Synthetic Riverside Lab",
+    obs("hemoglobin", "h-prev", "Hemoglobin", "14.0", "g/dL", "blood", "photometric", {
+      range: hemoRange,
+      loinc: "718-7",
+      interpretation: "normal",
+    }),
+  );
+  const hemoLatest = measurement(
+    "hemoglobin",
+    "trend-report-1",
+    "2026-12-25T09:10:00+01:00",
+    "Synthetic Central Lab",
+    obs("hemoglobin", "h-latest", "Hemoglobin", "14.2", "g/dL", "blood", "photometric", {
+      range: hemoRange,
+      loinc: "718-7",
+      interpretation: "normal",
+    }),
+  );
+  const hemoSummary = {
+    biomarker: "hemoglobin",
+    latest: hemoLatest,
+    previous: hemoPrev,
+    count: 3,
+    aliases: ["Hemoglobin", "Hgb"],
+    favorite: true,
+    change: "0.20",
+    percentChange: "1.43",
+    minimum: "13.6",
+    maximum: "14.2",
+    sparkline: [hemoOld, hemoPrev, hemoLatest],
+  };
+  const crpRange = { kind: "reference", high: "5", highInclusive: false, sourceText: "< 5" };
+  const crpPrev = measurement(
+    "crp",
+    "trend-report-2",
+    "2026-11-18T10:05:00+01:00",
+    "Synthetic Riverside Lab",
+    obs("crp", "c-prev", "CRP", "1.5", "mg/L", "serum", "immunoturbidimetric", {
+      range: crpRange,
+      interpretation: "normal",
+      section: "Inflammation",
+    }),
+  );
+  const crpLatest = measurement(
+    "crp",
+    "trend-report-1",
+    "2026-12-25T09:10:00+01:00",
+    "Synthetic Central Lab",
+    obs("crp", "c-latest", "C-reactive protein", "1.1", "mg/L", "serum", "immunoturbidimetric", {
+      range: crpRange,
+      interpretation: "normal",
+      section: "Inflammation",
+    }),
+  );
+  const crpSummary = {
+    biomarker: "crp",
+    latest: crpLatest,
+    previous: crpPrev,
+    count: 2,
+    aliases: ["C-reactive protein", "CRP"],
+    favorite: false,
+    change: "-0.40",
+    percentChange: "-26.67",
+    minimum: "1.1",
+    maximum: "5.8",
+    sparkline: [crpPrev, crpLatest],
+  };
+
+  const setup = async (language) => {
+    const context = await browser.newContext({
+      reducedMotion: "reduce",
+      viewport: { width: 375, height: 760 },
+      timezoneId: "UTC",
+    });
+    context.setDefaultTimeout(10000);
+    const calls = [];
+    const favoriteWrites = [];
+    const hooks = {
+      gateBiomarkers: null,
+      gateTrend: null,
+      failBiomarkers: false,
+      failTrend: false,
+      failFavorite: false,
+      repeatCursor: false,
+    };
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/language") return route.fulfill({ json: { language } });
+      if (url.pathname === "/api/account") {
+        return route.fulfill({
+          json: { auth: "openhealth", status: "active", email: "biomarker@example.test" },
+        });
+      }
+      if (url.pathname === "/api/lab-favorite") {
+        const body = req.postDataJSON();
+        favoriteWrites.push({
+          method: req.method(),
+          headers: req.headers(),
+          body,
+        });
+        if (hooks.failFavorite) return route.fulfill({ status: 503, json: { error: "Storage" } });
+        return route.fulfill({ json: { biomarker: body.biomarker, favorite: body.favorite } });
+      }
+      if (url.pathname === "/api/view") {
+        const query = req.postDataJSON();
+        calls.push(query);
+        if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+        if (query.view === "summary") return route.fulfill({ json: { total: null } });
+        if (query.view === "biomarkers") {
+          await hooks.gateBiomarkers?.promise;
+          if (hooks.failBiomarkers) return route.fulfill({ status: 500, json: { error: "Storage" } });
+          if (!query.cursor) return route.fulfill({ json: { items: [hemoSummary], nextCursor: "bio-page-2" } });
+          if (hooks.repeatCursor) {
+            return route.fulfill({ json: { items: [crpSummary], nextCursor: "bio-page-2" } });
+          }
+          assert.equal(query.cursor, "bio-page-2");
+          return route.fulfill({ json: { items: [crpSummary], nextCursor: null } });
+        }
+        if (query.view === "trend") {
+          assert.equal(query.biomarker, "hemoglobin");
+          await hooks.gateTrend?.promise;
+          if (hooks.failTrend) return route.fulfill({ status: 500, json: { error: "Storage" } });
+          if (!query.cursor) {
+            return route.fulfill({
+              json: { summary: hemoSummary, items: [hemoLatest, hemoPrev], nextCursor: "trend-page-2" },
+            });
+          }
+          assert.equal(query.cursor, "trend-page-2");
+          return route.fulfill({
+            json: { summary: hemoSummary, items: [hemoOld], nextCursor: null },
+          });
+        }
+        if (query.view === "report") {
+          assert.equal(query.report, "trend-report-1");
+          return route.fulfill({
+            json: {
+              revision: 1,
+              report: {
+                laboratory: "Synthetic Central Lab",
+                externalId: "trend-ext-1",
+                collectedAt: hemoLatest.collectedAt,
+                observations: [hemoLatest.observation],
+              },
+            },
+          });
+        }
+        return route.fulfill({ status: 404, json: { error: "InvalidView" } });
+      }
+      if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) {
+        return route.abort();
+      }
+      const file = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+    });
+    const page = await context.newPage();
+    await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+    return { context, page, calls, favoriteWrites, hooks };
+  };
+
+  const en = await setup("en");
+  t.after(() => en.context.close());
+  const gate = Promise.withResolvers();
+  en.hooks.gateBiomarkers = gate;
+  await en.page.goto(origin + "/#labs/trends");
+  await en.page.locator('[role="status"][aria-label="Loading trends"]').waitFor();
+  assert.equal(await en.page.getByText("No biomarkers recorded yet.").count(), 0);
+  en.hooks.gateBiomarkers = null;
+  gate.resolve();
+  await en.page.locator("#trendsOverview").waitFor();
+  await en.page.locator("#trendFavorites tr.biomarker-row").first().waitFor();
+  await en.page.locator("#trendAll tr.biomarker-row").first().waitFor();
+  assert.deepEqual(
+    en.calls.filter((query) => query.view === "biomarkers"),
+    [{ view: "biomarkers" }, { view: "biomarkers", cursor: "bio-page-2" }],
+  );
+  assert.equal(en.calls.some((query) => "personId" in query || "tenantId" in query), false);
+  assert.deepEqual(
+    await en.page.locator("#trendFavorites tr.biomarker-row").evaluateAll((rows) => rows.map((r) => r.dataset.biomarker)),
+    ["hemoglobin"],
+  );
+  assert.deepEqual(
+    await en.page.locator("#trendAll tr.biomarker-row").evaluateAll((rows) => rows.map((r) => r.dataset.biomarker)),
+    ["crp"],
+  );
+  const hemoText = await en.page.locator('#trendFavorites tr.biomarker-row[data-biomarker="hemoglobin"]').innerText();
+  assert.match(hemoText, /Hemoglobin/);
+  assert.match(hemoText, /14\.2/);
+  assert.match(hemoText, /g\/dL/);
+  assert.match(hemoText, /Dec 25, 2026/);
+  assert.match(hemoText, /\+0\.20/);
+  assert.match(hemoText, /\+1\.43%/);
+  const crpText = await en.page.locator('#trendAll tr.biomarker-row[data-biomarker="crp"]').innerText();
+  assert.match(crpText, /C-reactive protein/);
+  assert.match(crpText, /1\.1/);
+  assert.match(crpText, /mg\/L/);
+  assert.match(crpText, /-0\.40/);
+  assert.match(crpText, /-26\.67%/);
+  assert.equal(
+    await en.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    true,
+  );
+
+  await en.page.locator('#trendAll button.favorite-toggle[data-biomarker="crp"]').click();
+  await en.page.waitForFunction(() => document.querySelector('#trendFavorites tr.biomarker-row[data-biomarker="crp"]'));
+  assert.equal(en.favoriteWrites.length, 1);
+  assert.equal(en.favoriteWrites[0].method, "POST");
+  assert.equal(en.favoriteWrites[0].headers["x-openhealth"], "write");
+  assert.match(en.favoriteWrites[0].headers["content-type"], /^application\/json/);
+  assert.equal(en.favoriteWrites[0].headers.origin, origin);
+  assert.deepEqual(en.favoriteWrites[0].body, { biomarker: "crp", favorite: true });
+  assert.deepEqual(
+    await en.page.locator("#trendFavorites tr.biomarker-row").evaluateAll((rows) => rows.map((r) => r.dataset.biomarker)),
+    ["crp", "hemoglobin"],
+  );
+
+  en.hooks.failFavorite = true;
+  await en.page.locator('#trendFavorites button.favorite-toggle[data-biomarker="crp"]').click();
+  await en.page.locator("[data-trend-error]").waitFor();
+  await en.page.waitForFunction(() => {
+    const error = document.querySelector("[data-trend-error]");
+    return error && !error.hidden && /Could not update favorites/.test(error.textContent);
+  });
+  assert.equal(
+    await en.page.locator('#trendFavorites button.favorite-toggle[data-biomarker="crp"]').getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(en.favoriteWrites.length, 2);
+  assert.deepEqual(en.favoriteWrites[1].body, { biomarker: "crp", favorite: false });
+  en.hooks.failFavorite = false;
+  await en.page.locator('#trendFavorites button.favorite-toggle[data-biomarker="crp"]').click();
+  await en.page.waitForFunction(() => !document.querySelector('#trendFavorites tr.biomarker-row[data-biomarker="crp"]'));
+  assert.equal(
+    await en.page.locator('#trendAll tr.biomarker-row[data-biomarker="crp"]').count(),
+    1,
+  );
+  assert.equal(await en.page.locator("[data-trend-error]").isVisible(), false);
+
+  await en.page.locator("#trendSearch").fill("hemo");
+  await en.page.waitForFunction(() => document.querySelectorAll("#trendsOverview tr.biomarker-row").length === 1);
+  await en.page.locator('#trendFavorites a.biomarker-link[data-biomarker="hemoglobin"]').click();
+  await en.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  assert.deepEqual(
+    en.calls.filter((query) => query.view === "trend"),
+    [
+      { view: "trend", biomarker: "hemoglobin" },
+      { view: "trend", biomarker: "hemoglobin", cursor: "trend-page-2" },
+    ],
+  );
+  assert.match(await en.page.locator('#trendDetail [data-stat="latest"]').innerText(), /14\.2/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="latest"]').innerText(), /g\/dL/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="previous"]').innerText(), /14\.0/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="change"]').innerText(), /\+0\.20/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="percent"]').innerText(), /\+1\.43%/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="min"]').innerText(), /13\.6/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="max"]').innerText(), /14\.2/);
+  assert.match(await en.page.locator('#trendDetail [data-stat="count"]').innerText(), /3/);
+  assert.equal(await en.page.locator(".chart-point").count(), 3);
+  assert.equal(await en.page.locator("#trendHistory tr.history-row").count(), 3);
+  assert.equal(
+    await en.page.locator('#trendHistory tr.history-row[data-report-id="trend-report-1"] a.report-link').getAttribute("href"),
+    "#labs/trend-report-1",
+  );
+
+  en.hooks.failTrend = true;
+  await en.page.locator("#refresh").click();
+  await en.page.locator("[data-trend-retry]").waitFor();
+  assert.match(await en.page.locator("#content").innerText(), /Trend unavailable\. Refresh to check for changes\./);
+  assert.equal(await en.page.locator("#trendDetail").count(), 0);
+  en.hooks.failTrend = false;
+  await en.page.locator("[data-trend-retry]").click();
+  await en.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+
+  await en.page.locator('a.back[data-back="trends"]').click();
+  await en.page.locator("#trendsOverview").waitFor();
+  assert.equal(await en.page.locator("#trendSearch").inputValue(), "hemo");
+
+  en.hooks.failBiomarkers = true;
+  await en.page.locator("#refresh").click();
+  await en.page.locator("[data-retry]").waitFor();
+  assert.match(await en.page.locator("#content").innerText(), /Unable to load records\. Check the connection and database\./);
+  en.hooks.failBiomarkers = false;
+  await en.page.locator("[data-retry]").click();
+  await en.page.locator("#trendsOverview").waitFor();
+  await en.page.locator("#trendsOverview tr.biomarker-row").first().waitFor();
+
+  await en.page.locator('#trendFavorites a.biomarker-link[data-biomarker="hemoglobin"]').click();
+  await en.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  await en.page.locator('#trendHistory tr.history-row[data-report-id="trend-report-1"] a.report-link').click();
+  await en.page.getByRole("heading", { name: "Synthetic Central Lab", exact: true }).waitFor();
+  assert.equal(new URL(en.page.url()).hash, "#labs/trend-report-1");
+  assert.ok(en.calls.some((query) => query.view === "report" && query.report === "trend-report-1"));
+  await en.page.locator("#reportFilter").fill("Hemo");
+  const obsTrend = en.page.locator('#results a.obsTrendLink[data-biomarker="hemoglobin"]');
+  assert.equal(await obsTrend.count(), 1);
+  assert.equal(await obsTrend.getAttribute("data-trend-from-report"), "trend-report-1");
+  assert.equal(await obsTrend.getAttribute("href"), "#labs/trends/hemoglobin?from=trend-report-1");
+  await obsTrend.click();
+  await en.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  assert.equal(new URL(en.page.url()).hash, "#labs/trends/hemoglobin?from=trend-report-1");
+  assert.equal(await en.page.locator("a.back").getAttribute("data-back"), "report");
+  assert.equal(await en.page.locator("a.back").getAttribute("href"), "#labs/trend-report-1");
+  await en.page.locator('a.back[data-back="report"]').click();
+  await en.page.getByRole("heading", { name: "Synthetic Central Lab", exact: true }).waitFor();
+  assert.equal(new URL(en.page.url()).hash, "#labs/trend-report-1");
+  assert.equal(await en.page.locator("#reportFilter").inputValue(), "Hemo");
+  assert.equal(await en.page.locator("#results .row").count(), 1);
+
+  const hu = await setup("hu");
+  t.after(() => hu.context.close());
+  await hu.page.goto(origin + "/#labs/trends");
+  await hu.page.locator("#trendsOverview").waitFor();
+  await hu.page.getByRole("heading", { name: "Trendek", exact: true }).waitFor();
+  await hu.page.getByText("Kedvencek").first().waitFor();
+  assert.equal(await hu.page.locator("#trendSearch").getAttribute("placeholder"), "Keresés név, kulcs vagy alias alapján");
+  await hu.page.locator('#trendFavorites a.biomarker-link[data-biomarker="hemoglobin"]').click();
+  await hu.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  const huDetail = await hu.page.locator("#trendDetail").innerText();
+  assert.match(huDetail, /Legutóbbi eredmény/);
+  assert.match(huDetail, /Előző összehasonlítható eredmény/);
+  assert.match(await hu.page.locator('#trendDetail [data-stat="latest"]').innerText(), /14\.2/);
+  assert.match(await hu.page.locator('#trendDetail [data-stat="latest"]').innerText(), /g\/dL/);
+  assert.equal(await hu.page.locator(".labTabs").isVisible(), true);
+});
+
+test("connected trend detail never combines or plots unconfirmed metadata", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const tshObs = (id, amount) => ({
+    id,
+    biomarker: "tsh",
+    source: { label: "TSH", value: amount, unit: "mIU/L", section: "Endocrine panel" },
+    value: { type: "quantity", amount, unit: "mIU/L" },
+    interpretation: "normal",
+    referenceRanges: [{ kind: "reference", low: "0.4", high: "4.0" }],
+  });
+  const tshLatest = {
+    reportId: "r-2",
+    collectedAt: "2025-01-01T08:00:00Z",
+    laboratory: "Synthetic Lab",
+    observation: tshObs("t-2", "1.8"),
+  };
+  const tshOlder = {
+    reportId: "r-1",
+    collectedAt: "2024-01-01T08:00:00Z",
+    laboratory: "Synthetic Lab",
+    observation: tshObs("t-1", "1.2"),
+  };
+  const tshSummary = {
+    biomarker: "tsh",
+    latest: tshLatest,
+    count: 2,
+    aliases: ["TSH"],
+    favorite: false,
+    sparkline: [],
+  };
+  const crpObs = (id, amount) => ({
+    id,
+    biomarker: "crp",
+    source: { label: "CRP", value: amount, unit: "mg/L", section: "Inflammation" },
+    value: { type: "quantity", amount },
+    specimen: "serum",
+    method: "immunoturbidimetric",
+    interpretation: "normal",
+    referenceRanges: [{ kind: "reference", high: "5", highInclusive: false }],
+  });
+  const crpLatest = {
+    reportId: "r-2",
+    collectedAt: "2025-01-01T08:00:00Z",
+    laboratory: "Synthetic Lab",
+    observation: crpObs("c-2", "2.1"),
+  };
+  const crpOlder = {
+    reportId: "r-1",
+    collectedAt: "2024-01-01T08:00:00Z",
+    laboratory: "Synthetic Lab",
+    observation: crpObs("c-1", "1.4"),
+  };
+  const crpSummary = {
+    biomarker: "crp",
+    latest: crpLatest,
+    count: 2,
+    aliases: ["CRP"],
+    favorite: false,
+    sparkline: [],
+  };
+  const cases = [
+    { key: "tsh", summary: tshSummary, items: [tshLatest, tshOlder], value: "1\.8", unit: "mIU\\/L" },
+    { key: "crp", summary: crpSummary, items: [crpLatest, crpOlder], value: "2\.1", unit: "mg\\/L" },
+  ];
+  const context = await browser.newContext({
+    reducedMotion: "reduce",
+    viewport: { width: 800, height: 900 },
+    timezoneId: "UTC",
+  });
+  context.setDefaultTimeout(10000);
+  t.after(() => context.close());
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
+    if (url.pathname === "/api/account") {
+      return route.fulfill({ json: { auth: "openhealth", status: "active", email: "meta@example.test" } });
+    }
+    if (url.pathname === "/api/view") {
+      const query = req.postDataJSON();
+      if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+      if (query.view === "trend") {
+        const current = cases.find((item) => item.key === query.biomarker);
+        assert.ok(current, `unexpected trend biomarker ${query.biomarker}`);
+        return route.fulfill({
+          json: { summary: current.summary, items: current.items, nextCursor: null },
+        });
+      }
+      return route.fulfill({ status: 404, json: { error: "InvalidView" } });
+    }
+    if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) {
+      return route.abort();
+    }
+    const file = url.pathname === "/" ? "/index.html" : url.pathname;
+    return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+  });
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+  for (const item of cases) {
+    await page.goto(origin + "/#labs/trends/" + item.key);
+    await page.locator(`#trendDetail[data-biomarker="${item.key}"]`).waitFor();
+    assert.equal(await page.locator(".chart-point").count(), 0, `${item.key}: must not plot unconfirmed metadata`);
+    assert.equal(await page.locator(".chart-band").count(), 0, `${item.key}: must not draw reference bands`);
+    assert.equal(await page.locator(".chart-line").count(), 0, `${item.key}: must not draw a combined line`);
+    assert.match(await page.locator('#trendDetail [data-stat="latest"]').innerText(), new RegExp(item.value));
+    assert.match(await page.locator('#trendDetail [data-stat="latest"]').innerText(), new RegExp(item.unit));
+    assert.match(await page.locator('#trendDetail [data-stat="previous"]').innerText(), /No previous comparable measurement/);
+    assert.match(await page.locator('#trendDetail [data-stat="min"]').innerText(), /—/);
+    assert.match(await page.locator('#trendDetail [data-stat="max"]').innerText(), /—/);
+    assert.equal(await page.locator("#trendHistory tr.history-row").count(), 2);
+  }
+});
+
+test("slow favorite response for CRP does not alter hemoglobin after navigation", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const origin = "https://dashboard.example.test";
+  const pending = Promise.withResolvers();
+  const favoriteBodies = [];
+  const observation = (biomarker, label) => ({
+    id: "o-" + biomarker,
+    biomarker,
+    source: { label, value: "5", unit: "U/L", section: "Synthetic panel" },
+    value: { type: "quantity", amount: "5", unit: "U/L" },
+    specimen: "serum",
+    method: "synthetic",
+    origin: "reported",
+  });
+  const summaryOf = (biomarker, label) => {
+    const measurement = {
+      reportId: "r-1",
+      collectedAt: "2025-01-01T08:00:00Z",
+      laboratory: "Synthetic Lab",
+      observation: observation(biomarker, label),
+    };
+    return {
+      biomarker,
+      latest: measurement,
+      count: 1,
+      aliases: [label],
+      favorite: false,
+      sparkline: [measurement],
+    };
+  };
+  const hemo = summaryOf("hemoglobin", "Hemoglobin");
+  const crp = summaryOf("crp", "CRP");
+  const context = await browser.newContext({
+    reducedMotion: "reduce",
+    viewport: { width: 1000, height: 800 },
+    timezoneId: "UTC",
+  });
+  context.setDefaultTimeout(10000);
+  t.after(() => context.close());
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language: "en" } });
+    if (url.pathname === "/api/account") {
+      return route.fulfill({ json: { auth: "openhealth", status: "active", email: "race@example.test" } });
+    }
+    if (url.pathname === "/api/lab-favorite") {
+      const body = req.postDataJSON();
+      favoriteBodies.push(body);
+      await pending.promise;
+      return route.fulfill({ json: { biomarker: body.biomarker, favorite: body.favorite } });
+    }
+    if (url.pathname === "/api/view") {
+      const query = req.postDataJSON();
+      if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+      if (query.view === "biomarkers") {
+        return route.fulfill({ json: { items: [hemo, crp], nextCursor: null } });
+      }
+      if (query.view === "trend") {
+        const summary = query.biomarker === "crp" ? { ...crp } : { ...hemo };
+        return route.fulfill({ json: { summary, items: [summary.latest], nextCursor: null } });
+      }
+      return route.fulfill({ status: 404, json: { error: "InvalidView" } });
+    }
+    if (!["/", "/app.js", "/labels.js", "/app.css", "/sample.js"].includes(url.pathname)) {
+      return route.abort();
+    }
+    const file = url.pathname === "/" ? "/index.html" : url.pathname;
+    return route.fulfill({ path: fileURLToPath(new URL(`../../../apps/web/public${file}`, import.meta.url)) });
+  });
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+  await page.goto(origin + "/#labs/trends");
+  await page.locator('#trendAll button.favorite-toggle[data-biomarker="crp"]').waitFor();
+  const favoriteResponse = page.waitForResponse((response) => response.url().endsWith("/api/lab-favorite"));
+  await page.locator('#trendAll button.favorite-toggle[data-biomarker="crp"]').click();
+  await page.locator('#trendAll a.biomarker-link[data-biomarker="hemoglobin"]').click();
+  await page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  assert.equal(await page.locator("#trendDetail .detailFav").getAttribute("aria-pressed"), "false");
+  pending.resolve();
+  await favoriteResponse;
+  await page.waitForTimeout(250);
+  assert.deepEqual(favoriteBodies, [{ biomarker: "crp", favorite: true }]);
+  assert.equal(new URL(page.url()).hash, "#labs/trends/hemoglobin");
+  assert.equal(await page.locator("#trendDetail").getAttribute("data-biomarker"), "hemoglobin");
+  assert.equal(await page.locator("#trendDetail .detailFav").getAttribute("aria-pressed"), "false");
+  assert.match(await page.locator("#trendDetail .detailFav").getAttribute("aria-label"), /Add Hemoglobin to favorites/);
+});

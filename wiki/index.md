@@ -7,7 +7,7 @@
 - [Cloud tenancy](concepts/cloud-tenancy.md) — deployed Worker, non-expiring MCP authorizations, authorization boundaries, limits and migration gates.
 - [Meals](concepts/meal.md) — food portions, recipe yield, nutritional estimates and diary history.
 - [Weight](concepts/weight.md) — current body weight, measurement history, corrections and pagination.
-- [Laboratory reports](concepts/lab.md) — observations, ranges, corrections, history and [accepted limitations](concepts/lab.md#accepted-limitations).
+- [Laboratory reports](concepts/lab.md) — observations, ranges, corrections, history, biomarker trends and [accepted limitations](concepts/lab.md#accepted-limitations).
 - [Workout diary](concepts/workout.md) — approved goals, implementation choices, verification and known nuances for entries, loads, MCP, revisions, retries, privacy and dashboard states.
 
 ## Sources

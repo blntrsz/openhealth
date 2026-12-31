@@ -49,9 +49,35 @@ priv struct LatestLab {
     priv item: Option<core.Lab.Entry>
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct FavoriteLab {
+    priv person_id: str
+    priv biomarker: str
+    priv favorite: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FavoriteResult {
+    priv biomarker: str
+    priv favorite: bool
+}
+
 priv fn lab_query(name: str, raw: str) -> str
     needs { core.Lab } fails { core.Lab.Error, std.json.Bad } {
     let args = std.json.decode<LabQuery>(raw)?
+    if name == "lab.biomarkers" {
+        if args.biomarker.is_some() || args.query.is_some() { fail core.Lab.Error.InvalidInput }
+        let limit = args.limit ?? 100
+        return std.json.encode(core.Lab.biomarkers(args.person_id, args.cursor, limit)?)
+    }
+    if name == "lab.trend" {
+        let .Some(biomarker) = args.biomarker else { fail core.Lab.Error.InvalidInput }
+        if args.query.is_some() { fail core.Lab.Error.InvalidInput }
+        let limit = args.limit ?? 100
+        return std.json.encode(core.Lab.trend(args.person_id, biomarker, args.cursor, limit)?)
+    }
     let latest = name == "lab.getLatest"
     let by_key = latest || name == "lab.history"
     if by_key != args.biomarker.is_some() || (name == "lab.search") != args.query.is_some() {
@@ -92,7 +118,13 @@ pub fn lab(name: str, raw: str) -> str
             let args = std.json.decode<RetractLab>(raw)?
             std.json.encode(core.Lab.retract(args.person_id, args.report_id, args.revision, args.reason)?)
         }
-        "lab.list" | "lab.flagged" | "lab.search" | "lab.getLatest" | "lab.history" => lab_query(name, raw)?
+        "lab.favorite" => {
+            let args = std.json.decode<FavoriteLab>(raw)?
+            let _ = core.Lab.favorite(args.person_id, args.biomarker, args.favorite)?
+            std.json.encode(FavoriteResult { biomarker: args.biomarker, favorite: args.favorite })
+        }
+        "lab.list" | "lab.flagged" | "lab.search" | "lab.getLatest" | "lab.history"
+            | "lab.biomarkers" | "lab.trend" => lab_query(name, raw)?
         _ => fail core.Lab.Error.InvalidInput
     }
 }

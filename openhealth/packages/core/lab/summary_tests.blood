@@ -1,0 +1,329 @@
+namespace core
+
+priv fn summary_measurement(report_id: str, collected_at: str, label: str,
+    key: str, amount: str, unit: str, specimen: str, method: str) -> Lab.Measurement {
+    Lab.Measurement {
+        report_id: report_id.clone(),
+        collected_at: collected_at.clone(),
+        laboratory: "Lab A",
+        observation: Lab.Observation {
+            id: report_id.clone(),
+            source: Lab.Source {
+                label: label.clone(),
+                value: amount.clone(),
+                unit: .Some(unit.clone()),
+                page: .None,
+                section: .None,
+            },
+            value: .Quantity {
+                amount: amount.clone(),
+                comparator: .None,
+                unit: .Some(unit.clone()),
+            },
+            biomarker: .Some(key.clone()),
+            specimen: .Some(specimen.clone()),
+            loinc: .None,
+            method: .Some(method.clone()),
+            origin: .None,
+            interpretation: .None,
+            reference_ranges: [],
+            links: [],
+            notes: .None,
+        },
+    }
+}
+
+priv fn summary_named(id: str, key: str, amount: str) -> Lab.Measurement {
+    summary_measurement(id, "2026-01-01T00:00:00Z", "Glucose", key, amount, "mmol/L", "serum", "hexokinase")
+}
+
+test "summarize returns comparable series with preserved extrema and camelCase JSON" {
+    let items: Vec<Lab.Measurement> = [
+        summary_measurement("r4", "2026-04-01T00:00:00Z", "Glucose", "glucose", "5.50", "mmol/L", "serum", "hexokinase"),
+        summary_measurement("r3", "2026-03-01T00:00:00Z", "Blood glucose", "glucose", "5", "mmol/L", "serum", "hexokinase"),
+        summary_measurement("r2", "2026-02-01T00:00:00Z", "Glucose", "glucose", "4.20", "mmol/L", "serum", "hexokinase"),
+        summary_measurement("r1", "2026-01-01T00:00:00Z", "Glucose", "glucose", "7.100", "mmol/L", "serum", "hexokinase"),
+    ]
+    let summary = summarize("glucose", items, true)
+    assert summary.biomarker == "glucose"
+    assert summary.latest.report_id == "r4"
+    assert summary.previous is .Some(previous) && previous.report_id == "r3"
+    assert summary.count == 4
+    assert summary.favorite
+    assert summary.aliases.len() == 2
+    assert summary.aliases[0] == "Glucose"
+    assert summary.aliases[1] == "Blood glucose"
+    assert summary.change == .Some("0.50")
+    assert summary.percent_change == .Some("10.00")
+    assert summary.minimum == .Some("4.20")
+    assert summary.maximum == .Some("7.100")
+    assert summary.sparkline.len() == 4
+    assert summary.sparkline[0].report_id == "r1"
+    assert summary.sparkline[1].report_id == "r2"
+    assert summary.sparkline[2].report_id == "r3"
+    assert summary.sparkline[3].report_id == "r4"
+    let encoded = std.json.encode(summary)
+    assert encoded.contains("\"percentChange\":\"10.00\"")
+    assert encoded.contains("\"minimum\":\"4.20\"")
+    assert encoded.contains("\"favorite\":true")
+    assert !encoded.contains("percent_change")
+    let restored = std.json.decode<Lab.Summary>(encoded)?
+    assert restored.latest.report_id == "r4"
+    assert restored.sparkline.len() == 4
+}
+
+test "summarize keeps incompatible metadata and keys out of the comparable series" {
+    let items: Vec<Lab.Measurement> = [
+        summary_measurement("r1", "2026-05-01T00:00:00Z", "One", "glucose", "5.0", "mmol/L", "serum", "hexokinase"),
+        summary_measurement("r2", "2026-04-01T00:00:00Z", "Two", "glucose", "6.0", "mg/dL", "serum", "hexokinase"),
+        summary_measurement("r3", "2026-03-01T00:00:00Z", "Three", "glucose", "7.0", "mmol/L", "plasma", "hexokinase"),
+        summary_measurement("r4", "2026-02-01T00:00:00Z", "Four", "glucose", "8.0", "mmol/L", "serum", "enzymatic"),
+        summary_measurement("r5", "2026-01-15T00:00:00Z", "Five", "other", "9.0", "mmol/L", "serum", "hexokinase"),
+        summary_measurement("r6", "2026-01-01T00:00:00Z", "Six", "glucose", "4.0", "mmol/L", "serum", "hexokinase"),
+    ]
+    let summary = summarize("glucose", items, false)
+    assert !summary.favorite
+    assert summary.count == 6
+    assert summary.aliases.len() == 6
+    assert summary.latest.report_id == "r1"
+    assert summary.previous is .Some(previous) && previous.report_id == "r6"
+    assert summary.change == .Some("1.00")
+    assert summary.percent_change == .Some("25.00")
+    assert summary.minimum == .Some("4.0")
+    assert summary.maximum == .Some("5.0")
+    assert summary.sparkline.len() == 2
+    assert summary.sparkline[0].report_id == "r6"
+    assert summary.sparkline[1].report_id == "r1"
+}
+
+test "summarize is conservative when anchor metadata is missing or blank" {
+    let missing = summary_named("r1", "glucose", "5.0")
+    missing.observation.specimen = .None
+    let older = summary_named("r2", "glucose", "4.0")
+    let first_items: Vec<Lab.Measurement> = [missing, older]
+    let no_specimen = summarize("glucose", first_items, false)
+    assert no_specimen.previous.is_none()
+    assert no_specimen.change.is_none()
+    assert no_specimen.percent_change.is_none()
+    assert no_specimen.minimum.is_none()
+    assert no_specimen.maximum.is_none()
+    assert no_specimen.sparkline.is_empty()
+    assert no_specimen.count == 2
+
+    let blank = summary_named("r1", "glucose", "5.0")
+    blank.observation.method = .Some("   ")
+    let second_items: Vec<Lab.Measurement> = [blank, summary_named("r2", "glucose", "4.0")]
+    let no_method = summarize("glucose", second_items, false)
+    assert no_method.sparkline.is_empty()
+
+    let no_unit = summary_named("r1", "glucose", "5.0")
+    no_unit.observation.value = .Quantity { amount: "5.0", comparator: .None, unit: .None }
+    let third_items: Vec<Lab.Measurement> = [no_unit, summary_named("r2", "glucose", "4.0")]
+    let unitless = summarize("glucose", third_items, false)
+    assert unitless.minimum.is_none()
+    assert unitless.sparkline.is_empty()
+
+    let complete = summary_named("r1", "glucose", "5.0")
+    let incomplete_older = summary_named("r2", "glucose", "4.0")
+    incomplete_older.observation.method = .None
+    let fourth_items: Vec<Lab.Measurement> = [complete, incomplete_older]
+    let mixed = summarize("glucose", fourth_items, false)
+    assert mixed.previous.is_none()
+    assert mixed.minimum == .Some("5.0")
+    assert mixed.maximum == .Some("5.0")
+    assert mixed.sparkline.len() == 1
+    assert mixed.sparkline[0].report_id == "r1"
+}
+
+test "summarize excludes censored and non-numeric values from exact arithmetic" {
+    let censored = summary_named("r1", "glucose", "5.0")
+    censored.observation.value = .Quantity { amount: "5.0", comparator: .Some("<"), unit: .Some("mmol/L") }
+    let exact_older = summary_named("r2", "glucose", "4.0")
+    let queried = summary_named("r3", "glucose", "6.0")
+    queried.observation.value = .Quantity { amount: "6.0", comparator: .Some(">"), unit: .Some("mmol/L") }
+    let items: Vec<Lab.Measurement> = [censored, queried, exact_older]
+    let summary = summarize("glucose", items, false)
+    assert summary.latest.report_id == "r1"
+    assert summary.previous is .Some(previous) && previous.report_id == "r2"
+    assert summary.change.is_none()
+    assert summary.percent_change.is_none()
+    assert summary.minimum == .Some("4.0")
+    assert summary.maximum == .Some("4.0")
+    assert summary.sparkline.len() == 1
+    assert summary.sparkline[0].report_id == "r2"
+
+    let equal_comparator = summary_named("r1", "glucose", "5.0")
+    equal_comparator.observation.value = .Quantity { amount: "5.0", comparator: .Some("="), unit: .Some("mmol/L") }
+    let equal_items: Vec<Lab.Measurement> = [equal_comparator, summary_named("r2", "glucose", "4.0")]
+    let exact = summarize("glucose", equal_items, false)
+    assert exact.change == .Some("1.00")
+    assert exact.percent_change == .Some("25.00")
+    assert exact.previous is .Some(previous) && previous.report_id == "r2"
+
+    let exact_latest = summary_named("r1", "glucose", "5.0")
+    let censored_middle = summary_named("r2", "glucose", "4.5")
+    censored_middle.observation.value = .Quantity { amount: "4.5", comparator: .Some("<="), unit: .Some("mmol/L") }
+    let older = summary_named("r3", "glucose", "4.0")
+    let skipped_items: Vec<Lab.Measurement> = [exact_latest, censored_middle, older]
+    let skipped = summarize("glucose", skipped_items, false)
+    assert skipped.previous is .Some(previous) && previous.report_id == "r3"
+    assert skipped.change == .Some("1.00")
+    assert skipped.sparkline.len() == 2
+
+    let qualitative = summary_named("r1", "glucose", "5.0")
+    qualitative.observation.value = .Coded { code: "negative" }
+    let coded_items: Vec<Lab.Measurement> = [qualitative, summary_named("r2", "glucose", "4.0")]
+    let coded = summarize("glucose", coded_items, false)
+    assert coded.previous.is_none()
+    assert coded.change.is_none()
+    assert coded.percent_change.is_none()
+    assert coded.minimum.is_none()
+    assert coded.maximum.is_none()
+    assert coded.sparkline.is_empty()
+    assert coded.latest.observation.id == "r1"
+}
+
+test "summarize uses percentage points and suppresses unsafe relative changes" {
+    let percent_latest = summary_measurement("r2", "2026-02-01T00:00:00Z", "Glucose", "glucose", "7.50", "%", "serum", "hexokinase")
+    let percent_previous = summary_measurement("r1", "2026-01-01T00:00:00Z", "Glucose", "glucose", "6.00", "%", "serum", "hexokinase")
+    let percent_items: Vec<Lab.Measurement> = [percent_latest, percent_previous]
+    let percent = summarize("glucose", percent_items, false)
+    assert percent.change == .Some("1.50")
+    assert percent.percent_change.is_none()
+    assert percent.minimum == .Some("6.00")
+    assert percent.maximum == .Some("7.50")
+
+    let zero_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "1.00"),
+        summary_named("r1", "glucose", "0.00"),
+    ]
+    let zero_base = summarize("glucose", zero_items, false)
+    assert zero_base.change == .Some("1.00")
+    assert zero_base.percent_change.is_none()
+    assert zero_base.minimum == .Some("0.00")
+
+    let negative_items: Vec<Lab.Measurement> = [
+        summary_named("r3", "glucose", "-1.00"),
+        summary_named("r2", "glucose", "-2.00"),
+        summary_named("r1", "glucose", "-3.00"),
+    ]
+    let negative_base = summarize("glucose", negative_items, false)
+    assert negative_base.change == .Some("1.00")
+    assert negative_base.percent_change.is_none()
+    assert negative_base.minimum == .Some("-3.00")
+    assert negative_base.maximum == .Some("-1.00")
+}
+
+test "summarize bounds the sparkline to the newest 12 points in chronological order" {
+    let items: Vec<Lab.Measurement> = []
+    let values: [str; 15] = [
+        "15", "14", "13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2", "1",
+    ]
+    for i in 0..15 {
+        let id = "r${i}"
+        items.push(summary_measurement(id, "2026-01-01T00:00:00Z", "Glucose", "glucose", values[i], "mmol/L", "serum", "hexokinase"))
+    }
+    let summary = summarize("glucose", items, false)
+    assert summary.count == 15
+    assert summary.sparkline.len() == 12
+    assert summary.sparkline[0].report_id == "r11"
+    assert summary.sparkline[11].report_id == "r0"
+    assert summary.minimum == .Some("1")
+    assert summary.maximum == .Some("15")
+    assert summary.change == .Some("1.00")
+    assert summary.percent_change == .Some("7.14")
+    assert summary.aliases.len() == 1
+}
+
+test "summarize preserves same-date input order, aliases and tie precision" {
+    let items: Vec<Lab.Measurement> = [
+        summary_measurement("new", "2026-02-01T00:00:00Z", "HbA1c", "hba1c", "5.00", "%", "blood", "lab"),
+        summary_measurement("tie", "2026-01-01T00:00:00Z", "A1c", "hba1c", "5.0", "%", "blood", "lab"),
+        summary_measurement("blank-label", "2026-01-01T00:00:00Z", "   ", "hba1c", "4.00", "%", "blood", "lab"),
+        summary_measurement("dup-label", "2025-12-01T00:00:00Z", "HbA1c", "hba1c", "6.00", "%", "blood", "lab"),
+    ]
+    let summary = summarize("hba1c", items, true)
+    assert summary.count == 4
+    assert summary.aliases.len() == 2
+    assert summary.aliases[0] == "HbA1c"
+    assert summary.aliases[1] == "A1c"
+    assert summary.latest.report_id == "new"
+    assert summary.previous is .Some(previous) && previous.report_id == "tie"
+    assert summary.minimum == .Some("4.00")
+    assert summary.maximum == .Some("6.00")
+    assert summary.change == .Some("0.00")
+    assert summary.percent_change.is_none()
+    assert summary.sparkline.len() == 4
+    assert summary.sparkline[0].report_id == "dup-label"
+    assert summary.sparkline[1].report_id == "blank-label"
+    assert summary.sparkline[2].report_id == "tie"
+    assert summary.sparkline[3].report_id == "new"
+
+    let tie_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "5.00"),
+        summary_named("r1", "glucose", "5.0"),
+    ]
+    let tie_summary = summarize("glucose", tie_items, false)
+    assert tie_summary.minimum == .Some("5.00")
+    assert tie_summary.maximum == .Some("5.00")
+}
+
+test "summarize handles single measurements and exact large decimals" {
+    let single_items: Vec<Lab.Measurement> = [summary_named("only", "glucose", "1.230")]
+    let single = summarize("glucose", single_items, false)
+    assert single.count == 1
+    assert single.previous.is_none()
+    assert single.change.is_none()
+    assert single.percent_change.is_none()
+    assert single.minimum == .Some("1.230")
+    assert single.maximum == .Some("1.230")
+    assert single.sparkline.len() == 1
+    assert single.sparkline[0].report_id == "only"
+
+    let large_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "9007199254740993.00"),
+        summary_named("r1", "glucose", "9007199254740992.00"),
+    ]
+    let large = summarize("glucose", large_items, false)
+    assert large.change == .Some("1.00")
+    assert large.percent_change == .Some("0.00")
+    assert large.minimum == .Some("9007199254740992.00")
+    assert large.maximum == .Some("9007199254740993.00")
+
+    let wrong_latest = summary_named("r1", "other", "5.0")
+    let wrong_items: Vec<Lab.Measurement> = [wrong_latest, summary_named("r2", "glucose", "4.0")]
+    let wrong = summarize("glucose", wrong_items, false)
+    assert wrong.previous.is_none()
+    assert wrong.change.is_none()
+    assert wrong.minimum.is_none()
+    assert wrong.sparkline.is_empty()
+}
+
+test "summarize keeps extreme valid lab amounts exact" {
+    let high_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "10000000000000000000000000"),
+        summary_named("r1", "glucose", "0.0051"),
+    ]
+    let high = summarize("glucose", high_items, false)
+    assert high.change == .Some("9999999999999999999999999.99")
+    assert high.percent_change == .Some("196078431372549019607843137154.90")
+
+    let percent_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "800000000000000000000000200"),
+        summary_named("r1", "glucose", "200"),
+    ]
+    let percent = summarize("glucose", percent_items, false)
+    assert percent.change == .Some("800000000000000000000000000.00")
+    assert percent.percent_change == .Some("400000000000000000000000000.00")
+
+    let extreme_items: Vec<Lab.Measurement> = [
+        summary_named("r2", "glucose", "79228162514264337593543950335"),
+        summary_named("r1", "glucose", "-79228162514264337593543950335"),
+    ]
+    let extreme = summarize("glucose", extreme_items, false)
+    assert extreme.change == .Some("158456325028528675187087900670.00")
+    assert extreme.percent_change.is_none()
+    assert extreme.minimum == .Some("-79228162514264337593543950335")
+    assert extreme.maximum == .Some("79228162514264337593543950335")
+    assert extreme.sparkline.len() == 2
+}

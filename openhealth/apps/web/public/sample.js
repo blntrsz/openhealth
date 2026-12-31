@@ -9,26 +9,6 @@ const values = [
   73.9, 74.1, 73.8, 73.7, 73.9, 73.5, 73.6, 73.3, 73.4, 73.7, 73.5, 73.6, 73.1, 72.9, 73.1, 73.3, 73, 73.1,
   72.7, 72.8, 73, 72.9, 72.6, 72.4, 72.7, 72.8, 72.5, 72.6, 72.2, 72.4,
 ]
-const groups = [
-  [
-    "Complete blood count",
-    ["Hemoglobin", "14.2", "g/dL", "12–16"],
-    ["Platelets", "251", "G/L", "150–400"],
-    ["White blood cells", "6.8", "G/L", "4–10"],
-  ],
-  [
-    "Lipid panel",
-    ["LDL cholesterol", "132", "mg/dL", "< 130", "high"],
-    ["HDL cholesterol", "59", "mg/dL", "> 40"],
-    ["Triglycerides", "111", "mg/dL", "< 150"],
-  ],
-  [
-    "Metabolic panel",
-    ["Glucose", "88", "mg/dL", "70–99"],
-    ["Sodium", "141", "mmol/L", "135–145"],
-    ["Potassium", "4.1", "mmol/L", "3.5–5.1"],
-  ],
-]
 const pad2 = (n) => String(n).padStart(2, "0")
 const sampleParse = (s) => new Date(s + "T12:00:00")
 const sampleFmt = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
@@ -427,6 +407,547 @@ function sampleWorkoutDiary(day, t) {
     ],
   }
 }
+// Synthetic laboratory fixture: multiple years, changing labs/ranges, mixed units,
+// censored/qualitative values, same-day duplicates, one corrected report and one
+// retracted report that is intentionally excluded from active reports and trends.
+const sampleLabReports = [
+  { id: "sample-report-1", days: 2, time: "09:10:00+01:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-2", days: 14, time: "08:25:00+01:00", laboratory: "Sample Riverside Laboratory", revision: 2 },
+  { id: "sample-report-3", days: 39, time: "10:05:00+01:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-4", days: 75, time: "11:20:00+02:00", laboratory: "Sample Riverside Laboratory", revision: 1 },
+  { id: "sample-report-5", days: 120, time: "09:15:00+02:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-6", days: 120, time: "15:40:00+02:00", laboratory: "Sample Riverside Laboratory", revision: 1 },
+  { id: "sample-report-7", days: 190, time: "08:50:00+02:00", laboratory: "Sample North Laboratory", revision: 1 },
+  { id: "sample-report-8", days: 280, time: "09:30:00+02:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-9", days: 420, time: "10:40:00+02:00", laboratory: "Sample Riverside Laboratory", revision: 1 },
+  { id: "sample-report-10", days: 560, time: "09:20:00+01:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-11", days: 760, time: "08:35:00+01:00", laboratory: "Sample North Laboratory", revision: 1 },
+  { id: "sample-report-12", days: 980, time: "09:00:00+01:00", laboratory: "Sample Central Laboratory", revision: 1 },
+  { id: "sample-report-13", days: 1200, time: "10:15:00+01:00", laboratory: "Sample Riverside Laboratory", revision: 1 },
+  { id: "sample-report-14", days: 1450, time: "08:45:00+01:00", laboratory: "Sample North Laboratory", revision: 1 },
+]
+const retractedSampleLabReport = {
+  id: "sample-report-retracted",
+  days: 300,
+  time: "12:00:00+02:00",
+  laboratory: "Sample Central Laboratory",
+  revision: 2,
+}
+const labRange = (low, high, extra = {}) => ({
+  kind: "reference",
+  low: String(low),
+  high: String(high),
+  sourceText: `${low}–${high}`,
+  ...extra,
+})
+const labUpper = (high, extra = {}) => ({
+  kind: "reference",
+  high: String(high),
+  highInclusive: false,
+  sourceText: `< ${high}`,
+  ...extra,
+})
+const labLower = (low, extra = {}) => ({
+  kind: "reference",
+  low: String(low),
+  lowInclusive: false,
+  sourceText: `> ${low}`,
+  ...extra,
+})
+const sampleLabMarkers = [
+  {
+    key: "hemoglobin",
+    label: "Hemoglobin",
+    section: "Complete blood count",
+    specimen: "blood",
+    method: "photometric",
+    loinc: "718-7",
+    unit: "g/dL",
+    favorite: true,
+    entries: [
+      { report: "sample-report-1", value: "14.2", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-2", value: "14.0", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-3", value: "14.1", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-5", value: "13.9", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-7", value: "14.0", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-8", value: "13.8", label: "Haemoglobin", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-9", value: "14.1", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-10", value: "13.7", interpretation: "normal", ranges: [labRange(13, 17)] },
+      { report: "sample-report-11", value: "14.0", interpretation: "normal", ranges: [labRange(13, 17)] },
+      { report: "sample-report-12", value: "13.9", interpretation: "normal", ranges: [labRange(13, 17)] },
+      { report: "sample-report-13", value: "13.6", interpretation: "normal", ranges: [labRange(12, 16)] },
+      { report: "sample-report-14", value: "13.8", label: "Hgb", interpretation: "normal", ranges: [labRange(13, 17)] },
+    ],
+  },
+  {
+    key: "platelets",
+    label: "Platelets",
+    section: "Complete blood count",
+    specimen: "blood",
+    method: "impedance",
+    loinc: "777-3",
+    unit: "G/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "251", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-2", value: "252", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-3", value: "245", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-5", value: "238", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-7", value: "246", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-8", value: "251", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-9", value: "242", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-10", value: "235", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-12", value: "228", interpretation: "normal", ranges: [labRange(150, 400)] },
+      { report: "sample-report-14", value: "210", interpretation: "normal", ranges: [labRange(150, 400)] },
+    ],
+  },
+  {
+    key: "white_blood_cells",
+    label: "White blood cells",
+    section: "Complete blood count",
+    specimen: "blood",
+    method: "flow cytometry",
+    loinc: "6690-2",
+    unit: "G/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "6.8", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-2", value: "6.6", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-3", value: "6.8", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-5", value: "6.5", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-7", value: "6.2", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-8", value: "6.6", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-10", value: "6.4", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-12", value: "6.1", interpretation: "normal", ranges: [labRange(4, 10)] },
+      { report: "sample-report-14", value: "5.8", interpretation: "normal", ranges: [labRange(4, 10)] },
+    ],
+  },
+  {
+    key: "ldl_cholesterol",
+    label: "LDL cholesterol",
+    section: "Lipid panel",
+    specimen: "blood",
+    method: "enzymatic",
+    loinc: "2089-1",
+    unit: "mg/dL",
+    favorite: true,
+    entries: [
+      { report: "sample-report-1", value: "132", interpretation: "high", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-2", value: "129", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-3", value: "128", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-4", value: "121", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-5", value: "126", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-7", value: "124", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-8", value: "118", interpretation: "normal", ranges: [labUpper(130, { label: "Optimal" })] },
+      { report: "sample-report-9", value: "112", label: "LDL-C", interpretation: "normal", ranges: [labUpper(160)] },
+    ],
+  },
+  {
+    key: "hdl_cholesterol",
+    label: "HDL cholesterol",
+    section: "Lipid panel",
+    specimen: "blood",
+    method: "enzymatic",
+    loinc: "2085-9",
+    unit: "mg/dL",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "59", interpretation: "normal", ranges: [labLower(50)] },
+      { report: "sample-report-3", value: "57", interpretation: "normal", ranges: [labLower(50)] },
+      { report: "sample-report-5", value: "54", interpretation: "normal", ranges: [labLower(40)] },
+      { report: "sample-report-7", value: "55", interpretation: "normal", ranges: [labLower(40)] },
+      { report: "sample-report-8", value: "58", interpretation: "normal", ranges: [labLower(40)] },
+      { report: "sample-report-9", value: "62", interpretation: "normal", ranges: [labLower(40)] },
+    ],
+  },
+  {
+    key: "triglycerides",
+    label: "Triglycerides",
+    section: "Lipid panel",
+    specimen: "blood",
+    method: "enzymatic",
+    loinc: "2571-8",
+    unit: "mg/dL",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "111", interpretation: "normal", ranges: [labUpper(150)] },
+      { report: "sample-report-3", value: "108", interpretation: "normal", ranges: [labUpper(150)] },
+      { report: "sample-report-5", value: "111", interpretation: "normal", ranges: [labUpper(150)] },
+      { report: "sample-report-7", value: "118", interpretation: "normal", ranges: [labUpper(150)] },
+      { report: "sample-report-8", value: "104", interpretation: "normal", ranges: [labUpper(150)] },
+      { report: "sample-report-9", value: "98", interpretation: "normal", ranges: [labUpper(150)] },
+    ],
+  },
+  {
+    key: "glucose",
+    label: "Glucose",
+    section: "Metabolic panel",
+    specimen: "blood",
+    method: "hexokinase",
+    loinc: "2345-7",
+    unit: "mg/dL",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "88", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-2", value: "90", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-3", value: "91", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-5", value: "88", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-7", value: "94", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-8", value: "90", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-9", value: "95", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-10", value: "92", interpretation: "normal", ranges: [labRange(70, 99)] },
+      { report: "sample-report-12", value: "4.9", unit: "mmol/L", label: "Blood glucose", interpretation: "normal", ranges: [labRange(3.9, 5.6)] },
+    ],
+  },
+  {
+    key: "hba1c",
+    label: "HbA1c",
+    section: "Metabolic panel",
+    specimen: "blood",
+    method: "HPLC",
+    loinc: "4548-4",
+    unit: "%",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "5.9", interpretation: "high", ranges: [labRange(4.0, 5.6)] },
+      { report: "sample-report-3", value: "5.7", interpretation: "high", ranges: [labRange(4.0, 5.6)] },
+      { report: "sample-report-5", value: "5.8", interpretation: "high", ranges: [labRange(4.0, 5.6)] },
+      { report: "sample-report-8", value: "5.6", interpretation: "normal", ranges: [labRange(4.0, 5.6)] },
+      { report: "sample-report-10", value: "5.4", interpretation: "normal", ranges: [labRange(4.0, 5.6)] },
+    ],
+  },
+  {
+    key: "tsh",
+    label: "Thyroid stimulating hormone",
+    section: "Endocrine panel",
+    specimen: "serum",
+    method: "immunoassay",
+    loinc: "3016-3",
+    unit: "mIU/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "0.01", comparator: "<", interpretation: "low", ranges: [labRange(0.4, 4.0)] },
+      { report: "sample-report-5", value: "1.7", interpretation: "normal", ranges: [labRange(0.4, 4.0)] },
+      { report: "sample-report-7", value: "1.9", interpretation: "normal", ranges: [labRange(0.4, 4.0)] },
+      { report: "sample-report-9", value: "2.1", label: "TSH", interpretation: "normal", ranges: [labRange(0.4, 4.0)] },
+    ],
+  },
+  {
+    key: "urine_protein",
+    label: "Urine protein",
+    section: "Urinalysis",
+    specimen: "urine",
+    method: "dipstick",
+    loinc: "2885-2",
+    kind: "coded",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", code: "negative", value: "Negative", interpretation: "normal" },
+      { report: "sample-report-5", code: "positive", value: "Positive", interpretation: "abnormal" },
+      { report: "sample-report-8", code: "trace", value: "Trace", interpretation: "abnormal" },
+      { report: "sample-report-12", code: "negative", value: "Negative", interpretation: "normal" },
+    ],
+  },
+  {
+    key: "vitamin_d",
+    label: "Vitamin D (25-OH)",
+    section: "Endocrine panel",
+    specimen: "serum",
+    method: "immunoassay",
+    loinc: "1989-3",
+    unit: "ng/mL",
+    favorite: false,
+    entries: [
+      { report: "sample-report-2", value: "28", ranges: null },
+    ],
+  },
+  {
+    key: "crp",
+    label: "C-reactive protein",
+    section: "Inflammation",
+    specimen: "serum",
+    method: "immunoturbidimetric",
+    loinc: "1988-5",
+    unit: "mg/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "1.1", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-2", value: "1.5", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-4", value: "2.4", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-5", value: "3.9", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-6", value: "3.8", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-7", value: "4.8", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-9", value: "4.2", interpretation: "normal", ranges: [labUpper(5)] },
+      { report: "sample-report-11", value: "5.8", label: "CRP", interpretation: "high", ranges: [labUpper(5)] },
+    ],
+  },
+  {
+    key: "ferritin",
+    label: "Ferritin",
+    section: "Iron studies",
+    specimen: "serum",
+    method: "immunoassay",
+    loinc: "2276-4",
+    unit: "ng/mL",
+    favorite: false,
+    entries: [
+      { report: "sample-report-2", value: "86", notes: "Sample correction: result updated after laboratory review.", ranges: [labRange(30, 200)] },
+      { report: "sample-report-5", value: "58", interpretation: "normal", ranges: [labRange(30, 200)] },
+      { report: "sample-report-7", value: "42", interpretation: "low", ranges: [labRange(30, 200)] },
+      { report: "sample-report-9", value: "55", interpretation: "normal", ranges: [labRange(30, 400)] },
+      { report: "sample-report-10", value: "68", interpretation: "normal", ranges: [labRange(30, 400)] },
+    ],
+  },
+  {
+    key: "sodium",
+    label: "Sodium",
+    section: "Metabolic panel",
+    specimen: "blood",
+    method: "ion selective electrode",
+    loinc: "2951-2",
+    unit: "mmol/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "141", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-3", value: "140", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-5", value: "141", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-8", value: "140", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-12", value: "140", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-13", value: "140", interpretation: "normal", ranges: [labRange(135, 145)] },
+      { report: "sample-report-14", value: "139", interpretation: "normal", ranges: [labRange(135, 145)] },
+    ],
+  },
+  {
+    key: "potassium",
+    label: "Potassium",
+    section: "Metabolic panel",
+    specimen: "blood",
+    method: "ion selective electrode",
+    loinc: "2823-3",
+    unit: "mmol/L",
+    favorite: false,
+    entries: [
+      { report: "sample-report-1", value: "4.1", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+      { report: "sample-report-3", value: "4.0", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+      { report: "sample-report-5", value: "4.1", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+      { report: "sample-report-8", value: "4.2", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+      { report: "sample-report-12", value: "4.2", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+      { report: "sample-report-14", value: "4.0", interpretation: "normal", ranges: [labRange(3.5, 5.1)] },
+    ],
+  },
+]
+const fixed2 = (value) => {
+  if (!Number.isFinite(value)) return undefined
+  const sign = value < 0 ? -1 : 1
+  const rounded = Math.floor(Math.abs(value) * 100 + 0.5) / 100
+  const normalized = rounded === 0 ? 0 : sign * rounded
+  return normalized.toFixed(2)
+}
+const exactObservation = (obs) =>
+  obs.value?.type === "quantity" &&
+  (!obs.value.comparator || obs.value.comparator === "=") &&
+  Number.isFinite(Number(obs.value.amount))
+const noBlank = (value) => typeof value === "string" && value.trim() !== ""
+const sameSeries = (obs, anchor) =>
+  obs.biomarker === anchor.biomarker &&
+  obs.value?.type === "quantity" &&
+  noBlank(obs.value.unit) &&
+  noBlank(obs.specimen) &&
+  noBlank(obs.method) &&
+  obs.value.unit === anchor.value.unit &&
+  obs.specimen === anchor.specimen &&
+  obs.method === anchor.method
+function summarizeSampleBiomarker(key, measurements, favorite) {
+  const newest = measurements[0]
+  const latestObs = newest.observation
+  const aliases = []
+  for (const measurement of measurements) {
+    const label = measurement.observation.source?.label
+    if (label && !aliases.includes(label)) aliases.push(label)
+  }
+  const anchorReady =
+    latestObs.biomarker === key &&
+    latestObs.value?.type === "quantity" &&
+    noBlank(latestObs.value.unit) &&
+    noBlank(latestObs.specimen) &&
+    noBlank(latestObs.method)
+  const compatibleExact = anchorReady
+    ? measurements.filter(
+        (measurement) =>
+          sameSeries(measurement.observation, latestObs) && exactObservation(measurement.observation),
+      )
+    : []
+  const latestExact = anchorReady && exactObservation(latestObs)
+  const previousMeasurement = !anchorReady
+    ? undefined
+    : latestExact
+      ? compatibleExact[1]
+      : compatibleExact[0]
+  let minimum
+  let maximum
+  for (const measurement of compatibleExact) {
+    const amount = measurement.observation.value.amount
+    if (minimum === undefined || Number(amount) < Number(minimum)) minimum = amount
+    if (maximum === undefined || Number(amount) > Number(maximum)) maximum = amount
+  }
+  let change
+  let percentChange
+  if (latestExact && previousMeasurement) {
+    const latestAmount = Number(latestObs.value.amount)
+    const previousAmount = Number(previousMeasurement.observation.value.amount)
+    const rawChange = latestAmount - previousAmount
+    change = fixed2(rawChange)
+    if (noBlank(latestObs.value.unit) && latestObs.value.unit.trim() !== "%" && previousAmount > 0) {
+      percentChange = fixed2((rawChange / previousAmount) * 100)
+    }
+  }
+  return {
+    biomarker: key,
+    latest: newest,
+    ...(previousMeasurement ? { previous: previousMeasurement } : {}),
+    count: measurements.length,
+    aliases,
+    favorite,
+    ...(change !== undefined ? { change } : {}),
+    ...(percentChange !== undefined ? { percentChange } : {}),
+    ...(minimum !== undefined ? { minimum } : {}),
+    ...(maximum !== undefined ? { maximum } : {}),
+    sparkline: compatibleExact.slice(0, 12).reverse(),
+  }
+}
+export function sampleLabFixture(day, shift, t) {
+  const reportMeta = new Map(sampleLabReports.map((report) => [report.id, report]))
+  const collectedAtOf = (report) => shift(-report.days, true) + "T" + report.time
+  const observationsByReport = new Map(sampleLabReports.map((report) => [report.id, []]))
+  const measurementsByBiomarker = new Map()
+  for (const marker of sampleLabMarkers) {
+    const defaultLabel = t(marker.label)
+    const section = t(marker.section)
+    for (const entry of marker.entries) {
+      const report = reportMeta.get(entry.report)
+      if (!report) continue
+      const label = entry.label ? t(entry.label) : defaultLabel
+      const unit = entry.unit ?? marker.unit
+      const observation = {
+        id: `obs-${marker.key}-${report.id}`,
+        biomarker: marker.key,
+        source: { label, value: entry.comparator ? `${entry.comparator}${entry.value}` : entry.value, section },
+        value:
+          marker.kind === "coded"
+            ? { type: "coded", code: entry.code }
+            : entry.comparator
+              ? { type: "quantity", amount: entry.value, comparator: entry.comparator, unit }
+              : { type: "quantity", amount: entry.value, unit },
+        specimen: marker.specimen,
+        method: marker.method,
+        loinc: marker.loinc,
+        origin: "reported",
+      }
+      if (unit) observation.source.unit = unit
+      if (entry.interpretation) observation.interpretation = entry.interpretation
+      if (entry.ranges && entry.ranges.length) {
+        observation.referenceRanges = entry.ranges.map((range) =>
+          range.label ? { ...range, label: t(range.label) } : range,
+        )
+      }
+      if (entry.notes) observation.notes = t(entry.notes)
+      observationsByReport.get(report.id).push(observation)
+      if (!measurementsByBiomarker.has(marker.key)) measurementsByBiomarker.set(marker.key, [])
+      measurementsByBiomarker.get(marker.key).push({
+        reportId: report.id,
+        collectedAt: collectedAtOf(report),
+        laboratory: t(report.laboratory),
+        observation,
+      })
+    }
+  }
+  const reports = sampleLabReports
+    .map((report) => ({
+      reportId: report.id,
+      revision: report.revision,
+      laboratory: t(report.laboratory),
+      collectedAt: collectedAtOf(report),
+      count: observationsByReport.get(report.id).length,
+      observations: observationsByReport.get(report.id),
+    }))
+    .filter((report) => report.count > 0)
+    .sort(
+      (a, b) =>
+        Date.parse(b.collectedAt) - Date.parse(a.collectedAt) ||
+        b.reportId.localeCompare(a.reportId),
+    )
+  const favoriteBiomarkers = sampleLabMarkers.filter((marker) => marker.favorite).map((marker) => marker.key)
+  const biomarkerTrends = {}
+  const summaries = []
+  for (const marker of sampleLabMarkers) {
+    const measurements = measurementsByBiomarker.get(marker.key) ?? []
+    measurements.sort(
+      (a, b) =>
+        Date.parse(b.collectedAt) - Date.parse(a.collectedAt) ||
+        b.reportId.localeCompare(a.reportId) ||
+        b.observation.id.localeCompare(a.observation.id),
+    )
+    const summary = summarizeSampleBiomarker(
+      marker.key,
+      measurements,
+      favoriteBiomarkers.includes(marker.key),
+    )
+    summaries.push(summary)
+    biomarkerTrends[marker.key] = { summary, items: measurements, nextCursor: null }
+  }
+  summaries.sort((a, b) => a.biomarker.localeCompare(b.biomarker))
+  const retractedCollectedAt = collectedAtOf(retractedSampleLabReport)
+  const retractedReports = [
+    {
+      reportId: retractedSampleLabReport.id,
+      revision: retractedSampleLabReport.revision,
+      retracted: true,
+      laboratory: t(retractedSampleLabReport.laboratory),
+      collectedAt: retractedCollectedAt,
+      count: 2,
+      observations: [
+        {
+          id: "obs-hemoglobin-retracted",
+          biomarker: "hemoglobin",
+          source: { label: t("Hemoglobin"), value: "9.9", unit: "g/dL", section: t("Complete blood count") },
+          value: { type: "quantity", amount: "9.9", unit: "g/dL" },
+          specimen: "blood",
+          method: "photometric",
+          loinc: "718-7",
+          origin: "reported",
+          interpretation: "low",
+          referenceRanges: [labRange(12, 16)],
+        },
+        {
+          id: "obs-ferritin-retracted",
+          biomarker: "ferritin",
+          source: { label: t("Ferritin"), value: "999", unit: "ng/mL", section: t("Iron studies") },
+          value: { type: "quantity", amount: "999", unit: "ng/mL" },
+          specimen: "serum",
+          method: "immunoassay",
+          loinc: "2276-4",
+          origin: "reported",
+          interpretation: "high",
+          referenceRanges: [labRange(30, 200)],
+        },
+      ],
+    },
+  ]
+  return {
+    reports,
+    biomarkers: { items: summaries, nextCursor: null },
+    biomarkerTrends,
+    favoriteBiomarkers,
+    retractedReports,
+  }
+}
+export function sampleBiomarkers(day, shift, t) {
+  return sampleLabFixture(day, shift, t).biomarkers
+}
+export function sampleBiomarkerTrend(biomarker, day, shift, t) {
+  return sampleLabFixture(day, shift, t).biomarkerTrends[biomarker] ?? null
+}
+
 export function sample(day, shift, t) {
   const offset = Math.round((Date.parse(day) - Date.parse(shift(0, true))) / 86400000)
   const weights = Array.from({ length: Math.max(0, 90 + offset) }, (_, i) => ({
@@ -443,22 +964,15 @@ export function sample(day, shift, t) {
   const nutrition = Object.fromEntries(
     ["kcal", "protein", "carbs", "fat"].map((k) => [k, diary.reduce((s, x) => s + x.total.nutrition[k], 0)]),
   )
-  const reports = groups.map(([laboratory, ...rows], i) => ({
-    laboratory: t(laboratory),
-    reportId: String(i),
-    collectedAt: shift(-[2, 14, 39][i], true) + "T09:30:00",
-    count: rows.length,
-    observations: rows.map(([label, value, unit, sourceText, interpretation]) => ({
-      source: { label: t(label), value, unit },
-      referenceRanges: [{ sourceText }],
-      interpretation,
-    })),
-  }))
+  const lab = sampleLabFixture(day, shift, t)
   return {
     weights,
     diary,
     total: { nutrition, estimated: true },
-    reports,
+    reports: lab.reports,
+    biomarkers: lab.biomarkers,
+    biomarkerTrends: lab.biomarkerTrends,
+    favoriteBiomarkers: lab.favoriteBiomarkers,
     workoutDiary: sampleWorkoutDiary(day, t),
     ...sampleMedicationFixtures(day, t),
   }

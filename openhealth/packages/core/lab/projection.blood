@@ -1,0 +1,495 @@
+namespace core
+
+const LAB_TREND_MAX_BYTES: u64 = 524288u64
+const LAB_SQL_BATCH: u64 = 8u64
+const LAB_SUMMARY_TEXT_MAX: u64 = 256u64
+
+priv fn lab_projection_meta(person: str) -> Option<i64> needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("i", "SELECT through_event FROM lab_projection_meta WHERE person=?",
+        [bsqlite.OwnedVal.text(person)])?
+    if rows.is_empty() { return .None }
+    let .Some(value) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
+    .Some(value)
+}
+
+priv fn lab_projection_max_event(person: str) -> i64 needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("i", "SELECT COALESCE(MAX(id), 0) FROM lab_events WHERE person=?",
+        [bsqlite.OwnedVal.text(person)])?
+    if rows.is_empty() { return 0 }
+    let .Some(value) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
+    value
+}
+
+priv fn lab_projection_set_meta(person: str, through_event: i64) needs { Sql } fails { Lab.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), .Int(through_event),
+    ]
+    let _ = Sql.execute(
+        "INSERT OR REPLACE INTO lab_projection_meta(person, through_event) VALUES(?, ?)",
+        params,
+    ) catch { _ => fail .Storage }
+}
+
+priv fn lab_projection_old_keys(person: str, report_id: i64) -> Vec<str>
+    needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("s", """
+        SELECT DISTINCT biomarker FROM lab_observations
+        WHERE person=?1 AND report_id=?2 ORDER BY biomarker ASC
+        """, [bsqlite.OwnedVal.text(person), .Int(report_id)])?
+    let keys: Vec<str> = []
+    for row in rows.rows {
+        let .Some(key) = row.vals[0].as_str() else { fail .Storage }
+        keys.push(key)
+    }
+    keys
+}
+
+priv fn lab_report_keys(report: Lab.Report) -> Vec<str> {
+    let keys: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for item in report.observations {
+        if item.biomarker is .Some(marker) {
+            if seen.insert(marker.clone()) { keys.push(marker.clone()) }
+        }
+    }
+    keys
+}
+
+priv fn lab_summary_invalidate_key(person: str, biomarker: str)
+    needs { Sql } fails { Lab.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
+    ]
+    let _ = Sql.execute(
+        "DELETE FROM lab_summary_cache WHERE person=? AND biomarker=?", params,
+    ) catch { _ => fail .Storage }
+}
+
+priv fn lab_summary_invalidate_keys(person: str, keys: Vec<str>) needs { Sql } fails { Lab.Error } {
+    for key in keys { lab_summary_invalidate_key(person, key)? }
+}
+
+priv fn lab_projection_clear_report(person: str, report_id: i64) needs { Sql } fails { Lab.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), .Int(report_id),
+    ]
+    let _ = Sql.execute(
+        "DELETE FROM lab_observations WHERE person=? AND report_id=?", params,
+    ) catch { _ => fail .Storage }
+}
+
+priv fn lab_projection_insert_report(person: str, report_id: i64, report: Lab.Report)
+    needs { Sql } fails { Lab.Error } {
+    let taken = lab_time(report.collected_at) catch { _ => fail .Storage }
+    for item in report.observations {
+        if item.biomarker is .Some(marker) {
+            let key_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(marker),
+            ]
+            let _ = Sql.execute(
+                "INSERT OR IGNORE INTO lab_projection_keys(person, biomarker) VALUES(?, ?)",
+                key_params,
+            ) catch { _ => fail .Storage }
+            let edge_params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(person),
+                .Int(report_id),
+                bsqlite.OwnedVal.text(item.id),
+                bsqlite.OwnedVal.text(marker),
+            ]
+            let _ = Sql.execute("""
+                INSERT OR IGNORE INTO lab_projection_edges
+                (person, report_id, observation_id, biomarker) VALUES(?, ?, ?, ?)
+                """, edge_params) catch { _ => fail .Storage }
+            let params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(person),
+                .Int(report_id),
+                .Int(taken),
+                bsqlite.OwnedVal.text(report.collected_at),
+                bsqlite.OwnedVal.text(report.laboratory),
+                bsqlite.OwnedVal.text(item.id),
+                bsqlite.OwnedVal.text(marker),
+                bsqlite.OwnedVal.text(std.json.encode(item)),
+            ]
+            let _ = Sql.execute("""
+                INSERT OR REPLACE INTO lab_observations
+                (person, report_id, collected_ns, collected_at, laboratory, observation_id, biomarker, observation)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """, params) catch { _ => fail .Storage }
+        }
+    }
+}
+
+priv fn lab_projection_replace_report(person: str, report_id: i64, report: Option<Lab.Report>)
+    needs { Sql } fails { Lab.Error } {
+    lab_projection_clear_report(person, report_id)?
+    if report is .Some(value) {
+        lab_projection_insert_report(person, report_id, value)?
+    }
+}
+
+priv fn lab_projection_rebuild(person: str) needs { Sql } fails { Lab.Error } {
+    let obs_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+    let _ = Sql.execute("DELETE FROM lab_observations WHERE person=?", obs_params) catch { _ => fail .Storage }
+    let cache_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+    let _ = Sql.execute("DELETE FROM lab_summary_cache WHERE person=?", cache_params) catch { _ => fail .Storage }
+    let last_id: i64 = 0
+    while true {
+        let rows = lab_rows("is", """
+            SELECT r.id, e.body FROM lab_events r JOIN lab_events e
+            ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id
+            LEFT JOIN lab_events newer ON newer.person=e.person AND newer.laboratory=e.laboratory
+                AND newer.external_id=e.external_id AND newer.revision > e.revision
+            WHERE r.person=?1 AND r.revision=1 AND e.body IS NOT NULL AND newer.id IS NULL
+            AND r.id > ?2
+            ORDER BY r.id ASC LIMIT ?3
+            """, [
+                bsqlite.OwnedVal.text(person), .Int(last_id), .Int(LAB_SQL_BATCH.to_i64()),
+            ])?
+        if rows.is_empty() { break }
+        let count = rows.len()
+        for row in rows.rows {
+            let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+            last_id = id
+            let report = lab_decode(row.vals[1])?
+            lab_projection_insert_report(person, id, report)?
+        }
+        if count < LAB_SQL_BATCH { break }
+    }
+    let max = lab_projection_max_event(person)?
+    lab_projection_set_meta(person, max)?
+}
+
+priv fn lab_projection_ensure(person: str) needs { Sql } fails { Lab.Error } {
+    let max = lab_projection_max_event(person)?
+    let meta = lab_projection_meta(person)?
+    if meta is .Some(value) && value == max { return }
+    lab_projection_rebuild(person)?
+}
+
+// Maintain the projection and invalidate summary cache entries inside the same
+// transaction as a new event. Old and new projected keys are both affected.
+priv fn lab_projection_maintain(person: str, report_id: i64, report: Lab.Report,
+    kind: str, event_id: i64, previous_meta: Option<i64>, previous_max: i64)
+    needs { Sql } fails { Lab.Error } {
+    if previous_meta is .Some(value) && value == previous_max {
+        let old_keys = lab_projection_old_keys(person, report_id)?
+        let new_keys = lab_report_keys(report)
+        lab_summary_invalidate_keys(person, old_keys)?
+        lab_summary_invalidate_keys(person, new_keys)?
+        if kind == "retracted" {
+            lab_projection_clear_report(person, report_id)?
+        } else {
+            lab_projection_replace_report(person, report_id, .Some(report.clone()))?
+        }
+        lab_projection_set_meta(person, event_id)?
+    } else {
+        lab_projection_rebuild(person)?
+    }
+}
+
+priv fn lab_measurement_from_row(row: bsqlite.OutRow) -> Lab.Measurement fails { Lab.Error } {
+    let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+    let .Some(collected_at) = row.vals[1].as_str() else { fail .Storage }
+    let .Some(laboratory) = row.vals[2].as_str() else { fail .Storage }
+    let .Some(raw) = row.vals[3].as_str() else { fail .Storage }
+    let observation = std.json.decode<Lab.Observation>(raw) catch { _ => fail .Storage }
+    Lab.Measurement {
+        report_id: "$id",
+        collected_at,
+        laboratory,
+        observation,
+    }
+}
+
+priv fn lab_observation_rows(person: str, biomarker: str,
+    before_ns: bsqlite.OwnedVal, before_report: bsqlite.OwnedVal,
+    before_obs: bsqlite.OwnedVal, count: i64) -> SqlRows
+    needs { Sql } fails { Lab.Error } {
+    lab_rows("isssis", """
+        SELECT report_id, collected_at, laboratory, observation, collected_ns, observation_id
+        FROM lab_observations
+        WHERE person=?1 AND biomarker=?2
+        AND (?3 IS NULL OR collected_ns < ?3
+            OR (collected_ns = ?3 AND report_id < ?4)
+            OR (collected_ns = ?3 AND report_id = ?4 AND observation_id < ?5))
+        ORDER BY collected_ns DESC, report_id DESC, observation_id DESC
+        LIMIT ?6
+        """, [
+            bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
+            before_ns.clone(), before_report.clone(), before_obs.clone(), .Int(count),
+        ])?
+}
+
+priv fn lab_has_older_observation(person: str, biomarker: str,
+    before_ns: bsqlite.OwnedVal, before_report: bsqlite.OwnedVal,
+    before_obs: bsqlite.OwnedVal) -> bool needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("i", """
+        SELECT 1 FROM lab_observations
+        WHERE person=?1 AND biomarker=?2
+        AND (collected_ns < ?3
+            OR (collected_ns = ?3 AND report_id < ?4)
+            OR (collected_ns = ?3 AND report_id = ?4 AND observation_id < ?5))
+        LIMIT 1
+        """, [
+            bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
+            before_ns.clone(), before_report.clone(), before_obs.clone(),
+        ])?
+    !rows.is_empty()
+}
+
+priv fn lab_projection_measurements(person: str, biomarker: str) -> Vec<Lab.Measurement>
+    needs { Sql } fails { Lab.Error } {
+    let items: Vec<Lab.Measurement> = []
+    let before_ns: bsqlite.OwnedVal = .Null
+    let before_report: bsqlite.OwnedVal = .Null
+    let before_obs: bsqlite.OwnedVal = .Null
+    while true {
+        let rows = lab_observation_rows(person, biomarker,
+            before_ns, before_report, before_obs, LAB_SQL_BATCH.to_i64())?
+        if rows.is_empty() { break }
+        let received = rows.len()
+        for row in rows.rows {
+            let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+            let .Some(ns) = row.vals[4].as_i64() else { fail .Storage }
+            let .Some(obs_id) = row.vals[5].as_str() else { fail .Storage }
+            before_ns = .Int(ns)
+            before_report = .Int(id)
+            before_obs = bsqlite.OwnedVal.text(obs_id)
+            items.push(lab_measurement_from_row(row)?)
+        }
+        if received < LAB_SQL_BATCH { break }
+    }
+    items
+}
+
+priv fn lab_summary_text(value: str) -> str {
+    if value.len() <= LAB_SUMMARY_TEXT_MAX { return value.clone() }
+    let cut = value.floor_char_boundary(LAB_SUMMARY_TEXT_MAX)
+    value[0..cut].clone()
+}
+
+priv fn lab_summary_bound(move summary: Lab.Summary) -> Lab.Summary {
+    for item in mut summary.sparkline {
+        let label = lab_summary_text(item.observation.source.label)
+        item.observation.source.label = label
+        let source_value = lab_summary_text(item.observation.source.value)
+        item.observation.source.value = source_value
+        let source_unit: Option<str> = match item.observation.source.unit {
+            .Some(unit) => .Some(lab_summary_text(unit)),
+            .None => .None,
+        }
+        item.observation.source.unit = source_unit
+        item.observation.source.section = .None
+        let specimen: Option<str> = match item.observation.specimen {
+            .Some(value) => .Some(lab_summary_text(value)),
+            .None => .None,
+        }
+        item.observation.specimen = specimen
+        let loinc: Option<str> = match item.observation.loinc {
+            .Some(value) => .Some(lab_summary_text(value)),
+            .None => .None,
+        }
+        item.observation.loinc = loinc
+        let method: Option<str> = match item.observation.method {
+            .Some(value) => .Some(lab_summary_text(value)),
+            .None => .None,
+        }
+        item.observation.method = method
+        item.observation.reference_ranges = []
+        item.observation.links = []
+        item.observation.notes = .None
+    }
+    summary
+}
+
+priv fn lab_summary_cache_get(person: str, biomarker: str) -> Option<Lab.Summary>
+    needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("s",
+        "SELECT summary FROM lab_summary_cache WHERE person=?1 AND biomarker=?2",
+        [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker)])?
+    if rows.is_empty() { return .None }
+    let .Some(raw) = rows.rows[0].vals[0].as_str() else { fail .Storage }
+    let summary = std.json.decode<Lab.Summary>(raw) catch { _ => fail .Storage }
+    .Some(lab_summary_bound(move summary))
+}
+
+priv fn lab_summary_cache_put(person: str, biomarker: str, summary: Lab.Summary)
+    needs { Sql } fails { Lab.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(biomarker),
+        bsqlite.OwnedVal.text(std.json.encode(summary)),
+    ]
+    let _ = Sql.execute(
+        "INSERT OR REPLACE INTO lab_summary_cache(person, biomarker, summary) VALUES(?, ?, ?)",
+        params,
+    ) catch { _ => fail .Storage }
+}
+
+priv fn lab_summary_read(person: str, biomarker: str) -> Lab.Summary
+    needs { Sql } fails { Lab.Error } {
+    let cached = lab_summary_cache_get(person, biomarker)?
+    let summary = match cached {
+        .Some(value) => value,
+        .None => {
+            let measurements = lab_projection_measurements(person, biomarker)?
+            if measurements.is_empty() { fail .NotFound }
+            let fresh = summarize(biomarker, measurements, false)
+            let bounded = lab_summary_bound(move fresh)
+            lab_summary_cache_put(person, biomarker, bounded)?
+            bounded
+        }
+    }
+    let favorite = lab_is_favorite(person, biomarker)?
+    summary.favorite = favorite
+    summary
+}
+
+priv fn lab_biomarkers_page(person: str, cursor: Option<str>, limit: u64) -> Lab.Biomarkers
+    needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
+    lab_projection_ensure(person)?
+    let after: bsqlite.OwnedVal = .Null
+    if cursor is .Some(key) {
+        if key.is_empty() || key.len() > 256u64 || key.trim() != key || key.contains("\0") {
+            fail .InvalidCursor
+        }
+        let edge = lab_rows("i",
+            "SELECT 1 FROM lab_projection_keys WHERE person=?1 AND biomarker=?2 LIMIT 1",
+            [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(key)])?
+        if edge.is_empty() { fail .InvalidCursor }
+        after = bsqlite.OwnedVal.text(key)
+    }
+    let rows = lab_rows("s", """
+        SELECT DISTINCT biomarker FROM lab_observations
+        WHERE person=?1 AND (?2 IS NULL OR biomarker > ?2)
+        ORDER BY biomarker ASC LIMIT ?3
+        """, [
+            bsqlite.OwnedVal.text(person), after.clone(), .Int((limit + 1u64).to_i64()),
+        ])?
+    let keys: Vec<str> = []
+    for row in rows.rows {
+        let .Some(key) = row.vals[0].as_str() else { fail .Storage }
+        keys.push(key)
+    }
+    let more = keys.len() > limit
+    if more { let _ = keys.try_pop() }
+    let items: Vec<Lab.Summary> = []
+    let bytes: u64 = 0
+    let last_key: Option<str> = .None
+    let truncated = for key in keys {
+        let summary = lab_summary_read(person, key)?
+        let size = std.json.encode(summary).len()
+        if !items.is_empty() && bytes + size > LAB_TREND_MAX_BYTES {
+            break true
+        }
+        bytes += size
+        last_key = .Some(key.clone())
+        items.push(move summary)
+    } else {
+        false
+    }
+    let next_cursor: Option<str> = if more || truncated { last_key } else { .None }
+    Lab.Biomarkers { items, next_cursor }
+}
+
+priv fn lab_trend_cursor_edge(person: str, biomarker: str, cursor: str)
+    -> bsqlite.OwnedVal needs { Sql } fails { Lab.Error } {
+    let sep = cursor.find(":") catch { _ => fail .InvalidCursor }
+    if sep == 0u64 || sep + 1u64 >= cursor.len() { fail .InvalidCursor }
+    let report_text = cursor[0..sep]
+    let observation_id = cursor[sep + 1u64..cursor.len()]
+    if observation_id.is_empty() || observation_id.len() > 256u64
+        || observation_id.trim() != observation_id || observation_id.contains("\0") {
+        fail .InvalidCursor
+    }
+    let report_id = lab_id(report_text) catch { _ => fail .InvalidCursor }
+    let edge = lab_rows("i", """
+        SELECT r.collected_ns FROM lab_events r
+        JOIN lab_projection_edges k
+            ON k.person=?1 AND k.report_id=r.id
+            AND k.observation_id=?3 AND k.biomarker=?4
+        WHERE r.person=?1 AND r.id=?2 AND r.revision=1
+        """, [
+            bsqlite.OwnedVal.text(person), .Int(report_id),
+            bsqlite.OwnedVal.text(observation_id), bsqlite.OwnedVal.text(biomarker),
+        ])?
+    if edge.is_empty() { fail .InvalidCursor }
+    let .Some(value) = edge.rows[0].vals[0].as_i64() else { fail .Storage }
+    .Int(value)
+}
+
+priv fn lab_trend_page(person: str, biomarker: str, cursor: Option<str>, limit: u64)
+    -> Lab.Trend needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    lab_key(biomarker)?
+    if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
+    lab_projection_ensure(person)?
+    let before_ns: bsqlite.OwnedVal = .Null
+    let before_report: bsqlite.OwnedVal = .Null
+    let before_obs: bsqlite.OwnedVal = .Null
+    if cursor is .Some(key) {
+        let sep = key.find(":") catch { _ => fail .InvalidCursor }
+        if sep == 0u64 || sep + 1u64 >= key.len() { fail .InvalidCursor }
+        let edge_ns = lab_trend_cursor_edge(person, biomarker, key)?
+        let report_text = key[0..sep]
+        let report_id = lab_id(report_text) catch { _ => fail .InvalidCursor }
+        let observation_id = key[sep + 1u64..key.len()]
+        before_ns = edge_ns
+        before_report = .Int(report_id)
+        before_obs = bsqlite.OwnedVal.text(observation_id)
+    }
+    let items: Vec<Lab.Measurement> = []
+    let last_cursor: Option<str> = .None
+    let bytes: u64 = 0
+    let has_more = false
+    let exhausted = false
+    let check_more = false
+    while !has_more && !exhausted {
+        if items.len() == limit {
+            check_more = true
+            break
+        }
+        let rows = lab_observation_rows(person, biomarker,
+            before_ns, before_report, before_obs, LAB_SQL_BATCH.to_i64())?
+        if rows.is_empty() {
+            exhausted = true
+            break
+        }
+        let batch_len = rows.len()
+        for row in rows.rows {
+            if items.len() == limit {
+                has_more = true
+                break
+            }
+            let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+            let .Some(ns) = row.vals[4].as_i64() else { fail .Storage }
+            let .Some(obs_id) = row.vals[5].as_str() else { fail .Storage }
+            let measurement = lab_measurement_from_row(row)?
+            let size = std.json.encode(measurement).len()
+            if !items.is_empty() && bytes + size > LAB_TREND_MAX_BYTES {
+                has_more = true
+                break
+            }
+            bytes += size
+            last_cursor = .Some("$id:$obs_id")
+            items.push(move measurement)
+            before_ns = .Int(ns)
+            before_report = .Int(id)
+            before_obs = bsqlite.OwnedVal.text(obs_id)
+        }
+        if has_more { break }
+        if batch_len < LAB_SQL_BATCH {
+            exhausted = true
+            break
+        }
+    }
+    if !has_more && !exhausted && check_more {
+        has_more = lab_has_older_observation(person, biomarker,
+            before_ns, before_report, before_obs)?
+    }
+    let summary = lab_summary_read(person, biomarker)?
+    let next_cursor: Option<str> = if has_more { last_cursor } else { .None }
+    Lab.Trend { summary, items, next_cursor }
+}

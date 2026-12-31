@@ -1,0 +1,324 @@
+namespace core
+
+// Exact decimal helpers for lab summaries. No binary floating point is used.
+// Arithmetic runs on decimal digit strings so intermediate values and results
+// may exceed decimal.Decimal's 96-bit mantissa. Rounding happens once at the
+// final two-decimal-place presentation, half away from zero.
+
+priv struct Lab.SummaryDecimal {
+    priv negative: bool
+    priv digits: str
+    priv scale: u64
+}
+
+priv fn summary_decimal_parse(s: str) -> Option<decimal.Decimal> {
+    if s.is_empty() || s.len() > 64 { return .None }
+    let dot = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' && i == 0 && s.len() > 1 { continue }
+        if c == '.' && !dot && i > 0 && i + 1 < s.len() && s.byte(i - 1) != '-' {
+            dot = true
+            continue
+        }
+        if c < '0' || c > '9' { return .None }
+    }
+    let value = decimal.Decimal.parse_exact(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+        decimal.Inexact {} => return .None,
+    }
+    .Some(value)
+}
+
+priv fn summary_dec_ascii(bytes: Vec<u8>) -> Option<str> {
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text.clone())
+}
+
+priv fn summary_dec_trim_digits(s: str) -> str {
+    if s.is_empty() { return "0" }
+    let at = 0u64
+    while at + 1u64 < s.len() && s.byte(at) == 48u8 { at += 1u64 }
+    if at == 0u64 { return s.clone() }
+    s[at..s.len()].clone()
+}
+
+priv fn summary_dec_append_zeros(s: str, count: u64) -> str {
+    if s == "0" { return "0" }
+    if count == 0u64 { return s.clone() }
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    for _ in 0..count { out.push(48u8) }
+    match summary_dec_ascii(out) {
+        .Some(value) => value,
+        .None => "0",
+    }
+}
+
+priv fn summary_dec_cmp(a: str, b: str) -> Ordering {
+    if a.len() < b.len() { return .Less }
+    if a.len() > b.len() { return .Greater }
+    for i in 0..a.len() {
+        let left = a.byte(i)
+        let right = b.byte(i)
+        if left < right { return .Less }
+        if left > right { return .Greater }
+    }
+    .Equal
+}
+
+priv fn summary_dec_add(a: str, b: str) -> str {
+    let left = a.len()
+    let right = b.len()
+    let carry = 0u64
+    let out: Vec<u8> = []
+    while left > 0u64 || right > 0u64 || carry > 0u64 {
+        let total = carry
+        if left > 0u64 {
+            left -= 1u64
+            total += (a.byte(left) - 48u8).to_u64()
+        }
+        if right > 0u64 {
+            right -= 1u64
+            total += (b.byte(right) - 48u8).to_u64()
+        }
+        out.push((48u64 + total % 10u64).to_u8())
+        carry = total / 10u64
+    }
+    out.reverse()
+    match summary_dec_ascii(out) {
+        .Some(value) => summary_dec_trim_digits(value),
+        .None => "0",
+    }
+}
+
+// Requires a >= b.
+priv fn summary_dec_sub_unsigned(a: str, b: str) -> str {
+    let left = a.len()
+    let right = b.len()
+    let borrow = 0u64
+    let out: Vec<u8> = []
+    while left > 0u64 {
+        left -= 1u64
+        let da = (a.byte(left) - 48u8).to_u64()
+        let db = if right > 0u64 {
+            right -= 1u64
+            (b.byte(right) - 48u8).to_u64()
+        } else {
+            0u64
+        }
+        let sub = db + borrow
+        let digit = if da >= sub { da - sub } else { da + 10u64 - sub }
+        borrow = if da >= sub { 0u64 } else { 1u64 }
+        out.push((48u64 + digit).to_u8())
+    }
+    out.reverse()
+    match summary_dec_ascii(out) {
+        .Some(value) => summary_dec_trim_digits(value),
+        .None => "0",
+    }
+}
+
+priv fn summary_dec_append_digit(a: str, digit: u8) -> str {
+    if a == "0" {
+        if digit == 48u8 { return "0" }
+        let single: Vec<u8> = [digit]
+        match summary_dec_ascii(single) {
+            .Some(value) => return value,
+            .None => return "0",
+        }
+    }
+    let out: Vec<u8> = []
+    for i in 0..a.len() { out.push(a.byte(i)) }
+    out.push(digit)
+    match summary_dec_ascii(out) {
+        .Some(value) => value,
+        .None => "0",
+    }
+}
+
+// Long division of positive unsigned integers, quotient rounded half away.
+priv fn summary_dec_div_round(num: str, den: str) -> str {
+    let quotient: Vec<u8> = []
+    let remainder = "0"
+    for i in 0..num.len() {
+        remainder = summary_dec_append_digit(remainder, num.byte(i))
+        let digit = 0u64
+        while true {
+            if summary_dec_cmp(remainder, den) is .Less { break }
+            remainder = summary_dec_sub_unsigned(remainder, den)
+            digit += 1u64
+        }
+        if digit > 0u64 || !quotient.is_empty() {
+            quotient.push((48u64 + digit).to_u8())
+        }
+    }
+    let base = if quotient.is_empty() {
+        "0"
+    } else {
+        match summary_dec_ascii(quotient) {
+            .Some(value) => value,
+            .None => "0",
+        }
+    }
+    let twice = summary_dec_add(remainder, remainder)
+    if summary_dec_cmp(twice, den) is .Less {
+        base
+    } else {
+        summary_dec_add(base, "1")
+    }
+}
+
+priv fn summary_dec_parse_text(s: str) -> Option<Lab.SummaryDecimal> {
+    if s.is_empty() { return .None }
+    let negative = false
+    let start = 0u64
+    if s.byte(0) == 45u8 {
+        negative = true
+        start = 1u64
+    }
+    if start >= s.len() { return .None }
+    let digits_bytes: Vec<u8> = []
+    let scale = 0u64
+    let seen_dot = false
+    let seen_digit = false
+    for i in start..s.len() {
+        let c = s.byte(i)
+        if c == 46u8 {
+            if seen_dot { return .None }
+            seen_dot = true
+            continue
+        }
+        if c < 48u8 || c > 57u8 { return .None }
+        seen_digit = true
+        digits_bytes.push(c)
+        if seen_dot { scale += 1u64 }
+    }
+    if !seen_digit { return .None }
+    let raw = match summary_dec_ascii(digits_bytes) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let digits = summary_dec_trim_digits(raw)
+    if digits == "0" {
+        return .Some(Lab.SummaryDecimal { negative: false, digits: "0", scale: 0u64 })
+    }
+    let final_scale = scale
+    while final_scale > 0u64 && digits.len() > 1u64 && digits.byte(digits.len() - 1u64) == 48u8 {
+        digits = digits[0..digits.len() - 1u64].clone()
+        final_scale -= 1u64
+    }
+    .Some(Lab.SummaryDecimal { negative, digits, scale: final_scale })
+}
+
+priv fn summary_dec_from_decimal(value: decimal.Decimal) -> Option<Lab.SummaryDecimal> {
+    summary_dec_parse_text(value.to_str())
+}
+
+priv fn summary_dec_subtract(a: Lab.SummaryDecimal, b: Lab.SummaryDecimal) -> Lab.SummaryDecimal {
+    let scale = if a.scale >= b.scale { a.scale } else { b.scale }
+    let ad = summary_dec_append_zeros(a.digits, scale - a.scale)
+    let bd = summary_dec_append_zeros(b.digits, scale - b.scale)
+    if a.negative == b.negative {
+        let order = summary_dec_cmp(ad, bd)
+        if order is .Equal {
+            return Lab.SummaryDecimal { negative: false, digits: "0", scale: 0u64 }
+        }
+        if order is .Greater {
+            return Lab.SummaryDecimal {
+                negative: a.negative,
+                digits: summary_dec_sub_unsigned(ad, bd),
+                scale,
+            }
+        }
+        return Lab.SummaryDecimal {
+            negative: !a.negative,
+            digits: summary_dec_sub_unsigned(bd, ad),
+            scale,
+        }
+    }
+    Lab.SummaryDecimal {
+        negative: a.negative,
+        digits: summary_dec_add(ad, bd),
+        scale,
+    }
+}
+
+priv fn summary_dec_format_cents(cents: str, negative: bool) -> Option<str> {
+    let body = if cents.len() == 1u64 {
+        "0.0$cents"
+    } else if cents.len() == 2u64 {
+        "0.$cents"
+    } else {
+        let whole = cents[0..cents.len() - 2u64]
+        let frac = cents[cents.len() - 2u64..cents.len()]
+        "$whole.$frac"
+    }
+    if negative && cents != "0" { .Some("-$body") } else { .Some(body.clone()) }
+}
+
+priv fn summary_dec_round_cents(value: Lab.SummaryDecimal) -> Option<str> {
+    if value.digits == "0" { return .Some("0.00") }
+    if value.scale <= 2u64 {
+        let cents = summary_dec_append_zeros(value.digits, 2u64 - value.scale)
+        return summary_dec_format_cents(cents, value.negative)
+    }
+    let drop = value.scale - 2u64
+    let length = value.digits.len()
+    let cents = if drop >= length {
+        if drop == length && value.digits.byte(0) >= 53u8 {
+            "1"
+        } else {
+            "0"
+        }
+    } else {
+        let keep = length - drop
+        let head = value.digits[0..keep].clone()
+        let next = value.digits.byte(keep)
+        if next >= 53u8 { summary_dec_add(head, "1") } else { head }
+    }
+    summary_dec_format_cents(cents, value.negative)
+}
+
+priv fn summary_decimal_change(latest: decimal.Decimal, previous: decimal.Decimal) -> Option<str> {
+    let top = match summary_dec_from_decimal(latest) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let base = match summary_dec_from_decimal(previous) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    summary_dec_round_cents(summary_dec_subtract(top, base))
+}
+
+priv fn summary_decimal_percent(latest: decimal.Decimal, previous: decimal.Decimal) -> Option<str> {
+    let top = match summary_dec_from_decimal(latest) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let base = match summary_dec_from_decimal(previous) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    if base.negative || base.digits == "0" { return .None }
+    let delta = summary_dec_subtract(top, base)
+    if delta.digits == "0" { return .Some("0.00") }
+    // Cents = round((delta * 100 / base) * 100)
+    let exponent = base.scale.to_i64() + 4i64 - delta.scale.to_i64()
+    let numerator = if exponent >= 0i64 {
+        summary_dec_append_zeros(delta.digits, exponent.to_u64())
+    } else {
+        delta.digits.clone()
+    }
+    let denominator = if exponent < 0i64 {
+        summary_dec_append_zeros(base.digits, (0i64 - exponent).to_u64())
+    } else {
+        base.digits.clone()
+    }
+    let cents = summary_dec_div_round(numerator, denominator)
+    summary_dec_format_cents(cents, delta.negative)
+}

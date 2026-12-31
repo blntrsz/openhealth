@@ -506,3 +506,335 @@ test "language is shared by native apps for one user and only writable from the 
         assert std.json.decode<Language>(value)?.language == "hu"
     }
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabFavoriteReply {
+    priv biomarker: str
+    priv favorite: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LabFavoriteWrite {
+    priv biomarker: str
+    priv favorite: bool
+}
+
+priv fn favorite_request_headers() -> str {
+    "Host: localhost:8787\r\nOrigin: http://localhost:8787\r\nX-OpenHealth: write\r\nContent-Type: application/json"
+}
+
+test "dashboard biomarker and trend views preserve profile isolation, pagination and corrections" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/trend-web.db"), core.Meal.Sqlite("/trend-web.db"),
+        core.Lab.Sqlite("/trend-web.db"), core.Medication.Sqlite("/trend-web.db"), core.Workout.Sqlite("/trend-web.db"),
+        Profile("a"), Dashboard("/", "/prefs") } {
+        let report1 = std.json.decode<core.Lab.Report>(r#"{
+            "laboratory":"Lab A","externalId":"g1","collectedAt":"2023-01-10T08:00:00Z",
+            "observations":[
+                {"id":"g","biomarker":"glucose","source":{"label":"Glucose","value":"5.00"},
+                 "value":{"type":"quantity","amount":"5.00","unit":"mmol/L"},
+                 "specimen":"serum","method":"hexokinase","interpretation":"normal",
+                 "referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]},
+                {"id":"p","biomarker":"urine_protein","source":{"label":"Urine protein","value":"Negative"},
+                 "value":{"type":"coded","code":"negative"},"specimen":"urine","method":"dipstick","interpretation":"normal"},
+                {"id":"f","biomarker":"ferritin","source":{"label":"Ferritin","value":"40.0"},
+                 "value":{"type":"quantity","amount":"40.0","unit":"ug/L"},
+                 "specimen":"serum","method":"immunoturbidimetric","interpretation":"normal",
+                 "referenceRanges":[{"kind":"reference","low":"30","high":"200"}]}
+            ]
+        }"#)?
+        let report2 = std.json.decode<core.Lab.Report>(r#"{
+            "laboratory":"Lab B","externalId":"g2","collectedAt":"2024-01-10T08:00:00Z",
+            "observations":[
+                {"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"7.00"},
+                 "value":{"type":"quantity","amount":"7.00","unit":"mmol/L"},
+                 "specimen":"serum","method":"hexokinase","interpretation":"high",
+                 "referenceRanges":[{"kind":"reference","high":"5.5"}]},
+                {"id":"h","biomarker":"hba1c","source":{"label":"HbA1c","value":"5.4"},
+                 "value":{"type":"quantity","amount":"5.4","unit":"%"},
+                 "specimen":"whole blood","method":"HPLC","interpretation":"normal"}
+            ]
+        }"#)?
+        let report3 = std.json.decode<core.Lab.Report>(r#"{
+            "laboratory":"Lab C","externalId":"g3","collectedAt":"2024-06-10T08:00:00Z",
+            "observations":[
+                {"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"8.00"},
+                 "value":{"type":"quantity","amount":"8.00","unit":"mmol/L"},
+                 "specimen":"serum","method":"hexokinase","interpretation":"high",
+                 "referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]}
+            ]
+        }"#)?
+        let hidden = std.json.decode<core.Lab.Report>(r#"{
+            "laboratory":"Lab A","externalId":"hidden","collectedAt":"2024-02-10T08:00:00Z",
+            "observations":[
+                {"id":"x","biomarker":"hidden_marker","source":{"label":"Hidden marker","value":"1.0"},
+                 "value":{"type":"quantity","amount":"1.0","unit":"U/L"},
+                 "specimen":"serum","method":"photometry","interpretation":"normal"}
+            ]
+        }"#)?
+        let other = std.json.decode<core.Lab.Report>(r#"{
+            "laboratory":"Other Lab","externalId":"b1","collectedAt":"2024-06-10T08:00:00Z",
+            "observations":[
+                {"id":"g","biomarker":"glucose","source":{"label":"Glucose","value":"9.99"},
+                 "value":{"type":"quantity","amount":"9.99","unit":"mmol/L"},
+                 "specimen":"serum","method":"hexokinase","interpretation":"high"}
+            ]
+        }"#)?
+        let r1 = core.Lab.log("a", report1)?
+        let r2 = core.Lab.log("a", report2)?
+        let r3 = core.Lab.log("a", report3)?
+        let hidden_receipt = core.Lab.log("a", hidden)?
+        let _ = core.Lab.retract("a", hidden_receipt.report_id, 1, "duplicate")?
+        let other_receipt = core.Lab.log("b", other)?
+
+        let .Text(overview_body) = post(r#"{"view":"biomarkers"}"#).body else {
+            assert false
+            return
+        }
+        let overview = std.json.decode<core.Lab.Biomarkers>(overview_body)?
+        assert overview.next_cursor.is_none()
+        assert overview.items.len() == 4
+        assert overview.items[0].biomarker == "ferritin"
+        assert overview.items[1].biomarker == "glucose"
+        assert overview.items[2].biomarker == "hba1c"
+        assert overview.items[3].biomarker == "urine_protein"
+        let glucose = overview.items[1].clone()
+        assert glucose.count == 3
+        assert !glucose.favorite
+        assert glucose.aliases.len() == 2
+        assert glucose.aliases[0] == "Blood glucose"
+        assert glucose.aliases[1] == "Glucose"
+        let .Quantity { amount, unit, .. } = glucose.latest.observation.value.clone() else {
+            assert false
+            return
+        }
+        assert amount == "8.00"
+        assert unit == .Some("mmol/L")
+        assert glucose.latest.collected_at == "2024-06-10T08:00:00Z"
+        assert glucose.latest.report_id == r3.report_id
+        assert glucose.latest.observation.source.label == "Blood glucose"
+        assert glucose.latest.observation.interpretation == .Some("high")
+        assert glucose.latest.observation.reference_ranges.len() == 1
+        assert glucose.previous is .Some(_)
+        assert glucose.change == .Some("1.00")
+        assert glucose.percent_change == .Some("14.29")
+        assert glucose.minimum == .Some("5.00")
+        assert glucose.maximum == .Some("8.00")
+        assert glucose.sparkline.len() == 3
+        assert glucose.sparkline[0].observation.source.label == "Glucose"
+        assert glucose.sparkline[2].report_id == r3.report_id
+        assert overview.items[3].latest.observation.value is .Coded { .. }
+        assert overview.items[3].sparkline.is_empty()
+        assert overview.items[3].change.is_none()
+
+        let .Text(first_page_body) = post(r#"{"view":"biomarkers","limit":2}"#).body else {
+            assert false
+            return
+        }
+        let first_page = std.json.decode<core.Lab.Biomarkers>(first_page_body)?
+        assert first_page.items.len() == 2
+        assert first_page.items[0].biomarker == "ferritin"
+        assert first_page.items[1].biomarker == "glucose"
+        let .Some(marker_cursor) = first_page.next_cursor else {
+            assert false
+            return
+        }
+        assert marker_cursor == "glucose"
+        let marker_next = post(r#"{"view":"biomarkers","limit":2,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", marker_cursor))
+        let .Text(next_page_body) = marker_next.body else {
+            assert false
+            return
+        }
+        let next_page = std.json.decode<core.Lab.Biomarkers>(next_page_body)?
+        assert next_page.items.len() == 2
+        assert next_page.items[0].biomarker == "hba1c"
+        assert next_page.items[1].biomarker == "urine_protein"
+        assert next_page.next_cursor.is_none()
+
+        let .Text(trend_body) = post(r#"{"view":"trend","biomarker":"glucose"}"#).body else {
+            assert false
+            return
+        }
+        let trend = std.json.decode<core.Lab.Trend>(trend_body)?
+        assert trend.summary.count == 3
+        assert trend.items.len() == 3
+        assert trend.items[0].report_id == r3.report_id
+        assert trend.items[1].report_id == r2.report_id
+        assert trend.items[2].report_id == r1.report_id
+        assert trend.next_cursor.is_none()
+        assert std.json.encode(trend.summary) == std.json.encode(glucose)
+
+        let .Text(trend_first_body) = post(r#"{"view":"trend","biomarker":"glucose","limit":1}"#).body else {
+            assert false
+            return
+        }
+        let trend_first = std.json.decode<core.Lab.Trend>(trend_first_body)?
+        assert trend_first.items.len() == 1
+        assert trend_first.summary.count == 3
+        let .Some(trend_cursor) = trend_first.next_cursor else {
+            assert false
+            return
+        }
+        let trend_second = post(r#"{"view":"trend","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", trend_cursor))
+        let .Text(trend_second_body) = trend_second.body else {
+            assert false
+            return
+        }
+        let second_trend = std.json.decode<core.Lab.Trend>(trend_second_body)?
+        assert second_trend.items.len() == 1
+        assert second_trend.summary.count == 3
+        assert second_trend.items[0].report_id == r2.report_id
+        let .Some(second_cursor) = second_trend.next_cursor else {
+            assert false
+            return
+        }
+        let trend_third = post(r#"{"view":"trend","biomarker":"glucose","limit":1,"cursor":"__CURSOR__"}"#.replace("__CURSOR__", second_cursor))
+        let .Text(trend_third_body) = trend_third.body else {
+            assert false
+            return
+        }
+        let third_trend = std.json.decode<core.Lab.Trend>(trend_third_body)?
+        assert third_trend.items.len() == 1
+        assert third_trend.summary.count == 3
+        assert third_trend.next_cursor.is_none()
+
+        let corrected_observation = std.json.decode<core.Lab.Observation>(r#"{
+            "id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"6.30"},
+            "value":{"type":"quantity","amount":"6.30","unit":"mmol/L"},
+            "specimen":"serum","method":"hexokinase","interpretation":"normal",
+            "referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]
+        }"#)?
+        let _ = core.Lab.adjust("a", r3.report_id, 1, corrected_observation, "fix")?
+        let .Text(corrected_body) = post(r#"{"view":"trend","biomarker":"glucose"}"#).body else {
+            assert false
+            return
+        }
+        let corrected = std.json.decode<core.Lab.Trend>(corrected_body)?
+        let .Quantity { amount: corrected_amount, .. } = corrected.items[0].observation.value.clone() else {
+            assert false
+            return
+        }
+        assert corrected_amount == "6.30"
+        assert corrected.items[0].observation.interpretation == .Some("normal")
+        assert corrected.summary.change == .Some("-0.70")
+        assert corrected.summary.percent_change == .Some("-10.00")
+        assert corrected.summary.minimum == .Some("5.00")
+        assert corrected.summary.maximum == .Some("7.00")
+
+        assert post(r#"{"view":"trend"}"#).status == 400
+        assert post(r#"{"view":"trend","biomarker":""}"#).status == 400
+        assert post(r#"{"view":"trend","biomarker":"missing"}"#).status == 404
+        assert post(r#"{"view":"trend","biomarker":"glucose","cursor":"bogus"}"#).status == 400
+        assert post(r#"{"view":"trend","biomarker":"glucose","limit":0}"#).status == 400
+        assert post(r#"{"view":"trend","biomarker":"glucose","limit":101}"#).status == 400
+        assert post(r#"{"view":"biomarkers","cursor":"bogus"}"#).status == 400
+        assert post(r#"{"view":"biomarkers","limit":0}"#).status == 400
+        assert post(r#"{"view":"biomarkers","limit":101}"#).status == 400
+        assert post(r#"{"view":"biomarkers","limit":"2"}"#).status == 400
+        assert post(r#"{"view":"biomarkers","personId":"b"}"#).status == 400
+        let b_report = post(r#"{"view":"report","report":"__ID__"}"#.replace("__ID__", other_receipt.report_id))
+        assert b_report.status == 404
+        let b_trend = post(r#"{"view":"trend","biomarker":"hidden_marker"}"#)
+        assert b_trend.status == 404
+
+    }
+}
+
+test "lab favorites are CSRF protected, validated and stored per profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let report = r#"{"laboratory":"Lab A","externalId":"fav-1","collectedAt":"2024-01-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Glucose","value":"5.00"},"value":{"type":"quantity","amount":"5.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"normal"}]}"#
+        provide { core.weight.Sqlite("/favorites-web.db"), core.Meal.Sqlite("/favorites-web.db"), core.Lab.Sqlite("/favorites-web.db"),
+            core.Medication.Sqlite("/favorites-web.db"), core.Workout.Sqlite("/favorites-web.db"), Profile("a"), Dashboard("/", "/fav-prefs") } {
+            let _ = core.Lab.log("a", std.json.decode<core.Lab.Report>(report)?)?
+            let headers = favorite_request_headers()
+            let body = r#"{"biomarker":"glucose","favorite":true}"#
+            assert http.call(.Get, "/api/lab-favorite", "Host: localhost:8787").status == 405
+            assert http.call(.Post, "/api/lab-favorite", "Host: localhost:8787", body).status == 403
+            assert http.call(.Post, "/api/lab-favorite", "Host: localhost:8787\r\nOrigin: http://other.example\r\nX-OpenHealth: write\r\nContent-Type: application/json", body).status == 403
+            assert http.call(.Post, "/api/lab-favorite", "Host: localhost:8787\r\nOrigin: http://localhost:8787\r\nX-OpenHealth: read\r\nContent-Type: application/json", body).status == 403
+            assert http.call(.Post, "/api/lab-favorite", "Host: localhost:8787\r\nOrigin: http://localhost:8787\r\nX-OpenHealth: favorites-write\r\nContent-Type: application/json", body).status == 403
+            assert http.call(.Post, "/api/lab-favorite", "Host: localhost:8787\r\nOrigin: http://localhost:8787\r\nX-OpenHealth: write\r\nContent-Type: text/plain", body).status == 415
+            assert http.call(.Post, "/api/lab-favorite?extra=1", headers, body).status == 400
+            let huge = std.text.repeat("x", 1025)
+            assert http.call(.Post, "/api/lab-favorite", headers, huge).status == 413
+            let bad_bodies: [str; 9] = [
+                "{",
+                r#"[]"#,
+                r#"{"biomarker":"glucose"}"#,
+                r#"{"favorite":true}"#,
+                r#"{"biomarker":"glucose","favorite":true,"extra":1}"#,
+                r#"{"biomarker":"","favorite":true}"#,
+                r#"{"biomarker":"  ","favorite":true}"#,
+                r#"{"biomarker":12,"favorite":true}"#,
+                r#"{"biomarker":"glucose","favorite":"true"}"#
+            ]
+            for bad in bad_bodies {
+                assert http.call(.Post, "/api/lab-favorite", headers, bad).status == 400
+            }
+            let long_key = std.json.encode(LabFavoriteWrite { biomarker: std.text.repeat("x", 257), favorite: true })
+            assert http.call(.Post, "/api/lab-favorite", headers, long_key).status == 400
+            let saved = http.call(.Post, "/api/lab-favorite", headers, body)
+            assert saved.status == 200
+            let .Text(saved_body) = saved.body else {
+                assert false
+                return
+            }
+            let reply = std.json.decode<LabFavoriteReply>(saved_body)?
+            assert reply.biomarker == "glucose"
+            assert reply.favorite
+            assert http.call(.Post, "/api/lab-favorite", headers, body).status == 200
+            let .Text(overview_body) = post(r#"{"view":"biomarkers"}"#).body else {
+                assert false
+                return
+            }
+            assert std.json.decode<core.Lab.Biomarkers>(overview_body)?.items[0].favorite
+            let .Text(trend_body) = post(r#"{"view":"trend","biomarker":"glucose"}"#).body else {
+                assert false
+                return
+            }
+            assert std.json.decode<core.Lab.Trend>(trend_body)?.summary.favorite
+            let removed = http.call(.Post, "/api/lab-favorite", headers, r#"{"biomarker":"glucose","favorite":false}"#)
+            assert removed.status == 200
+            let .Text(after_body) = post(r#"{"view":"biomarkers"}"#).body else {
+                assert false
+                return
+            }
+            assert !std.json.decode<core.Lab.Biomarkers>(after_body)?.items[0].favorite
+            assert http.call(.Post, "/api/lab-favorite", headers, body).status == 200
+        }
+        provide { core.weight.Sqlite("/favorites-web.db"), core.Meal.Sqlite("/favorites-web.db"), core.Lab.Sqlite("/favorites-web.db"),
+            core.Medication.Sqlite("/favorites-web.db"), core.Workout.Sqlite("/favorites-web.db"), Profile("b"), Dashboard("/", "/fav-prefs") } {
+            let _ = core.Lab.log("b", std.json.decode<core.Lab.Report>(report)?)?
+            let .Text(overview_body) = post(r#"{"view":"biomarkers"}"#).body else {
+                assert false
+                return
+            }
+            assert !std.json.decode<core.Lab.Biomarkers>(overview_body)?.items[0].favorite
+            let headers = favorite_request_headers()
+            let saved = http.call(.Post, "/api/lab-favorite", headers, r#"{"biomarker":"glucose","favorite":true}"#)
+            assert saved.status == 200
+            let .Text(b_body) = post(r#"{"view":"biomarkers"}"#).body else {
+                assert false
+                return
+            }
+            assert std.json.decode<core.Lab.Biomarkers>(b_body)?.items[0].favorite
+        }
+        provide { core.weight.Sqlite("/favorites-web.db"), core.Meal.Sqlite("/favorites-web.db"), core.Lab.Sqlite("/favorites-web.db"),
+            core.Medication.Sqlite("/favorites-web.db"), core.Workout.Sqlite("/favorites-web.db"), Profile("a"), Dashboard("/", "/fav-prefs") } {
+            let .Text(a_body) = post(r#"{"view":"biomarkers"}"#).body else {
+                assert false
+                return
+            }
+            assert std.json.decode<core.Lab.Biomarkers>(a_body)?.items[0].favorite
+        }
+    }
+}
+
+test "preview mode rejects lab favorite writes for the unauthenticated sample" {
+    provide { std.sys.MemFs, Preview, Dashboard("/", "/prefs") } {
+        let headers = favorite_request_headers()
+        let response = http.call(.Post, "/api/lab-favorite", headers, r#"{"biomarker":"glucose","favorite":true}"#)
+        assert response.status == 403
+    }
+}

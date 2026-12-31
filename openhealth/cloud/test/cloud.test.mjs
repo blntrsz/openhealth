@@ -353,7 +353,7 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
       assert.equal(init.json.id, "init-1");
       assert.equal(init.json.result.protocolVersion, "2025-11-25");
       const list = await c.mcp(api.token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-      assert.equal(list.json.result.tools.length, 44);
+      assert.equal(list.json.result.tools.length, 46);
       for (const tool of list.json.result.tools) {
         assert.equal(tool.inputSchema.properties.personId, undefined, tool.name);
         assert.ok(!(tool.inputSchema.required ?? []).includes("personId"), tool.name);

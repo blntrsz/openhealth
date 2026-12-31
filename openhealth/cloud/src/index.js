@@ -14,7 +14,7 @@ import { handleMcp } from "./mcp.js";
 
 export { TenantStore };
 
-const VIEW_FIELDS = new Set(["view", "cursor", "start", "end", "report"]);
+const VIEW_FIELDS = new Set(["view", "cursor", "start", "end", "report", "biomarker", "limit"]);
 const LANGUAGE_VALUES = new Set(["en", "hu"]);
 const API_SECURITY_HEADERS = {
   "Cache-Control": "no-store",
@@ -88,10 +88,14 @@ async function readView(request) {
     if (!VIEW_FIELDS.has(key)) throw new HttpError(400, "InvalidRequest");
   }
   if (typeof body.view !== "string") throw new HttpError(400, "InvalidRequest");
-  for (const field of ["cursor", "start", "end", "report"]) {
+  for (const field of ["cursor", "start", "end", "report", "biomarker"]) {
     if (Object.hasOwn(body, field) && body[field] !== null && typeof body[field] !== "string") {
       throw new HttpError(400, "InvalidRequest");
     }
+  }
+  if (Object.hasOwn(body, "limit") &&
+      (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100)) {
+    throw new HttpError(400, "InvalidRequest");
   }
   return body;
 }
@@ -118,6 +122,16 @@ async function viewResult(query, stub, person) {
       return stub.tool(person, query.view === "labs" ? "lab.list" : "lab.flagged", { cursor, limit: 25 });
     case "report":
       return stub.tool(person, "lab.get", { reportId: query.report });
+    case "biomarkers":
+      return stub.tool(person, "lab.biomarkers", { cursor, limit: query.limit ?? 25 });
+    case "trend": {
+      if (typeof query.biomarker !== "string") throw new HttpError(400, "InvalidInput");
+      return stub.tool(person, "lab.trend", {
+        biomarker: query.biomarker,
+        cursor,
+        limit: query.limit ?? 25,
+      });
+    }
     case "medications":
       return stub.tool(person, "medication_regimens", { status: "all" });
     case "medicationSchedule":
@@ -155,6 +169,52 @@ async function readLanguage(request) {
     throw new HttpError(400, "InvalidRequest");
   }
   return body.language;
+}
+
+const FAVORITE_FIELDS = new Set(["biomarker", "favorite"]);
+
+async function readLabFavorite(request) {
+  const contentType = request.headers.get("Content-Type");
+  if (contentType === null || contentType.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+    throw new HttpError(415, "UnsupportedMediaType");
+  }
+  const bytes = await readRequestBody(request, 1024);
+  let body;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    body = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "InvalidRequest");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "InvalidRequest");
+  }
+  for (const key of Object.keys(body)) {
+    if (!FAVORITE_FIELDS.has(key)) throw new HttpError(400, "InvalidRequest");
+  }
+  if (typeof body.biomarker !== "string" || body.biomarker.trim().length === 0 ||
+      typeof body.favorite !== "boolean") {
+    throw new HttpError(400, "InvalidRequest");
+  }
+  return { biomarker: body.biomarker, favorite: body.favorite };
+}
+
+async function handleLabFavorite(request, url, stub, person) {
+  if (url.search) return errorResponse(400, "InvalidRequest");
+  if (request.method !== "POST") return errorResponse(405, "MethodNotAllowed");
+  if (request.headers.get("Origin") !== url.origin ||
+      request.headers.get("X-OpenHealth") !== "write") {
+    return errorResponse(403, "Forbidden");
+  }
+  const body = await readLabFavorite(request);
+  const result = await stub.tool(person, "lab.favorite", body);
+  if (result && typeof result === "object" && typeof result.ok === "boolean") {
+    if (!result.ok) {
+      const code = typeof result.error === "string" ? result.error : "InvalidRequest";
+      return errorResponse(failStatus(code), code);
+    }
+  }
+  return jsonResponse({ biomarker: body.biomarker, favorite: body.favorite });
 }
 
 async function handleLanguage(request, env, url, email) {
@@ -212,6 +272,9 @@ async function firstParty(request, env, url, ctx) {
       request.headers.get("X-OpenHealth") !== "read")) ||
     (path === "/api/language" && request.method === "POST" &&
       (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
+        request.headers.get("X-OpenHealth") !== "write")) ||
+    (path === "/api/lab-favorite" &&
+      (request.headers.get("Origin") !== env.AUTH_ORIGIN ||
         request.headers.get("X-OpenHealth") !== "write"))
   ) return errorResponse(403, "Forbidden");
 
@@ -267,6 +330,9 @@ export default {
 
       if (request.method === "POST" && url.pathname === "/api/view") {
         return await handleView(request, stub, person);
+      }
+      if (url.pathname === "/api/lab-favorite") {
+        return await handleLabFavorite(request, url, stub, person);
       }
       if (url.pathname === "/api/language") {
         return await handleLanguage(request, env, url, email);
