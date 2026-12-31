@@ -14,6 +14,8 @@ priv fn labels_hu() -> i18n.Labels {
     }
 }
 
+priv const TEST_NOW_NS: i64 = 1775044800000000000
+
 priv fn session_en() -> mcp.Session fails { mcp.Error } {
     new_session(labels_en())?
 }
@@ -23,7 +25,7 @@ priv fn session_hu() -> mcp.Session fails { mcp.Error } {
 }
 
 priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, t: i18n.Labels) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout, core.Weekly } fails { std.Malformed } {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"NAME","arguments":ARGS,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     let message = request.replace("NAME", name).replace("ARGS", arguments)
     let .Some(.CallTool(call)) = session.feed(message) else {
@@ -37,12 +39,12 @@ priv fn invoke_lang(mut session: mcp.Session, name: str, arguments: str, t: i18n
 }
 
 priv fn invoke(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout, core.Weekly } fails { std.Malformed } {
     invoke_lang(mut session, name, arguments, labels_en())?
 }
 
 priv fn invoke_hu(mut session: mcp.Session, name: str, arguments: str) -> str
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } fails { std.Malformed } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout, core.Weekly } fails { std.Malformed } {
     invoke_lang(mut session, name, arguments, labels_hu())?
 }
 
@@ -240,7 +242,7 @@ test "language code selects Hungarian or falls back to English at startup" {
 }
 
 test "MCP logs, corrects and reads one person's weight" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/test.db"), core.Lab.Sqlite("/test.db"), core.Meal.Sqlite("/test.db"), core.Medication.Sqlite("/test.db"), core.Workout.Sqlite("/test.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let person = r#"{"personId":"demo"}"#
         let log = std.json.decode<WeightReply>(invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5}"#)?)?
@@ -287,7 +289,7 @@ priv fn lab_amount(entry: core.Lab.Entry) -> str {
 }
 
 test "lab tools share a file with weight and preserve the original report on retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db"), core.Workout.Sqlite("/shared.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/shared.db"), core.Lab.Sqlite("/shared.db"), core.Meal.Sqlite("/shared.db"), core.Medication.Sqlite("/shared.db"), core.Workout.Sqlite("/shared.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let person = r#"{"personId":"demo"}"#
         let args = r#"{"personId":"demo","report":{"laboratory":"test","externalId":"demo","collectedAt":"2025-02-01T10:00:00Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Marker","value":"1,50"},"value":{"type":"quantity","amount":"1.50"},"interpretation":"low"}]}}"#
@@ -343,7 +345,7 @@ test "lab tools share a file with weight and preserve the original report on ret
 }
 
 test "MCP meal tools preserve pinned portions and retry without double counting" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db"), core.Workout.Sqlite("/all.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/all.db"), core.Lab.Sqlite("/all.db"), core.Meal.Sqlite("/all.db"), core.Medication.Sqlite("/all.db"), core.Workout.Sqlite("/all.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let food = r#"{"personId":"demo","requestId":"sugar","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
         let created = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.create", food)?)?
@@ -442,7 +444,7 @@ priv struct MedicationAdherenceResult {
     priv structured_content: core.Medication.Adherence
 }
 
-test "MCP list and initialize expose all 46 tools" {
+test "MCP list and initialize expose all 47 tools" {
     provide { std.sys.MemFs, std.sys.Clock.Test, core.Medication.Sqlite("/list.db"), core.Workout.Sqlite("/list.db") } {
         let session = session_en()?
         let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
@@ -456,7 +458,7 @@ test "MCP list and initialize expose all 46 tools" {
         let outbound = session.take_outbound()
         assert outbound.len() == 1
         let listing = outbound[0].bytes.to_str()?
-        let names: [str; 46] = [
+        let names: [str; 47] = [
             "weight.log", "weight.adjust", "weight.getLatest", "weight.list",
             "lab.log", "lab.get", "lab.adjust", "lab.retract", "lab.list",
             "lab.history", "lab.getLatest", "lab.flagged", "lab.search",
@@ -470,7 +472,7 @@ test "MCP list and initialize expose all 46 tools" {
             "medication_record_intake", "medication_skip_dose", "medication_correct_record",
             "medication_schedule", "medication_history", "medication_adherence",
             "record_workout", "correct_workout", "retract_workout", "list_workouts",
-            "workout_history",
+            "workout_history", "weekly_review",
         ]
         for name in names {
             assert listing.contains("\"name\":\"$name\"")
@@ -479,7 +481,7 @@ test "MCP list and initialize expose all 46 tools" {
 }
 
 test "MCP medication tools track synthetic plans, outcomes, adherence and history" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), core.Workout.Sqlite("/medication.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/medication.db"), core.Lab.Sqlite("/medication.db"), core.Meal.Sqlite("/medication.db"), core.Medication.Sqlite("/medication.db"), core.Workout.Sqlite("/medication.db"), core.Weekly.Live(TEST_NOW_NS) } {
         std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
         let session = session_en()?
         let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","strength":"10 mg","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00","20:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
@@ -651,7 +653,7 @@ test "Hungarian catalog localizes descriptions and keeps schemas stable" {
 }
 
 test "Hungarian tool errors are human readable and preserve error wire shape" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db"), core.Workout.Sqlite("/hu.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/hu.db"), core.Lab.Sqlite("/hu.db"), core.Meal.Sqlite("/hu.db"), core.Medication.Sqlite("/hu.db"), core.Workout.Sqlite("/hu.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_hu()?
         let weight = invoke_hu(mut session, "weight.log", r#"{"personId":"demo","kg":0}"#)?
         assert error_text(weight)? == "A kg értékének pozitív, véges számnak kell lennie."
@@ -665,7 +667,7 @@ test "Hungarian tool errors are human readable and preserve error wire shape" {
 }
 
 test "MCP meal update, preview, adjustment and archive tools round trip" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/meal-edit.db"), core.Lab.Sqlite("/meal-edit.db"), core.Meal.Sqlite("/meal-edit.db"), core.Medication.Sqlite("/meal-edit.db"), core.Workout.Sqlite("/meal-edit.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/meal-edit.db"), core.Lab.Sqlite("/meal-edit.db"), core.Meal.Sqlite("/meal-edit.db"), core.Medication.Sqlite("/meal-edit.db"), core.Workout.Sqlite("/meal-edit.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let food = r#"{"personId":"demo","requestId":"food-create","ingredient":{"name":"Sugar","source":{"type":"llm_estimate"},"nutrition":{"kcal":400,"carbs":100,"protein":0,"fat":0},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}}"#
         let created = std.json.decode<MealRecordReply>(invoke(mut session, "ingredient.create", food)?)?
@@ -737,7 +739,7 @@ test "MCP meal update, preview, adjustment and archive tools round trip" {
 }
 
 test "MCP medication regimen ending and listing tools round trip" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-end.db"), core.Lab.Sqlite("/med-end.db"), core.Meal.Sqlite("/med-end.db"), core.Medication.Sqlite("/med-end.db"), core.Workout.Sqlite("/med-end.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-end.db"), core.Lab.Sqlite("/med-end.db"), core.Meal.Sqlite("/med-end.db"), core.Medication.Sqlite("/med-end.db"), core.Workout.Sqlite("/med-end.db"), core.Weekly.Live(TEST_NOW_NS) } {
         std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
         let session = session_en()?
         let set_args = r#"{"personId":"demo","requestId":"regimen-1","regimen":{"name":"Synthetic plan","category":"medicine","source":"prescribed","dose":{"amount":"10","unit":"mg"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-12","timeZone":"UTC"}}"#
@@ -765,7 +767,7 @@ test "MCP medication regimen ending and listing tools round trip" {
 }
 
 test "MCP standalone medication intake is strict and outside adherence" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-standalone.db"), core.Lab.Sqlite("/med-standalone.db"), core.Meal.Sqlite("/med-standalone.db"), core.Medication.Sqlite("/med-standalone.db"), core.Workout.Sqlite("/med-standalone.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/med-standalone.db"), core.Lab.Sqlite("/med-standalone.db"), core.Meal.Sqlite("/med-standalone.db"), core.Medication.Sqlite("/med-standalone.db"), core.Workout.Sqlite("/med-standalone.db"), core.Weekly.Live(TEST_NOW_NS) } {
         std.sys.Clock.Test.advance(std.time.nanos(1768478400000000000))
         let session = session_en()?
         let args = r#"{"personId":"demo","requestId":"standalone-1","occurredAt":"2026-01-15T09:00:00Z","standalone":{"name":"Synthetic supplement","category":"supplement","source":"self_directed","dose":{"amount":"1","unit":"capsule"}}}"#
@@ -832,7 +834,7 @@ test "MCP workout tools register localized schemas" {
 }
 
 test "MCP workout tools record, correct, retract and page with localized errors" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/workout.db"), core.Lab.Sqlite("/workout.db"), core.Meal.Sqlite("/workout.db"), core.Medication.Sqlite("/workout.db"), core.Workout.Sqlite("/workout.db") } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/workout.db"), core.Lab.Sqlite("/workout.db"), core.Meal.Sqlite("/workout.db"), core.Medication.Sqlite("/workout.db"), core.Workout.Sqlite("/workout.db"), core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let record_args = r#"{"personId":"demo","requestId":"w1","workout":{"day":"2026-03-01","time":"08:30","kind":"strength","efforts":[{"type":"strength","name":"Synthetic squat","sets":[{"reps":5,"load":{"type":"external","kg":"60.125000000000000001"}}]}]}}"#
         let logged = invoke(mut session, "record_workout", record_args)?
@@ -868,7 +870,8 @@ test "MCP workout tools record, correct, retract and page with localized errors"
 
 test "MCP biomarker tools serve summaries, paginated trends, corrections, retractions and isolation" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/biomarker-mcp.db"), core.Lab.Sqlite("/biomarker-mcp.db"),
-        core.Meal.Sqlite("/biomarker-mcp.db"), core.Medication.Sqlite("/biomarker-mcp.db"), core.Workout.Sqlite("/biomarker-mcp.db") } {
+        core.Meal.Sqlite("/biomarker-mcp.db"), core.Medication.Sqlite("/biomarker-mcp.db"), core.Workout.Sqlite("/biomarker-mcp.db"),
+        core.Weekly.Live(TEST_NOW_NS) } {
         let session = session_en()?
         let r1 = r#"{"personId":"demo","report":{"laboratory":"Lab A","externalId":"m1","collectedAt":"2023-01-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Glucose","value":"5.00"},"value":{"type":"quantity","amount":"5.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"normal","referenceRanges":[{"kind":"reference","low":"3.9","high":"5.6"}]},{"id":"p","biomarker":"urine_protein","source":{"label":"Urine protein","value":"Negative"},"value":{"type":"coded","code":"negative"},"specimen":"urine","method":"dipstick","interpretation":"normal"}]}}"#
         let r2 = r#"{"personId":"demo","report":{"laboratory":"Lab B","externalId":"m2","collectedAt":"2024-01-10T08:00:00Z","observations":[{"id":"g","biomarker":"glucose","source":{"label":"Blood glucose","value":"7.00"},"value":{"type":"quantity","amount":"7.00","unit":"mmol/L"},"specimen":"serum","method":"hexokinase","interpretation":"high","referenceRanges":[{"kind":"reference","high":"5.5"}]},{"id":"h","biomarker":"hba1c","source":{"label":"HbA1c","value":"5.4"},"value":{"type":"quantity","amount":"5.4","unit":"%"},"specimen":"whole blood","method":"HPLC","interpretation":"normal"}]}}"#
@@ -979,5 +982,105 @@ test "MCP biomarker tools serve summaries, paginated trends, corrections, retrac
         assert error_text(extra_field)? == labels_en().lab_invalid_arguments
         let marker_on_overview = invoke(mut session, "lab.biomarkers", r#"{"personId":"demo","biomarker":"glucose"}"#)?
         assert error_text(marker_on_overview)? == labels_en().lab_invalid_input
+    }
+}
+
+
+@derive(std.Json)
+priv struct WeeklyReply {
+    priv result: WeeklyResult
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WeeklyResult {
+    priv structured_content: core.Weekly.Report
+}
+
+test "MCP weekly_review exposes the structured report with isolation and defaults" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/weekly.db"), core.Lab.Sqlite("/weekly.db"), core.Meal.Sqlite("/weekly.db"), core.Medication.Sqlite("/weekly.db"), core.Workout.Sqlite("/weekly.db"), core.Weekly.Live(TEST_NOW_NS) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1774353600))
+        let session = session_en()?
+        let _ = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70}"#)?
+        let _ = invoke(mut session, "weight.log", r#"{"personId":"other","kg":99}"#)?
+        let raw = invoke(mut session, "weekly_review", r#"{"personId":"demo","date":"2026-03-24","timeZone":"UTC","comparison":"previous_week"}"#)?
+        let reply = std.json.decode<WeeklyReply>(raw)?
+        let report = reply.result.structured_content
+        assert report.period.week_start == "2026-03-23"
+        assert report.period.week_end_inclusive == "2026-03-29"
+        assert report.period.week_end_exclusive == "2026-03-30"
+        assert report.period.time_zone == "UTC"
+        assert report.period.status == "completed"
+        assert report.comparison == "previous_week"
+        let .Some(weight) = report.weight else {
+            assert false
+            return
+        }
+        assert weight.average_kg == .Some(70.0)
+        assert weight.count == 1
+
+        let default_raw = invoke(mut session, "weekly_review", r#"{"personId":"demo"}"#)?
+        let default_report = std.json.decode<WeeklyReply>(default_raw)?.result.structured_content
+        assert default_report.period.week_start == "2026-03-30"
+        assert default_report.period.time_zone == "UTC"
+        assert default_report.period.status == "in_progress"
+        assert default_report.comparison == "previous_week"
+
+        let other_raw = invoke(mut session, "weekly_review", r#"{"personId":"other","date":"2026-03-23"}"#)?
+        let other_weight = std.json.decode<WeeklyReply>(other_raw)?.result.structured_content.weight
+        let .Some(other_value) = other_weight else {
+            assert false
+            return
+        }
+        assert other_value.average_kg == .Some(99.0)
+        assert other_value.count == 1
+    }
+}
+
+test "MCP weekly_review localizes schema, validation and domain errors" {
+    let en_session = session_en()?
+    let en = tool_listing(mut en_session)?
+    assert en.contains(r#""name":"weekly_review""#)
+    assert en.contains("Read a weekly health review for one person")
+    assert en.contains(r#""required":["personId"]"#)
+    assert en.contains(r#""enum":["previous_week","previous_four_weeks","selected_week"]"#)
+    assert en.contains("Any local date in the comparison week in YYYY-MM-DD format. Required for selected_week.")
+    assert !en.contains("__")
+    assert !en.contains("Heti egészségügyi áttekintés")
+
+    let hu_session = session_hu()?
+    let hu = tool_listing(mut hu_session)?
+    assert hu.contains(r#""name":"weekly_review""#)
+    assert hu.contains("Egy személy heti egészségügyi áttekintésének olvasása")
+    assert hu.contains("A selected_week módhoz kötelező.")
+    assert hu.contains("Bármely helyi dátum YYYY-MM-DD formátumban az összehasonlított héten. A selected_week módhoz kötelező.")
+    assert hu.contains(r#""additionalProperties":false"#)
+    assert !hu.contains("__")
+    assert !hu.contains("Read a weekly health review")
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weekly-errors.db"), core.Lab.Sqlite("/weekly-errors.db"), core.Meal.Sqlite("/weekly-errors.db"), core.Medication.Sqlite("/weekly-errors.db"), core.Workout.Sqlite("/weekly-errors.db"), core.Weekly.Live(TEST_NOW_NS) } {
+        let session = session_en()?
+        let extra = invoke(mut session, "weekly_review", r#"{"personId":"demo","extra":true}"#)?
+        assert error_text(extra)? == "Invalid weekly review arguments. Check the input schema."
+        let date_error = invoke(mut session, "weekly_review", r#"{"personId":"demo","date":"2026-02-30"}"#)?
+        assert error_text(date_error)? == "Use a valid YYYY-MM-DD date within the supported week range."
+        let comparison_error = invoke(mut session, "weekly_review", r#"{"personId":"demo","comparison":"last_year"}"#)?
+        assert error_text(comparison_error)? == "Use previous_week, previous_four_weeks or selected_week with a supported comparisonDate."
+        let zone_error = invoke(mut session, "weekly_review", r#"{"personId":"demo","timeZone":"Invalid/Zone"}"#)?
+        assert error_text(zone_error)? == "Use an explicit supported IANA time zone identifier."
+        let person_error = invoke(mut session, "weekly_review", r#"{"personId":" "}"#)?
+        assert error_text(person_error)? == "Provide a nonblank personId without surrounding whitespace."
+
+        let hu_session = session_hu()?
+        let hu_extra = invoke_hu(mut hu_session, "weekly_review", r#"{"personId":"demo","extra":true}"#)?
+        assert error_text(hu_extra)? == "Érvénytelen heti áttekintési argumentumok. Ellenőrizd a bemeneti sémát."
+        let hu_date = invoke_hu(mut hu_session, "weekly_review", r#"{"personId":"demo","date":"2026-02-30"}"#)?
+        assert error_text(hu_date)? == "Használj érvényes YYYY-MM-DD dátumot a támogatott héttartományon belül."
+        let hu_comparison = invoke_hu(mut hu_session, "weekly_review", r#"{"personId":"demo","comparison":"last_year"}"#)?
+        assert error_text(hu_comparison)? == "Használd a previous_week, previous_four_weeks vagy selected_week módot támogatott comparisonDate értékkel."
+        let hu_zone = invoke_hu(mut hu_session, "weekly_review", r#"{"personId":"demo","timeZone":"Invalid/Zone"}"#)?
+        assert error_text(hu_zone)? == "Adj meg egy támogatott IANA-időzóna-azonosítót."
+        let hu_person = invoke_hu(mut hu_session, "weekly_review", r#"{"personId":" "}"#)?
+        assert error_text(hu_person)? == "Adj meg egy nem üres personId értéket, amelynek sem az elején, sem a végén nincs térközkarakter."
     }
 }

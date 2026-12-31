@@ -70,4 +70,7 @@ pub service Meal {
     fn list(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64) -> Meal.Page fails { Meal.Error }
     /// Half-open local calendar interval, using each meal's own recorded offset.
     fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy> = .None) -> Meal.Summary fails { Meal.Error }
+    /// Weekly nutrition over the window's elapsed local dates, using recorded offset days.
+    /// Aggregates every active page; the chronological refs list is capped at 100 with refs_truncated.
+    fn weekly(person: str, window: WeeklyWindow) -> Meal.Weekly fails { Meal.Error }
 }

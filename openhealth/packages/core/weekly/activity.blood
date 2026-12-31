@@ -1,0 +1,397 @@
+namespace core
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.ActivityDay {
+    pub date: str
+    pub weight: str
+    pub nutrition: str
+    pub workouts: str
+    pub medications: str
+    pub labs: str
+    pub weight_refs: Vec<Weekly.SourceRef>
+    pub nutrition_refs: Vec<Weekly.SourceRef>
+    pub workouts_refs: Vec<Weekly.SourceRef>
+    pub medications_refs: Vec<Weekly.SourceRef>
+    pub labs_refs: Vec<Weekly.SourceRef>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.DomainState {
+    pub domain: str
+    pub status: str
+    @std.Json(omit_empty)
+    pub reason: Option<str>
+}
+
+priv const WEEKLY_ACTIVITY_REF_LIMIT: u64 = 12u64
+
+priv fn weekly_activity_day_date(start: str, index: u64) -> str {
+    Weekly.shift(start, index.to_i64()) catch {
+        Weekly.Error.InvalidDate => start.clone()
+        Weekly.Error.InvalidComparison => start.clone()
+        Weekly.Error.InvalidTimeZone => start.clone()
+        Weekly.Error.InvalidPerson => start.clone()
+        Weekly.Error.Storage => start.clone()
+    }
+}
+
+priv fn weekly_activity_has_med_activity(entry: Medication.WeeklyDay) -> bool {
+    entry.expected > 0u64 || entry.upcoming > 0u64 || entry.taken > 0u64
+        || entry.skipped > 0u64 || entry.unlogged > 0u64
+        || entry.upcoming_taken > 0u64 || entry.upcoming_skipped > 0u64
+        || entry.upcoming_unlogged > 0u64
+}
+
+priv fn weekly_activity_med_future_status(day: str, data: Weekly.Data) -> str {
+    match data.medications {
+        .None => "future",
+        .Some(med) => {
+            for i in 0..med.daily.len() {
+                let entry = med.daily[i]
+                if entry.date == day {
+                    if entry.expected > 0u64 || entry.upcoming > 0u64
+                        || entry.upcoming_taken > 0u64 || entry.upcoming_skipped > 0u64
+                        || entry.upcoming_unlogged > 0u64 {
+                        return "scheduled"
+                    }
+                    return "future"
+                }
+            }
+            "future"
+        }
+    }
+}
+
+priv fn weekly_activity_weight_status(day: str, data: Weekly.Data) -> str {
+    match data.weight {
+        .None => "unavailable",
+        .Some(weight) => {
+            for i in 0..weight.daily.len() {
+                let entry = weight.daily[i]
+                if entry.date == day && entry.count > 0u64 { return "recorded" }
+            }
+            "none"
+        }
+    }
+}
+
+priv fn weekly_activity_nutrition_status(day: str, data: Weekly.Data) -> str {
+    match data.nutrition {
+        .None => "unavailable",
+        .Some(nutrition) => {
+            for i in 0..nutrition.daily.len() {
+                let entry = nutrition.daily[i]
+                if entry.date != day { continue }
+                if entry.meals == 0u64 { return "none" }
+                if entry.meals == 1u64 { return "partial" }
+                return "recorded"
+            }
+            "none"
+        }
+    }
+}
+
+priv fn weekly_activity_workout_status(day: str, data: Weekly.Data) -> str {
+    match data.workouts {
+        .None => "unavailable",
+        .Some(workouts) => {
+            for i in 0..workouts.daily.len() {
+                let entry = workouts.daily[i]
+                if entry.date != day { continue }
+                if entry.sessions == 0u64 { return "none" }
+                if entry.known_durations < entry.sessions { return "partial" }
+                return "recorded"
+            }
+            "none"
+        }
+    }
+}
+
+priv fn weekly_activity_medication_status(day: str, data: Weekly.Data) -> str {
+    match data.medications {
+        .None => "unavailable",
+        .Some(med) => {
+            for i in 0..med.daily.len() {
+                let entry = med.daily[i]
+                if entry.date != day { continue }
+                if entry.expected > 0u64 {
+                    if entry.unlogged > 0u64 { return "unlogged" }
+                    return "recorded"
+                }
+                if entry.upcoming > 0u64 || entry.upcoming_taken > 0u64
+                    || entry.upcoming_skipped > 0u64 || entry.upcoming_unlogged > 0u64 {
+                    return "scheduled"
+                }
+                return "none"
+            }
+            "none"
+        }
+    }
+}
+
+priv fn weekly_activity_lab_status(day: str, data: Weekly.Data) -> str {
+    match data.labs {
+        .None => "unavailable",
+        .Some(labs) => {
+            for i in 0..labs.reports.len() {
+                if labs.reports[i].date == day { return "recorded" }
+            }
+            "none"
+        }
+    }
+}
+
+priv fn weekly_activity_weight_refs(day: str, data: Weekly.Data) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    match data.weight {
+        .None => ()
+        .Some(weight) => {
+            for di in 0..weight.daily.len() {
+                let entry = weight.daily[di]
+                if entry.date != day { continue }
+                for ri in 0..entry.refs.len() {
+                    if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                    let id = entry.refs[ri]
+                    out.push(Weekly.SourceRef {
+                        domain: "weight",
+                        id: "${id}",
+                        revision: .None,
+                        pointer: "/weight/daily/${di}/refs/${ri}",
+                    })
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn weekly_activity_nutrition_refs(day: str, data: Weekly.Data) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    match data.nutrition {
+        .None => ()
+        .Some(nutrition) => {
+            for i in 0..nutrition.refs.len() {
+                let ref = nutrition.refs[i]
+                if ref.date != day { continue }
+                if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                out.push(Weekly.SourceRef {
+                    domain: "nutrition",
+                    id: ref.id.clone(),
+                    revision: .Some(ref.revision),
+                    pointer: "/nutrition/refs/${i}",
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn weekly_activity_workout_refs(day: str, data: Weekly.Data) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    match data.workouts {
+        .None => ()
+        .Some(workouts) => {
+            for i in 0..workouts.refs.len() {
+                let ref = workouts.refs[i]
+                if ref.day != day { continue }
+                if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                out.push(Weekly.SourceRef {
+                    domain: "workouts",
+                    id: ref.id.clone(),
+                    revision: .Some(ref.revision),
+                    pointer: "/workouts/refs/${i}",
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn weekly_activity_medication_refs(day: str, data: Weekly.Data) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    match data.medications {
+        .None => ()
+        .Some(med) => {
+            let active = false
+            for i in 0..med.daily.len() {
+                if med.daily[i].date == day {
+                    active = weekly_activity_has_med_activity(med.daily[i])
+                }
+            }
+            if !active { return out }
+            for i in 0..med.regimens.len() {
+                if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                out.push(Weekly.SourceRef {
+                    domain: "medications",
+                    id: med.regimens[i].id.clone(),
+                    revision: .Some(med.regimens[i].revision),
+                    pointer: "/medications/regimens/${i}",
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn weekly_activity_lab_refs(day: str, data: Weekly.Data) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    match data.labs {
+        .None => ()
+        .Some(labs) => {
+            for i in 0..labs.reports.len() {
+                let report = labs.reports[i]
+                if report.date != day { continue }
+                if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                out.push(Weekly.SourceRef {
+                    domain: "labs",
+                    id: report.report_id.clone(),
+                    revision: .Some(report.revision),
+                    pointer: "/labs/reports/${i}",
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Seven Monday-Sunday calendar cells. Future days are future rather than
+/// unknown; medications with scheduled future doses remain scheduled.
+pub fn Weekly.activity(window: WeeklyWindow, data: Weekly.Data) -> Vec<Weekly.ActivityDay> {
+    let out: Vec<Weekly.ActivityDay> = []
+    for di in 0..7u64 {
+        let date = weekly_activity_day_date(window.start, di)
+        let future = di >= window.elapsed
+        let weight = if future { "future" } else { weekly_activity_weight_status(date, data) }
+        let nutrition = if future { "future" } else { weekly_activity_nutrition_status(date, data) }
+        let workouts = if future { "future" } else { weekly_activity_workout_status(date, data) }
+        let medications = if future {
+            weekly_activity_med_future_status(date, data)
+        } else {
+            weekly_activity_medication_status(date, data)
+        }
+        let labs = if future { "future" } else { weekly_activity_lab_status(date, data) }
+        let weight_refs = weekly_activity_weight_refs(date, data)
+        let nutrition_refs = weekly_activity_nutrition_refs(date, data)
+        let workouts_refs = weekly_activity_workout_refs(date, data)
+        let medications_refs = weekly_activity_medication_refs(date, data)
+        let labs_refs = weekly_activity_lab_refs(date, data)
+        out.push(Weekly.ActivityDay {
+            date,
+            weight,
+            nutrition,
+            workouts,
+            medications,
+            labs,
+            weight_refs,
+            nutrition_refs,
+            workouts_refs,
+            medications_refs,
+            labs_refs,
+        })
+    }
+    out
+}
+
+priv fn weekly_activity_error(errors: Vec<str>, prefix: str) -> Option<str> {
+    for i in 0..errors.len() {
+        if errors[i].starts_with(prefix) { return .Some(errors[i].clone()) }
+    }
+    .None
+}
+
+priv fn weekly_activity_domain_present(domain: str, data: Weekly.Data) -> bool {
+    if domain == "weight" { return data.weight is .Some(_) }
+    if domain == "nutrition" { return data.nutrition is .Some(_) }
+    if domain == "workouts" { return data.workouts is .Some(_) }
+    if domain == "medications" { return data.medications is .Some(_) }
+    if domain == "labs" { return data.labs is .Some(_) }
+    false
+}
+
+priv fn weekly_activity_domain_empty(domain: str, data: Weekly.Data) -> bool {
+    if domain == "weight" {
+        match data.weight {
+            .Some(weight) => return weight.count == 0u64
+            .None => return false
+        }
+    }
+    if domain == "nutrition" {
+        match data.nutrition {
+            .Some(nutrition) => return nutrition.meals == 0u64
+            .None => return false
+        }
+    }
+    if domain == "workouts" {
+        match data.workouts {
+            .Some(workouts) => return workouts.sessions == 0u64
+            .None => return false
+        }
+    }
+    if domain == "medications" {
+        match data.medications {
+            .Some(med) => {
+                return med.expected == 0u64 && med.upcoming == 0u64 && med.taken == 0u64
+                    && med.skipped == 0u64 && med.unlogged == 0u64
+                    && med.upcoming_taken == 0u64 && med.upcoming_skipped == 0u64
+                    && med.upcoming_unlogged == 0u64
+            }
+            .None => return false
+        }
+    }
+    if domain == "labs" {
+        match data.labs {
+            .Some(labs) => return labs.count == 0u64
+            .None => return false
+        }
+    }
+    false
+}
+
+priv fn weekly_activity_reason_code(text: str) -> str {
+    let parts = text.split(".")
+    if parts.len() == 0u64 { return text.clone() }
+    parts[parts.len() - 1u64].clone()
+}
+
+priv fn weekly_activity_domain_state(domain: str, future: bool, present: bool, empty: bool,
+    error: Option<str>) -> Weekly.DomainState {
+    if future {
+        return Weekly.DomainState { domain: domain.clone(), status: "future", reason: .None }
+    }
+    if present {
+        let status = if empty { "empty" } else { "available" }
+        return Weekly.DomainState { domain: domain.clone(), status: status.clone(), reason: .None }
+    }
+    match error {
+        .Some(text) => {
+            let code = weekly_activity_reason_code(text)
+            let status = if code == "TooLarge" { "incomplete" } else { "unavailable" }
+            Weekly.DomainState { domain: domain.clone(), status: status.clone(), reason: .Some(code) }
+        }
+        .None => Weekly.DomainState {
+            domain: domain.clone(),
+            status: "unavailable",
+            reason: .Some("unavailable"),
+        },
+    }
+}
+
+/// Per-domain data availability for the selected week. Read errors stay
+/// visible as unavailable/incomplete with their domain-prefixed reason.
+pub fn Weekly.states(window: WeeklyWindow, data: Weekly.Data) -> Vec<Weekly.DomainState> {
+    let domains = ["weight", "nutrition", "workouts", "medications", "labs"]
+    let prefixes = ["weight.", "meal.", "workout.", "medication.", "lab."]
+    let future = window.now_ns < window.start_ns
+    let out: Vec<Weekly.DomainState> = []
+    for i in 0..5u64 {
+        let domain = domains[i]
+        let present = weekly_activity_domain_present(domain, data)
+        let empty = if present { weekly_activity_domain_empty(domain, data) } else { false }
+        let error = weekly_activity_error(data.errors, prefixes[i])
+        out.push(weekly_activity_domain_state(domain, future, present, empty, error))
+    }
+    out
+}

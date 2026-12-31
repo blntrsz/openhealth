@@ -264,7 +264,7 @@ test "error envelopes escape JSON text" {
 }
 
 test "host dispatch routes tools and maps decode and domain errors" {
-    provide { TestSqlHost, core.HostedSql(1700000000000), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events } {
+    provide { TestSqlHost, core.HostedSql(1700000000000), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events, core.Weekly.Live(1700000000000000000) } {
         let ok = dispatch(Request {
             name: "weight.log",
             args: r#"{"personId":"p","kg":70.5}"#,
@@ -308,6 +308,27 @@ test "host dispatch routes tools and maps decode and domain errors" {
             DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose"}"#, expected: r#"{"ok":false,"error":"InvalidInput"}"# },
             DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose","favorite":true}"#, expected: r#"{"ok":true,"value":{"biomarker":"glucose","favorite":true}}"# },
             DispatchCase { name: "lab.favorite", args: r#"{"personId":"p","biomarker":"glucose","favorite":false}"#, expected: r#"{"ok":true,"value":{"biomarker":"glucose","favorite":false}}"# },
+            DispatchCase { name: "weekly_review", args: "{}", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
+            DispatchCase {
+                name: "weekly_review",
+                args: r#"{"personId":"p","date":"2026-02-30"}"#,
+                expected: r#"{"ok":false,"error":"InvalidDate"}"#,
+            },
+            DispatchCase {
+                name: "weekly_review",
+                args: r#"{"personId":"p","comparison":"last_year"}"#,
+                expected: r#"{"ok":false,"error":"InvalidComparison"}"#,
+            },
+            DispatchCase {
+                name: "weekly_review",
+                args: r#"{"personId":"p","timeZone":"Invalid/Zone"}"#,
+                expected: r#"{"ok":false,"error":"InvalidTimeZone"}"#,
+            },
+            DispatchCase {
+                name: "weekly_review",
+                args: r#"{"personId":" "}"#,
+                expected: r#"{"ok":false,"error":"InvalidPerson"}"#,
+            },
             DispatchCase { name: "unknown.tool", args: "{}", expected: r#"{"ok":false,"error":"InvalidInput"}"# },
         ]
         for c in cases {
@@ -350,4 +371,30 @@ test "biomarker projection and favorites schema is part of the shared lab schema
     assert schema.contains("CREATE TABLE IF NOT EXISTS lab_projection_edges")
     assert schema.contains("CREATE TABLE IF NOT EXISTS lab_summary_cache")
     assert schema.contains("CREATE TABLE IF NOT EXISTS lab_favorites")
+}
+
+
+priv layer EmptySqlHost: core.SqlHost {
+    fn request(payload: str) -> str fails { core.SqlError } {
+        "[]"
+    }
+}
+
+test "host dispatch serves weekly_review from the request clock in nanoseconds" {
+    provide { EmptySqlHost, core.HostedSql(1775044800000), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events, core.Weekly.Live(1775044800000 * 1_000_000) } {
+        let response = dispatch(Request {
+            name: "weekly_review",
+            args: r#"{"personId":"p","date":"2026-03-24","timeZone":"UTC","comparison":"previous_week"}"#,
+            now: 1775044800000,
+        })
+        assert response.starts_with(r#"{"ok":true,"value":{"period":{"weekStart":"2026-03-23","weekEndInclusive":"2026-03-29","weekEndExclusive":"2026-03-30","timeZone":"UTC","status":"completed""#)
+        assert response.contains(r#""comparison":"previous_week""#)
+        let defaults = dispatch(Request {
+            name: "weekly_review",
+            args: r#"{"personId":"p"}"#,
+            now: 1775044800000,
+        })
+        assert defaults.starts_with(r#"{"ok":true,"value":{"period":{"weekStart":"2026-03-30","#)
+        assert defaults.contains(r#""status":"in_progress""#)
+    }
 }

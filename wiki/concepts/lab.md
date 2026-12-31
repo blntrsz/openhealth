@@ -65,4 +65,6 @@ The dashboard adds **Reports** (existing behavior) and **Trends** (`#labs/trends
 
 **Open question:** Owner confirmation of the proposed BR-004 rules remains pending; no new business rule in this section has been recorded as confirmed.
 
+Weekly review: [Weekly health review](weekly-health-review.md).
+
 [Wiki index](../index.md)

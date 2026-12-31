@@ -17,4 +17,7 @@ pub service Workout {
     fn review(person: str, day: str, cursor: Option<str> = .None, limit: u64 = 25) -> Workout.Page fails { Workout.Error }
     /// Every appended revision (or one workout), newest appended first.
     fn history(person: str, id: Option<str> = .None, include_retracted: bool = true, cursor: Option<str> = .None, limit: u64 = 25) -> Workout.Page fails { Workout.Error }
+    /// Read-only weekly workout summary for active sessions recorded in
+    /// [window.start, window.end). Recomputes from current effective records.
+    fn weekly(person: str, window: WeeklyWindow) -> Workout.Weekly fails { Workout.Error }
 }

@@ -11,6 +11,7 @@ pub fn meal_schema() -> str {
             UNIQUE(person, request), UNIQUE(person, stream, entity, revision)
         );
         CREATE INDEX IF NOT EXISTS meal_order ON meal_events(person, stream, sort_ns, seq);
+        CREATE INDEX IF NOT EXISTS meal_day ON meal_events(person, stream, day, sort_ns, seq);
         """
 }
 

@@ -1,0 +1,1049 @@
+namespace core
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Fact {
+    pub key: str
+    pub count: u64
+    @std.Json(omit_empty)
+    pub value: Option<f64>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Metric {
+    pub key: str
+    pub current: Option<f64>
+    pub previous: Option<f64>
+    pub change: Option<f64>
+    pub relative_percent: Option<f64>
+    pub contributing_weeks: u64
+    pub coverage: u64
+    pub sample_size: u64
+    pub common_regimens: u64
+    @std.Json(omit_empty)
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.SourceRef {
+    pub domain: str
+    pub id: str
+    @std.Json(omit_empty)
+    pub revision: Option<i64>
+    pub pointer: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Highlight {
+    pub code: str
+    pub metric: str
+    pub direction: str
+    pub priority: u64
+    pub current: Option<f64>
+    pub previous: Option<f64>
+    pub change: Option<f64>
+    pub relative_percent: Option<f64>
+    pub contributing_weeks: u64
+    pub coverage: u64
+    pub sample_size: u64
+    @std.Json(omit_empty)
+    pub metric_pointer: Option<str>
+    pub source_refs: Vec<Weekly.SourceRef>
+    pub facts: Vec<Weekly.Fact>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Trend {
+    pub week_start: str
+    pub average_kg: Option<f64>
+    pub days: u64
+    pub count: u64
+    pub partial: bool
+    pub average_kcal: Option<f64> = .None
+    pub average_protein: Option<f64> = .None
+    pub sessions: u64 = 0u64
+    pub nutrition_days: u64 = 0u64
+    pub workout_days: u64 = 0u64
+}
+
+priv struct ComparisonSample {
+    value: Option<f64>,
+    comparable: bool,
+    coverage: u64,
+    sample_size: u64,
+    common_regimens: u64,
+    reason: Option<str>,
+}
+
+@derive(Copy, Eq)
+priv enum ComparisonKind {
+    WeightAverage,
+    WeightDays,
+    NutritionKcal,
+    NutritionProtein,
+    NutritionCarbs,
+    NutritionFat,
+    NutritionMeals,
+    NutritionDays,
+    WorkoutSessions,
+    WorkoutDays,
+    WorkoutDuration,
+    WorkoutDistance,
+    Adherence,
+    MedicationExpected,
+    MedicationTaken,
+    MedicationSkipped,
+    MedicationUnlogged,
+    MedicationUpcoming,
+    LabReports,
+    LabObservations,
+    LabFlagged,
+    LabComparableChanges,
+}
+
+priv fn comparison_missing(reason: str) -> ComparisonSample {
+    ComparisonSample {
+        value: .None,
+        comparable: false,
+        coverage: 0u64,
+        sample_size: 0u64,
+        common_regimens: 0u64,
+        reason: .Some(reason.clone()),
+    }
+}
+
+priv fn comparison_count_sample(has_data: bool, count: u64, coverage: u64, sample_size: u64, reason: str) -> ComparisonSample {
+    if !has_data { return comparison_missing(reason) }
+    ComparisonSample {
+        value: .Some(count.to_f64()),
+        comparable: true,
+        coverage,
+        sample_size,
+        common_regimens: 0u64,
+        reason: .None,
+    }
+}
+
+priv fn comparison_kinds() -> Vec<ComparisonKind> {
+    [
+        .WeightAverage, .WeightDays,
+        .NutritionKcal, .NutritionProtein, .NutritionCarbs, .NutritionFat,
+        .NutritionMeals, .NutritionDays,
+        .WorkoutSessions, .WorkoutDays, .WorkoutDuration, .WorkoutDistance,
+        .Adherence,
+        .MedicationExpected, .MedicationTaken, .MedicationSkipped, .MedicationUnlogged, .MedicationUpcoming,
+        .LabReports, .LabObservations, .LabFlagged, .LabComparableChanges,
+    ]
+}
+
+priv fn comparison_key(kind: ComparisonKind) -> str {
+    match kind {
+        .WeightAverage => "averageKg"
+        .WeightDays => "weightDays"
+        .NutritionKcal => "averageKcal"
+        .NutritionProtein => "averageProtein"
+        .NutritionCarbs => "averageCarbs"
+        .NutritionFat => "averageFat"
+        .NutritionMeals => "meals"
+        .NutritionDays => "nutritionDays"
+        .WorkoutSessions => "sessions"
+        .WorkoutDays => "workoutDays"
+        .WorkoutDuration => "durationSeconds"
+        .WorkoutDistance => "distanceM"
+        .Adherence => "adherence"
+        .MedicationExpected => "medicationExpected"
+        .MedicationTaken => "medicationTaken"
+        .MedicationSkipped => "medicationSkipped"
+        .MedicationUnlogged => "medicationUnlogged"
+        .MedicationUpcoming => "medicationUpcoming"
+        .LabReports => "reports"
+        .LabObservations => "labObservations"
+        .LabFlagged => "labFlagged"
+        .LabComparableChanges => "labComparableChanges"
+    }
+}
+
+priv fn comparison_allow_relative(key: str) -> bool {
+    key != "averageKg" && key != "adherence"
+}
+
+priv fn comparison_rounded_zero(value: f64) -> bool {
+    let rounded = std.f64.round(value * 100.0) / 100.0
+    rounded == 0.0
+}
+
+priv fn comparison_changes(current: f64, previous: f64, allow_relative: bool) -> (Option<f64>, Option<f64>) {
+    let raw = current - previous
+    if comparison_rounded_zero(raw) { return (.None, .None) }
+    let relative: Option<f64> = .None
+    if allow_relative && previous > 0.0 {
+        let percent = (raw / previous) * 100.0
+        if !comparison_rounded_zero(percent) { return (.Some(raw), .Some(percent)) }
+    }
+    (.Some(raw), relative)
+}
+
+priv fn comparison_baseline_average(samples: Vec<ComparisonSample>) -> (Option<f64>, u64) {
+    let sum = 0.0
+    let count: u64 = 0u64
+    for i in 0..samples.len() {
+        if !samples[i].comparable { continue }
+        match samples[i].value {
+            .Some(value) => {
+                if !value.is_finite() { continue }
+                sum += value
+                count += 1u64
+            }
+            .None => ()
+        }
+    }
+    if count == 0u64 { return (.None, 0u64) }
+    (.Some(sum / count.to_f64()), count)
+}
+
+priv fn comparison_build_metric(key: str, current: ComparisonSample, baselines: Vec<ComparisonSample>, allow_relative: bool) -> Weekly.Metric {
+    let (previous, contributing) = comparison_baseline_average(baselines)
+    let change: Option<f64> = .None
+    let relative: Option<f64> = .None
+    let reason: Option<str> = .None
+    if current.value is .Some(cur) {
+        if current.comparable && previous is .Some(prev) {
+            let (raw_change, raw_relative) = comparison_changes(cur, prev, allow_relative)
+            change = raw_change
+            relative = raw_relative
+            if raw_change.is_none() {
+                // Suppressed because the rounded change is zero: still comparable.
+            }
+        }
+        if !current.comparable {
+            match current.reason {
+                .Some(text) => { reason = .Some(text.clone()) }
+                .None => { reason = .Some("unavailable") }
+            }
+        } else if previous.is_none() {
+            reason = .Some("no_comparable_baseline")
+        }
+    } else {
+        match current.reason {
+            .Some(text) => { reason = .Some(text.clone()) }
+            .None => { reason = .Some("no_data") }
+        }
+    }
+    Weekly.Metric {
+        key: key.clone(),
+        current: current.value,
+        previous,
+        change,
+        relative_percent: relative,
+        contributing_weeks: contributing,
+        coverage: current.coverage,
+        sample_size: current.sample_size,
+        common_regimens: current.common_regimens,
+        reason,
+    }
+}
+
+priv fn comparison_nutrition_sample(kind: ComparisonKind, data: Weekly.Data) -> ComparisonSample {
+    match data.nutrition {
+        .None => comparison_missing("unavailable")
+        .Some(nutrition) => {
+            if nutrition.days == 0u64 {
+                return comparison_missing("no_recorded_days")
+            }
+            let value: Option<f64> = match kind {
+                .NutritionKcal => nutrition.average_kcal
+                .NutritionProtein => nutrition.average_protein
+                .NutritionCarbs => nutrition.average_carbs
+                .NutritionFat => nutrition.average_fat
+                _ => .None
+            }
+            match value {
+                .Some(number) => {
+                    if !number.is_finite() { return comparison_missing("no_recorded_days") }
+                    ComparisonSample {
+                        value: .Some(number),
+                        comparable: true,
+                        coverage: nutrition.days,
+                        sample_size: nutrition.meals,
+                        common_regimens: 0u64,
+                        reason: .None,
+                    }
+                }
+                .None => comparison_missing("no_recorded_days")
+            }
+        }
+    }
+}
+
+priv fn comparison_workout_sample(kind: ComparisonKind, data: Weekly.Data) -> ComparisonSample {
+    match data.workouts {
+        .None => comparison_missing("unavailable")
+        .Some(workouts) => {
+            match kind {
+                .WorkoutSessions => comparison_count_sample(workouts.sessions > 0u64, workouts.sessions, workouts.days, workouts.sessions, "no_workouts"),
+                .WorkoutDays => comparison_count_sample(workouts.sessions > 0u64, workouts.days, workouts.days, workouts.sessions, "no_workouts"),
+                .WorkoutDuration => {
+                    if workouts.sessions == 0u64 { return comparison_missing("no_sessions") }
+                    match workouts.duration_seconds {
+                        .Some(seconds) => {
+                            if !seconds.is_finite() { return comparison_missing("unavailable") }
+                            let complete = workouts.known_durations == workouts.sessions
+                            ComparisonSample {
+                                value: .Some(seconds),
+                                comparable: complete,
+                                coverage: workouts.known_durations,
+                                sample_size: workouts.sessions,
+                                common_regimens: 0u64,
+                                reason: if complete { .None } else { .Some("partial_duration") },
+                            }
+                        }
+                        .None => comparison_missing("no_sessions")
+                    }
+                }
+                .WorkoutDistance => {
+                    if workouts.sessions == 0u64 { return comparison_missing("no_sessions") }
+                    match workouts.distance_m {
+                        .Some(distance) => {
+                            if !distance.is_finite() { return comparison_missing("unavailable") }
+                            ComparisonSample {
+                                value: .Some(distance),
+                                comparable: true,
+                                coverage: workouts.known_distances,
+                                sample_size: workouts.sessions,
+                                common_regimens: 0u64,
+                                reason: .None,
+                            }
+                        }
+                        .None => comparison_missing("no_distance")
+                    }
+                }
+                _ => comparison_missing("unavailable")
+            }
+        }
+    }
+}
+
+priv fn comparison_medication_sample(kind: ComparisonKind, data: Weekly.Data) -> ComparisonSample {
+    match data.medications {
+        .None => comparison_missing("unavailable")
+        .Some(med) => {
+            let expected = med.expected
+            let sample_size = med.regimens.len()
+            let active = med.expected > 0u64 || med.upcoming > 0u64 || !med.regimens.is_empty()
+            match kind {
+                .MedicationExpected => comparison_count_sample(active, med.expected, expected, sample_size, "no_medications"),
+                .MedicationTaken => comparison_count_sample(active, med.taken, expected, sample_size, "no_medications"),
+                .MedicationSkipped => comparison_count_sample(active, med.skipped, expected, sample_size, "no_medications"),
+                .MedicationUnlogged => comparison_count_sample(active, med.unlogged, expected, sample_size, "no_medications"),
+                .MedicationUpcoming => comparison_count_sample(active, med.upcoming, expected, sample_size, "no_medications"),
+                _ => comparison_missing("unavailable")
+            }
+        }
+    }
+}
+
+priv fn comparison_lab_sample(kind: ComparisonKind, data: Weekly.Data) -> ComparisonSample {
+    match data.labs {
+        .None => comparison_missing("unavailable")
+        .Some(labs) => {
+            let active = labs.count > 0u64
+            match kind {
+                .LabReports => comparison_count_sample(active, labs.count, labs.count, labs.count, "no_reports"),
+                .LabObservations => comparison_count_sample(active, labs.observations, labs.count, labs.observations, "no_reports"),
+                .LabFlagged => comparison_count_sample(active, labs.flagged, labs.observations, labs.flagged, "no_reports"),
+                .LabComparableChanges => comparison_count_sample(active, labs.changes.len(), labs.observations, labs.changes.len(), "no_reports"),
+                _ => comparison_missing("unavailable")
+            }
+        }
+    }
+}
+
+priv fn comparison_sample(kind: ComparisonKind, data: Weekly.Data) -> ComparisonSample {
+    match kind {
+        .WeightAverage => match data.weight {
+            .None => comparison_missing("unavailable")
+            .Some(weight) => {
+                if weight.days == 0u64 { return comparison_missing("no_measurements") }
+                match weight.average_kg {
+                    .Some(number) => {
+                        if !number.is_finite() { return comparison_missing("no_measurements") }
+                        ComparisonSample {
+                            value: .Some(number),
+                            comparable: true,
+                            coverage: weight.days,
+                            sample_size: weight.count,
+                            common_regimens: 0u64,
+                            reason: .None,
+                        }
+                    }
+                    .None => comparison_missing("no_measurements")
+                }
+            }
+        }
+        .WeightDays => match data.weight {
+            .None => comparison_missing("unavailable")
+            .Some(weight) => comparison_count_sample(weight.days > 0u64, weight.days, weight.days, weight.count, "no_measurements"),
+        }
+        .NutritionKcal => comparison_nutrition_sample(kind, data),
+        .NutritionProtein => comparison_nutrition_sample(kind, data),
+        .NutritionCarbs => comparison_nutrition_sample(kind, data),
+        .NutritionFat => comparison_nutrition_sample(kind, data),
+        .NutritionMeals => match data.nutrition {
+            .None => comparison_missing("unavailable")
+            .Some(nutrition) => comparison_count_sample(nutrition.days > 0u64, nutrition.meals, nutrition.days, nutrition.meals, "no_recorded_days"),
+        },
+        .NutritionDays => match data.nutrition {
+            .None => comparison_missing("unavailable")
+            .Some(nutrition) => comparison_count_sample(nutrition.days > 0u64, nutrition.days, nutrition.days, nutrition.meals, "no_recorded_days"),
+        },
+        .WorkoutSessions => comparison_workout_sample(kind, data),
+        .WorkoutDays => comparison_workout_sample(kind, data),
+        .WorkoutDuration => comparison_workout_sample(kind, data),
+        .WorkoutDistance => comparison_workout_sample(kind, data),
+        .Adherence => comparison_missing("unavailable"),
+        .MedicationExpected => comparison_medication_sample(kind, data),
+        .MedicationTaken => comparison_medication_sample(kind, data),
+        .MedicationSkipped => comparison_medication_sample(kind, data),
+        .MedicationUnlogged => comparison_medication_sample(kind, data),
+        .MedicationUpcoming => comparison_medication_sample(kind, data),
+        .LabReports => comparison_lab_sample(kind, data),
+        .LabObservations => comparison_lab_sample(kind, data),
+        .LabFlagged => comparison_lab_sample(kind, data),
+        .LabComparableChanges => comparison_lab_sample(kind, data),
+    }
+}
+
+priv fn comparison_regimen_contains(med: Medication.Weekly, id: str) -> bool {
+    for i in 0..med.regimens.len() {
+        if med.regimens[i].id == id && med.regimens[i].expected > 0u64 { return true }
+    }
+    false
+}
+
+priv fn comparison_regimen_counts(med: Medication.Weekly, id: str) -> Option<(u64, u64)> {
+    for i in 0..med.regimens.len() {
+        if med.regimens[i].id == id {
+            return .Some((med.regimens[i].expected, med.regimens[i].taken))
+        }
+    }
+    .None
+}
+
+priv fn comparison_adherence_rate(taken: u64, expected: u64) -> Option<f64> {
+    if expected == 0u64 || taken > expected { return .None }
+    .Some((taken.to_f64() / expected.to_f64()) * 100.0)
+}
+
+priv fn comparison_adherence_metric(current: Weekly.Data, baselines: Vec<Weekly.Data>) -> Weekly.Metric {
+    match current.medications {
+        .None => {
+            let current_sample = comparison_missing("unavailable")
+            let baseline_samples: Vec<ComparisonSample> = []
+            return comparison_build_metric("adherence", current_sample, baseline_samples, false)
+        }
+        .Some(current_med) => {
+            let overall = comparison_adherence_rate(current_med.taken, current_med.expected)
+            let current_ids: Vec<str> = []
+            for i in 0..current_med.regimens.len() {
+                if current_med.regimens[i].expected > 0u64 {
+                    current_ids.push(current_med.regimens[i].id.clone())
+                }
+            }
+            if current_med.expected == 0u64 || current_ids.is_empty() {
+                let sample = ComparisonSample {
+                    value: .None,
+                    comparable: false,
+                    coverage: current_med.expected,
+                    sample_size: current_med.taken,
+                    common_regimens: 0u64,
+                    reason: .Some("zero_expected"),
+                }
+                let baseline_samples: Vec<ComparisonSample> = []
+                return comparison_build_metric("adherence", sample, baseline_samples, false)
+            }
+            if overall.is_none() {
+                let sample = ComparisonSample {
+                    value: .None,
+                    comparable: false,
+                    coverage: current_med.expected,
+                    sample_size: current_med.taken,
+                    common_regimens: 0u64,
+                    reason: .Some("inconsistent_outcomes"),
+                }
+                let baseline_samples: Vec<ComparisonSample> = []
+                return comparison_build_metric("adherence", sample, baseline_samples, false)
+            }
+            // Candidate baselines have at least one elapsed regimen in common with the selected period.
+            let candidate_indices: Vec<u64> = []
+            let failed_baselines = 0u64
+            for bi in 0..baselines.len() {
+                match baselines[bi].medications {
+                    .None => { failed_baselines += 1u64 }
+                    .Some(bmed) => {
+                        let has_overlap = for id in current_ids {
+                            if comparison_regimen_contains(bmed, id) { break true }
+                        } else { false }
+                        if has_overlap { candidate_indices.push(bi) }
+                    }
+                }
+            }
+            if candidate_indices.is_empty() {
+                let reason = if baselines.is_empty() {
+                    "no_comparable_baseline"
+                } else if failed_baselines == baselines.len() {
+                    "unavailable"
+                } else {
+                    "no_common_regimens"
+                }
+                let sample = ComparisonSample {
+                    value: overall,
+                    comparable: false,
+                    coverage: current_med.expected,
+                    sample_size: current_med.taken,
+                    common_regimens: 0u64,
+                    reason: .Some(reason),
+                }
+                let baseline_samples: Vec<ComparisonSample> = []
+                return comparison_build_metric("adherence", sample, baseline_samples, false)
+            }
+            // Common regimens have elapsed expectations in the selected period and every candidate baseline.
+            let common_ids: Vec<str> = []
+            for id in current_ids {
+                let common = for ci in 0..candidate_indices.len() {
+                    let bi = candidate_indices[ci]
+                    let present = match baselines[bi].medications {
+                        .None => false
+                        .Some(bmed) => comparison_regimen_contains(bmed, id)
+                    }
+                    if !present { break false }
+                } else { true }
+                if common { common_ids.push(id.clone()) }
+            }
+            if common_ids.is_empty() {
+                let sample = ComparisonSample {
+                    value: overall,
+                    comparable: false,
+                    coverage: current_med.expected,
+                    sample_size: current_med.taken,
+                    common_regimens: 0u64,
+                    reason: .Some("no_common_regimens"),
+                }
+                let baseline_samples: Vec<ComparisonSample> = []
+                return comparison_build_metric("adherence", sample, baseline_samples, false)
+            }
+            let cur_taken = 0u64
+            let cur_expected = 0u64
+            for id in common_ids {
+                match comparison_regimen_counts(current_med, id) {
+                    .Some(counts) => {
+                        cur_expected += counts.0
+                        cur_taken += counts.1
+                    }
+                    .None => ()
+                }
+            }
+            let cur_rate = comparison_adherence_rate(cur_taken, cur_expected)
+            let sample = match cur_rate {
+                .Some(rate) => ComparisonSample {
+                    value: .Some(rate),
+                    comparable: true,
+                    coverage: cur_expected,
+                    sample_size: cur_taken,
+                    common_regimens: common_ids.len(),
+                    reason: .None,
+                }
+                .None => ComparisonSample {
+                    value: .None,
+                    comparable: false,
+                    coverage: cur_expected,
+                    sample_size: cur_taken,
+                    common_regimens: common_ids.len(),
+                    reason: .Some("inconsistent_outcomes"),
+                }
+            }
+            let baseline_samples: Vec<ComparisonSample> = []
+            for ci in 0..candidate_indices.len() {
+                let bi = candidate_indices[ci]
+                match baselines[bi].medications {
+                    .None => ()
+                    .Some(bmed) => {
+                        let sum_taken = 0u64
+                        let sum_expected = 0u64
+                        for id in common_ids {
+                            match comparison_regimen_counts(bmed, id) {
+                                .Some(counts) => {
+                                    sum_expected += counts.0
+                                    sum_taken += counts.1
+                                }
+                                .None => ()
+                            }
+                        }
+                        if sum_expected == 0u64 { continue }
+                        match comparison_adherence_rate(sum_taken, sum_expected) {
+                            .Some(rate) => {
+                                baseline_samples.push(ComparisonSample {
+                                    value: .Some(rate),
+                                    comparable: true,
+                                    coverage: sum_expected,
+                                    sample_size: sum_taken,
+                                    common_regimens: common_ids.len(),
+                                    reason: .None,
+                                })
+                            }
+                            .None => ()
+                        }
+                    }
+                }
+            }
+            comparison_build_metric("adherence", sample, baseline_samples, false)
+        }
+    }
+}
+
+pub fn Weekly.metrics(current: Weekly.Data, baselines: Vec<Weekly.Data>) -> Vec<Weekly.Metric> {
+    let result: Vec<Weekly.Metric> = []
+    for kind in comparison_kinds() {
+        if kind == .Adherence {
+            result.push(comparison_adherence_metric(current, baselines))
+            continue
+        }
+        let key = comparison_key(kind)
+        let current_sample = comparison_sample(kind, current)
+        let baseline_samples: Vec<ComparisonSample> = []
+        for bi in 0..baselines.len() {
+            baseline_samples.push(comparison_sample(kind, baselines[bi]))
+        }
+        result.push(comparison_build_metric(key, current_sample, baseline_samples, comparison_allow_relative(key)))
+    }
+    result
+}
+
+priv fn comparison_fact_count(key: str, count: u64) -> Weekly.Fact {
+    Weekly.Fact { key: key.clone(), count, value: .None }
+}
+
+priv fn comparison_fact_value(key: str, value: f64) -> Weekly.Fact {
+    Weekly.Fact { key: key.clone(), count: 0u64, value: .Some(value) }
+}
+
+priv fn comparison_find(metrics: Vec<Weekly.Metric>, key: str) -> Option<Weekly.Metric> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key {
+            return .Some(Weekly.Metric {
+                key: metrics[i].key.clone(),
+                current: metrics[i].current,
+                previous: metrics[i].previous,
+                change: metrics[i].change,
+                relative_percent: metrics[i].relative_percent,
+                contributing_weeks: metrics[i].contributing_weeks,
+                coverage: metrics[i].coverage,
+                sample_size: metrics[i].sample_size,
+                common_regimens: metrics[i].common_regimens,
+                reason: metrics[i].reason.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn comparison_direction(change: Option<f64>) -> str {
+    match change {
+        .Some(value) => {
+            if value > 0.0 { "increase" }
+            else if value < 0.0 { "decrease" }
+            else { "same" }
+        }
+        .None => "same"
+    }
+}
+
+priv const WEEKLY_SOURCE_LIMIT: u64 = 12u64
+
+priv fn comparison_append_weight_refs(mut out: Vec<Weekly.SourceRef>, weight: weight.Weekly) {
+    for i in 0..weight.refs.len() {
+        if out.len() >= WEEKLY_SOURCE_LIMIT { break }
+        let id = weight.refs[i]
+        out.push(Weekly.SourceRef {
+            domain: "weight",
+            id: "${id}",
+            revision: .None,
+            pointer: "/weight/refs/${i}",
+        })
+    }
+}
+
+priv fn comparison_append_nutrition_refs(mut out: Vec<Weekly.SourceRef>, nutrition: Meal.Weekly) {
+    for i in 0..nutrition.refs.len() {
+        if out.len() >= WEEKLY_SOURCE_LIMIT { break }
+        out.push(Weekly.SourceRef {
+            domain: "nutrition",
+            id: nutrition.refs[i].id.clone(),
+            revision: .Some(nutrition.refs[i].revision),
+            pointer: "/nutrition/refs/${i}",
+        })
+    }
+}
+
+priv fn comparison_append_workout_refs(mut out: Vec<Weekly.SourceRef>, workouts: Workout.Weekly) {
+    for i in 0..workouts.refs.len() {
+        if out.len() >= WEEKLY_SOURCE_LIMIT { break }
+        out.push(Weekly.SourceRef {
+            domain: "workouts",
+            id: workouts.refs[i].id.clone(),
+            revision: .Some(workouts.refs[i].revision),
+            pointer: "/workouts/refs/${i}",
+        })
+    }
+}
+
+priv fn comparison_append_medication_refs(mut out: Vec<Weekly.SourceRef>, med: Medication.Weekly) {
+    for i in 0..med.regimens.len() {
+        if out.len() >= WEEKLY_SOURCE_LIMIT { break }
+        out.push(Weekly.SourceRef {
+            domain: "medications",
+            id: med.regimens[i].id.clone(),
+            revision: .Some(med.regimens[i].revision),
+            pointer: "/medications/regimens/${i}",
+        })
+    }
+}
+
+priv fn comparison_append_lab_refs(mut out: Vec<Weekly.SourceRef>, labs: Lab.Weekly) {
+    for i in 0..labs.reports.len() {
+        if out.len() >= WEEKLY_SOURCE_LIMIT { break }
+        out.push(Weekly.SourceRef {
+            domain: "labs",
+            id: labs.reports[i].report_id.clone(),
+            revision: .Some(labs.reports[i].revision),
+            pointer: "/labs/reports/${i}",
+        })
+    }
+}
+
+priv fn comparison_refs_for_metric(current: Weekly.Data, key: str) -> Vec<Weekly.SourceRef> {
+    let out: Vec<Weekly.SourceRef> = []
+    let weight_key = key == "averageKg" || key == "weightDays"
+    let nutrition_key = key == "averageKcal" || key == "averageProtein" || key == "averageCarbs"
+        || key == "averageFat" || key == "meals" || key == "nutritionDays"
+    let workout_key = key == "sessions" || key == "workoutDays" || key == "durationSeconds" || key == "distanceM"
+    let medication_key = key == "adherence" || key == "medicationExpected" || key == "medicationTaken"
+        || key == "medicationSkipped" || key == "medicationUnlogged" || key == "medicationUpcoming"
+    let lab_key = key == "reports" || key == "labObservations" || key == "labFlagged"
+        || key == "labComparableChanges"
+    if weight_key || key == "coverage" {
+        match current.weight {
+            .Some(weight) => comparison_append_weight_refs(mut out, weight)
+            .None => ()
+        }
+    }
+    if nutrition_key || key == "coverage" {
+        if out.len() < WEEKLY_SOURCE_LIMIT {
+            match current.nutrition {
+                .Some(nutrition) => comparison_append_nutrition_refs(mut out, nutrition)
+                .None => ()
+            }
+        }
+    }
+    if workout_key || key == "coverage" {
+        if out.len() < WEEKLY_SOURCE_LIMIT {
+            match current.workouts {
+                .Some(workouts) => comparison_append_workout_refs(mut out, workouts)
+                .None => ()
+            }
+        }
+    }
+    if medication_key || key == "coverage" {
+        if out.len() < WEEKLY_SOURCE_LIMIT {
+            match current.medications {
+                .Some(med) => comparison_append_medication_refs(mut out, med)
+                .None => ()
+            }
+        }
+    }
+    if lab_key || key == "coverage" {
+        if out.len() < WEEKLY_SOURCE_LIMIT {
+            match current.labs {
+                .Some(labs) => comparison_append_lab_refs(mut out, labs)
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+priv fn comparison_metric_pointer(metrics: Vec<Weekly.Metric>, key: str) -> Option<str> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key { return .Some("/metrics/${i}") }
+    }
+    .None
+}
+
+priv fn comparison_push_metric_highlight(mut out: Vec<Weekly.Highlight>, current: Weekly.Data, metrics: Vec<Weekly.Metric>, code: str, metric: Weekly.Metric, priority: u64, move facts: Vec<Weekly.Fact>) {
+    if out.len() >= 6u64 { return }
+    let source_refs = comparison_refs_for_metric(current, metric.key)
+    let pointer = comparison_metric_pointer(metrics, metric.key)
+    out.push(Weekly.Highlight {
+        code: code.clone(),
+        metric: metric.key.clone(),
+        direction: comparison_direction(metric.change),
+        priority,
+        current: metric.current,
+        previous: metric.previous,
+        change: metric.change,
+        relative_percent: metric.relative_percent,
+        contributing_weeks: metric.contributing_weeks,
+        coverage: metric.coverage,
+        sample_size: metric.sample_size,
+        metric_pointer: pointer,
+        source_refs,
+        facts,
+    })
+}
+
+pub fn Weekly.highlights(current: Weekly.Data, metrics: Vec<Weekly.Metric>) -> Vec<Weekly.Highlight> {
+    let out: Vec<Weekly.Highlight> = []
+
+    // Priority 1: medication outcomes.
+    match current.medications {
+        .None => ()
+        .Some(med) => {
+            if med.expected > 0u64 {
+                match comparison_find(metrics, "adherence") {
+                    .Some(metric) => {
+                        let overall = comparison_adherence_rate(med.taken, med.expected)
+                        let facts: Vec<Weekly.Fact> = [
+                            comparison_fact_count("expected", med.expected),
+                            comparison_fact_count("taken", med.taken),
+                            comparison_fact_count("skipped", med.skipped),
+                            comparison_fact_count("unlogged", med.unlogged),
+                            comparison_fact_count("upcoming", med.upcoming),
+                            comparison_fact_count("commonRegimens", metric.common_regimens),
+                            comparison_fact_count("coursesStarted", med.courses_started.len()),
+                            comparison_fact_count("coursesCompleted", med.courses_completed.len()),
+                        ]
+                        if overall is .Some(rate) {
+                            facts.push(comparison_fact_value("overallAdherence", rate))
+                        }
+                        comparison_push_metric_highlight(mut out, current, metrics, "medication_outcomes", metric, 1u64, move facts)
+                    }
+                    .None => ()
+                }
+            }
+        }
+    }
+
+    // Priority 2: weight average.
+    match comparison_find(metrics, "averageKg") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("readings", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "weight_average_change", metric, 2u64, move facts)
+            }
+        }
+        .None => ()
+    }
+
+    // Priority 3: workouts.
+    match comparison_find(metrics, "sessions") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("sessions", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "workout_sessions_change", metric, 3u64, move facts)
+            }
+        }
+        .None => ()
+    }
+    match comparison_find(metrics, "durationSeconds") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("knownDurations", metric.coverage),
+                    comparison_fact_count("sessions", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "workout_duration_change", metric, 3u64, move facts)
+            }
+        }
+        .None => ()
+    }
+    match comparison_find(metrics, "distanceM") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("knownDistances", metric.coverage),
+                    comparison_fact_count("sessions", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "workout_distance_change", metric, 3u64, move facts)
+            }
+        }
+        .None => ()
+    }
+
+    // Priority 4: nutrition.
+    match comparison_find(metrics, "averageKcal") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("meals", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "nutrition_kcal_change", metric, 4u64, move facts)
+            }
+        }
+        .None => ()
+    }
+    match comparison_find(metrics, "averageProtein") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("meals", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "nutrition_protein_change", metric, 4u64, move facts)
+            }
+        }
+        .None => ()
+    }
+    match comparison_find(metrics, "averageCarbs") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("meals", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "nutrition_carbs_change", metric, 4u64, move facts)
+            }
+        }
+        .None => ()
+    }
+    match comparison_find(metrics, "averageFat") {
+        .Some(metric) => {
+            if metric.change is .Some(_) {
+                let facts: Vec<Weekly.Fact> = [
+                    comparison_fact_count("days", metric.coverage),
+                    comparison_fact_count("meals", metric.sample_size),
+                ]
+                comparison_push_metric_highlight(mut out, current, metrics, "nutrition_fat_change", metric, 4u64, move facts)
+            }
+        }
+        .None => ()
+    }
+
+    // Priority 5: laboratory activity.
+    match current.labs {
+        .None => ()
+        .Some(labs) => {
+            if labs.count > 0u64 {
+                match comparison_find(metrics, "reports") {
+                    .Some(metric) => {
+                        let facts: Vec<Weekly.Fact> = [
+                            comparison_fact_count("reports", labs.count),
+                            comparison_fact_count("observations", labs.observations),
+                            comparison_fact_count("flagged", labs.flagged),
+                            comparison_fact_count("comparableChanges", labs.changes.len()),
+                        ]
+                        comparison_push_metric_highlight(mut out, current, metrics, "lab_activity", metric, 5u64, move facts)
+                    }
+                    .None => ()
+                }
+            }
+        }
+    }
+
+    // Priority 6: neutral coverage only when no domain change is available.
+    if out.is_empty() {
+        let active_domains = 0u64
+        if current.weight is .Some(weight) {
+            if weight.count > 0u64 { active_domains += 1u64 }
+        }
+        if current.nutrition is .Some(nutrition) {
+            if nutrition.meals > 0u64 { active_domains += 1u64 }
+        }
+        if current.workouts is .Some(workouts) {
+            if workouts.sessions > 0u64 { active_domains += 1u64 }
+        }
+        if current.medications is .Some(med) {
+            if med.expected > 0u64 || med.upcoming > 0u64 || !med.regimens.is_empty() { active_domains += 1u64 }
+        }
+        if current.labs is .Some(labs) {
+            if labs.count > 0u64 { active_domains += 1u64 }
+        }
+        if active_domains > 0u64 {
+            let facts: Vec<Weekly.Fact> = [comparison_fact_count("domains", active_domains)]
+            let source_refs = comparison_refs_for_metric(current, "coverage")
+            out.push(Weekly.Highlight {
+                code: "weekly_coverage",
+                metric: "coverage",
+                direction: "same",
+                priority: 6u64,
+                current: .Some(active_domains.to_f64()),
+                previous: .None,
+                change: .None,
+                relative_percent: .None,
+                contributing_weeks: 0u64,
+                coverage: active_domains,
+                sample_size: active_domains,
+                metric_pointer: .None,
+                source_refs,
+                facts,
+            })
+        }
+    }
+
+    out
+}
+
+pub fn Weekly.trend(start: str, data: Weekly.Data) -> Weekly.Trend {
+    let average_kg: Option<f64> = .None
+    let days: u64 = 0u64
+    let count: u64 = 0u64
+    match data.weight {
+        .Some(weight) => {
+            average_kg = weight.average_kg
+            days = weight.days
+            count = weight.count
+        }
+        .None => ()
+    }
+    let average_kcal: Option<f64> = .None
+    let average_protein: Option<f64> = .None
+    let nutrition_days: u64 = 0u64
+    match data.nutrition {
+        .Some(nutrition) => {
+            average_kcal = nutrition.average_kcal
+            average_protein = nutrition.average_protein
+            nutrition_days = nutrition.days
+        }
+        .None => ()
+    }
+    let sessions: u64 = 0u64
+    let workout_days: u64 = 0u64
+    match data.workouts {
+        .Some(workouts) => {
+            sessions = workouts.sessions
+            workout_days = workouts.days
+        }
+        .None => ()
+    }
+    Weekly.Trend {
+        week_start: start.clone(),
+        average_kg,
+        days,
+        count,
+        partial: false,
+        average_kcal,
+        average_protein,
+        sessions,
+        nutrition_days,
+        workout_days,
+    }
+}

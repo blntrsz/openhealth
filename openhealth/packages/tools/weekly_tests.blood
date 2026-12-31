@@ -1,0 +1,121 @@
+namespace tools
+
+priv const NOW_NS: i64 = 1775044800000000000
+
+priv fn review_args(person: str, extra: str) -> str {
+    if extra.is_empty() {
+        r#"{"personId":"__PERSON__"}"#.replace("__PERSON__", person)
+    } else {
+        r#"{"personId":"__PERSON__",__EXTRA__}"#
+            .replace("__PERSON__", person)
+            .replace("__EXTRA__", extra)
+    }
+}
+
+test "weekly tool decodes input and returns a structured report" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/weekly-tools.db"), core.Lab.Sqlite("/weekly-tools.db"), core.Meal.Sqlite("/weekly-tools.db"), core.Medication.Sqlite("/weekly-tools.db"), core.Workout.Sqlite("/weekly-tools.db"), core.Weekly.Live(NOW_NS) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1774353600))
+        let _ = core.weight.Weight.log("p", 70.0)?
+        let _ = core.weight.Weight.log("other", 99.0)?
+        let raw = weekly("weekly_review", r#"{"personId":"p","date":"2026-03-24","timeZone":"UTC","comparison":"previous_week"}"#)?
+        let report = std.json.decode<core.Weekly.Report>(raw)?
+        assert report.period.week_start == "2026-03-23"
+        assert report.period.week_end_inclusive == "2026-03-29"
+        assert report.period.week_end_exclusive == "2026-03-30"
+        assert report.period.time_zone == "UTC"
+        assert report.period.status == "completed"
+        let .Some(weight) = report.weight else {
+            assert false
+            return
+        }
+        assert weight.average_kg == .Some(70.0)
+        assert weight.count == 1
+        assert raw.contains(r#""weekStart":"2026-03-23""#)
+
+        let other = std.json.decode<core.Weekly.Report>(weekly("weekly_review", r#"{"personId":"other","date":"2026-03-23"}"#)?)?
+        let .Some(other_weight) = other.weight else {
+            assert false
+            return
+        }
+        assert other_weight.average_kg == .Some(99.0)
+        assert other_weight.count == 1
+    }
+}
+
+test "weekly tool defaults empty optional arguments" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weekly-tools-defaults.db"), core.Lab.Sqlite("/weekly-tools-defaults.db"), core.Meal.Sqlite("/weekly-tools-defaults.db"), core.Medication.Sqlite("/weekly-tools-defaults.db"), core.Workout.Sqlite("/weekly-tools-defaults.db"), core.Weekly.Live(NOW_NS) } {
+        let raw = weekly("weekly_review", review_args("p", ""))?
+        let report = std.json.decode<core.Weekly.Report>(raw)?
+        assert report.period.week_start == "2026-03-30"
+        assert report.period.time_zone == "UTC"
+        assert report.period.status == "in_progress"
+        assert report.comparison == "previous_week"
+        let empty = review_args("p", r#""date":"","timeZone":"","comparison":"","comparisonDate":"""#)
+        let from_empty = std.json.decode<core.Weekly.Report>(weekly("weekly_review", empty)?)?
+        assert from_empty.period.week_start == "2026-03-30"
+        assert from_empty.period.time_zone == "UTC"
+        assert from_empty.comparison == "previous_week"
+    }
+}
+
+test "weekly tool rejects malformed, unknown and invalid input" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weekly-tools-errors.db"), core.Lab.Sqlite("/weekly-tools-errors.db"), core.Meal.Sqlite("/weekly-tools-errors.db"), core.Medication.Sqlite("/weekly-tools-errors.db"), core.Workout.Sqlite("/weekly-tools-errors.db"), core.Weekly.Live(NOW_NS) } {
+        let decode_cases: [str; 4] = [
+            "{",
+            r#"{"date":"2026-03-23"}"#,
+            r#"{"personId":"p","extra":true}"#,
+            r#"{"personId":"p","date":42}"#,
+        ]
+        for raw in decode_cases {
+            assert try {
+                let _ = weekly("weekly_review", raw)?
+                false
+            } catch {
+                std.json.Bad { .. } => true,
+                other => fail other
+            }
+        }
+        assert try {
+            let _ = weekly("weekly_review", r#"{"personId":"p","date":"2026-02-30"}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidDate => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weekly("weekly_review", r#"{"personId":"p","comparison":"last_year"}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidComparison => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weekly("weekly_review", r#"{"personId":"p","comparison":"selected_week"}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidComparison => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weekly("weekly_review", r#"{"personId":"p","timeZone":"Invalid/Zone"}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidTimeZone => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weekly("weekly_review", r#"{"personId":" "}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidPerson => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weekly("not_weekly", r#"{"personId":"p"}"#)?
+            false
+        } catch {
+            core.Weekly.Error.InvalidComparison => true,
+            other => fail other
+        }
+    }
+}

@@ -307,3 +307,26 @@ pub fn Medication.local_date_of_epoch_ns(zone: str, ns: i64) -> str fails { Medi
     let days = floor_div(local_sec, 86400i64)
     Medication.date_from_days(days)?
 }
+
+// Shift an instant by calendar days while preserving the local wall-clock time
+// in the zone (bounded DST rules, first occurrence for repeated times, gap
+// shifts forward). Used for equivalent partial comparison cutoffs.
+pub fn Medication.shift_local_instant_days(zone: str, ns: i64, days: i64) -> i64 fails { Medication.Error } {
+    let rule = Medication.zone_rule(zone)?
+    let offset = Medication.offset_at_epoch_ns(zone, ns)?
+    let utc_sec = floor_div(ns, 1_000_000_000i64)
+    let frac_ns = ns - utc_sec * 1_000_000_000i64
+    let local_sec = utc_sec + offset
+    let local_days = floor_div(local_sec, 86400i64)
+    let day_sec = local_sec - local_days * 86400i64
+    let date = Medication.date_from_days(local_days)?
+    let moved = Medication.add_days(date, days)?
+    let moved_days = Medication.date_days(moved)?
+    let moved_local_sec = moved_days * 86400i64 + day_sec
+    let (std, dst) = offsets(rule)
+    let (utc_new, _) = match rule {
+        .Fixed(_) => (moved_local_sec - std, std)
+        _ => resolve_transition(rule, moved_local_sec, std, dst)
+    }
+    utc_new * 1_000_000_000i64 + frac_ns
+}
