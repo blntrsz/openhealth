@@ -509,7 +509,6 @@ pub struct Labels {
     pub web_weekly_ingredient: str
     pub web_weekly_known_training_duration: str
     pub web_weekly_known_training_duration_was_current_compar: str
-    pub web_weekly_laboratory: str
     pub web_weekly_laboratory_activity: str
     pub web_weekly_laboratory_activity_reports_reports_collec: str
     pub web_weekly_laboratory_data_unavailable: str
@@ -573,7 +572,6 @@ pub struct Labels {
     pub web_weekly_observations: str
     pub web_weekly_open_diary: str
     pub web_weekly_open_meal_diary_for_date: str
-    pub web_weekly_open_report: str
     pub web_weekly_open_weekly_review: str
     pub web_weekly_optional_recorded_nutrients: str
     pub web_weekly_partial_information: str

@@ -1036,6 +1036,71 @@ test("weekly source references, trend history, lab source link and common versus
   assert.equal(await labHighlight.locator(".sourceRefs li").innerText().then((text) => text.includes("Laboratory")), true);
 });
 
+test("weekly lab view trend, report and back links preserve the same weekly comparison", async (t) => {
+  const browser = await chromium.launch(launchOptions);
+  t.after(() => browser.close());
+  const opened = await setup(browser);
+  t.after(() => opened.context.close());
+  const { page } = opened;
+
+  const runFlow = async ({ startHash, comparisonSuffix, expectSelectedDate }) => {
+    await page.goto(origin + "/" + startHash);
+    await page.locator("#weekly-labs").waitFor();
+    const trendHref =
+      "#labs/trends/ldl_cholesterol?from=weekly-lab-2026-12-21&week=2026-12-21" + comparisonSuffix;
+    const flaggedTrend = page.locator("#weekly-labs .flagList a.link", { hasText: "View trend" });
+    assert.equal(await flaggedTrend.count(), 1);
+    assert.equal(await flaggedTrend.getAttribute("href"), trendHref);
+    assert.match(await flaggedTrend.getAttribute("aria-label"), /View trend — LDL cholesterol/);
+    assert.equal(
+      await page.locator("#weekly-labs a.link", { hasText: "View trend" }).count(),
+      2,
+      "flagged observation and comparable change should both expose trend links",
+    );
+    await flaggedTrend.click();
+    await page.waitForFunction((expected) => location.hash === expected, trendHref);
+    await page.locator('#trendDetail[data-biomarker="ldl_cholesterol"]').waitFor();
+    assert.match(await page.locator("#trendDetail").innerText(), /LDL cholesterol/);
+    assert.match(await page.locator('#trendDetail [data-stat="latest"]').innerText(), /132/);
+    assert.equal(await page.locator("#trendHistory tr.history-row").count() > 0, true);
+    const reportBack = page.locator('#trendDetail a.back[data-back="report"]');
+    const reportHash = "#labs/weekly-lab-2026-12-21?week=2026-12-21" + comparisonSuffix;
+    assert.equal(await reportBack.getAttribute("href"), reportHash);
+    await reportBack.click();
+    await page.waitForFunction((expected) => location.hash === expected, reportHash);
+    await page.getByRole("heading", { name: "Sample laboratory", exact: true }).waitFor();
+    const reportTrend = page.locator('#content .obsTrendLink[data-biomarker="ldl_cholesterol"]');
+    assert.equal(await reportTrend.count(), 1);
+    assert.equal(await reportTrend.getAttribute("href"), trendHref);
+    const weeklyBack = page.locator(".back", { hasText: "Back to weekly review" });
+    const weeklyHash = expectSelectedDate
+      ? "#weekly/2026-12-21?comparison=selected_week&comparisonDate=" + expectSelectedDate
+      : "#weekly/2026-12-21?comparison=previous_four_weeks";
+    assert.equal(await weeklyBack.getAttribute("href"), weeklyHash);
+    await weeklyBack.click();
+    await page.waitForFunction((expected) => location.hash === expected, weeklyHash);
+    await page.locator("#weekly-labs").waitFor();
+    assert.equal(await page.locator(".comparisonPeriod").count() > 0, true);
+    if (expectSelectedDate) {
+      assert.equal(await page.locator("[data-comparison-date]").inputValue(), expectSelectedDate);
+      assert.equal(await page.locator('[data-weekly-comparison="selected_week"]').getAttribute("aria-pressed"), "true");
+    } else {
+      assert.equal(await page.locator(".comparisonPeriod").count(), 4);
+      assert.equal(await page.locator('[data-weekly-comparison="previous_four_weeks"]').getAttribute("aria-pressed"), "true");
+    }
+  };
+
+  await runFlow({
+    startHash: "#weekly/2026-12-21?comparison=previous_four_weeks",
+    comparisonSuffix: "&comparison=previous_four_weeks",
+    expectSelectedDate: "",
+  });
+  await runFlow({
+    startHash: "#weekly/2026-12-21?comparison=selected_week&comparisonDate=2026-11-16",
+    comparisonSuffix: "&comparison=selected_week&comparisonDate=2026-11-16",
+    expectSelectedDate: "2026-11-16",
+  });
+});
 test("weekly layout fits 320, 375, desktop and desktop 200% zoom", async (t) => {
   const browser = await chromium.launch(launchOptions);
   t.after(() => browser.close());

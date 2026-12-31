@@ -1748,9 +1748,9 @@ function weeklyMedicationsFor(period, t) {
 
 function weeklyLabValues(weekStart) {
   const weekIndex = Math.floor(weeklyDayNumber(weekStart) / 7)
-  const ldl = 126 + ((weekIndex % 13) * 2)
+  const ldl = 116 + ((weekIndex % 13) * 2)
   const hemoglobin = weeklyRound(14.1 + ((weekIndex % 7) - 3) * 0.1, 1)
-  const glucose = 86 + (weekIndex % 7)
+  const glucose = 84 + (weekIndex % 7)
   return { ldl, hemoglobin, glucose }
 }
 function weeklyLabFor(period, t) {
@@ -1767,7 +1767,7 @@ function weeklyLabFor(period, t) {
     {
       id: "ldl",
       label: t("LDL cholesterol"),
-      biomarker: "LDL cholesterol",
+      biomarker: "ldl_cholesterol",
       value: { type: "quantity", amount: String(values.ldl), unit: "mg/dL" },
       interpretation: values.ldl > 130 ? "high" : "normal",
       flagged: values.ldl > 130,
@@ -1775,7 +1775,7 @@ function weeklyLabFor(period, t) {
     {
       id: "hemoglobin",
       label: t("Hemoglobin"),
-      biomarker: "Hemoglobin",
+      biomarker: "hemoglobin",
       value: { type: "quantity", amount: String(values.hemoglobin), unit: "g/dL" },
       interpretation: "normal",
       flagged: false,
@@ -1783,7 +1783,7 @@ function weeklyLabFor(period, t) {
     {
       id: "glucose",
       label: t("Glucose"),
-      biomarker: "Glucose",
+      biomarker: "glucose",
       value: { type: "quantity", amount: String(values.glucose), unit: "mg/dL" },
       interpretation: "normal",
       flagged: false,
@@ -1810,7 +1810,7 @@ function weeklyLabFor(period, t) {
   const prevReportId = `weekly-lab-${previousStart}`
   const previousThursday = weeklyAddDays(previousStart, 3)
   changes.push({
-    biomarker: "LDL cholesterol",
+    biomarker: "ldl_cholesterol",
     unit: "mg/dL",
     currentReportId: reportId,
     currentObservationId: "ldl",
@@ -2050,7 +2050,7 @@ function weeklyFullLabReport(weekStart, t) {
   const observations = [
     {
       id: "ldl",
-      biomarker: "LDL cholesterol",
+      biomarker: "ldl_cholesterol",
       source: { label: t("LDL cholesterol"), value: String(values.ldl), unit: "mg/dL", section: "Lipid panel" },
       value: { type: "quantity", amount: String(values.ldl), unit: "mg/dL" },
       interpretation: values.ldl > 130 ? "high" : "normal",
@@ -2059,7 +2059,7 @@ function weeklyFullLabReport(weekStart, t) {
     },
     {
       id: "hemoglobin",
-      biomarker: "Hemoglobin",
+      biomarker: "hemoglobin",
       source: { label: t("Hemoglobin"), value: String(values.hemoglobin), unit: "g/dL", section: "Complete blood count" },
       value: { type: "quantity", amount: String(values.hemoglobin), unit: "g/dL" },
       interpretation: "normal",
@@ -2067,7 +2067,7 @@ function weeklyFullLabReport(weekStart, t) {
     },
     {
       id: "glucose",
-      biomarker: "Glucose",
+      biomarker: "glucose",
       source: { label: t("Glucose"), value: String(values.glucose), unit: "mg/dL", section: "Metabolic panel" },
       value: { type: "quantity", amount: String(values.glucose), unit: "mg/dL" },
       interpretation: "normal",
