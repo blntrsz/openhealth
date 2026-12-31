@@ -54,4 +54,6 @@ pub service Lab {
     fn retract(person: str, id: str, revision: i64, reason: str) -> Lab.Receipt fails { Lab.Error }
     /// One item per report, newest collection first. Keep repeated results together.
     fn list(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u64) -> Lab.Page fails { Lab.Error }
+    /// Compact active reports and latest comparable changes in the report-zone week range.
+    fn weekly(person: str, window: WeeklyWindow) -> Lab.Weekly fails { Lab.Error }
 }

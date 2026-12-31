@@ -10,6 +10,7 @@ pub fn weight_schema() -> str {
             occurred_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS weight_stream ON weight_events(person, target, id);
+        CREATE INDEX IF NOT EXISTS weight_time ON weight_events(person, occurred_ms, id);
         """
 }
 
@@ -76,6 +77,154 @@ priv fn read(person: str, before: i64, count: i64) -> Vec<Measurement>
     items
 }
 
+// Keyset-paged range read over original log time. The weight_time index serves
+// the range and ordering; each effective value still resolves its latest correction.
+priv fn read_range(person: str, start_ms: i64, end_ms: i64,
+    after_ms: i64, after_id: i64, count: i64) -> Vec<Measurement>
+    needs { core.Sql } fails { Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), .Int(start_ms), .Int(end_ms),
+        .Int(after_ms), .Int(after_id), .Int(count),
+    ]
+    let rows = core.Sql.query("""
+        SELECT l.id, l.occurred_ms, COALESCE((
+            SELECT a.kg FROM weight_events a
+            WHERE a.person = l.person AND a.target = l.id
+            ORDER BY a.id DESC LIMIT 1
+        ), l.kg)
+        FROM weight_events l
+        WHERE l.person = ?1 AND l.target IS NULL
+            AND l.occurred_ms >= ?2 AND l.occurred_ms < ?3
+            AND (l.occurred_ms > ?4 OR (l.occurred_ms = ?4 AND l.id > ?5))
+        ORDER BY l.occurred_ms ASC, l.id ASC
+        LIMIT ?6
+        """, params, "iif") catch { _ => fail .Storage }
+    let items: Vec<Measurement> = []
+    for row in rows.rows {
+        let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+        let .Some(time) = row.vals[1].as_i64() else { fail .Storage }
+        let .Some(kg) = row.vals[2].as_f64() else { fail .Storage }
+        items.push(Measurement { id, kg, logged_at_ms: time })
+    }
+    items
+}
+
+priv fn read_week(person: str, start_ms: i64, end_ms: i64) -> Vec<Measurement>
+    needs { core.Sql } fails { Error } {
+    let items: Vec<Measurement> = []
+    if end_ms <= start_ms { return items }
+    let after_ms = start_ms
+    let after_id: i64 = 0
+    while true {
+        let page = read_range(person, start_ms, end_ms, after_ms, after_id, 100)?
+        let got = page.len()
+        for item in page {
+            after_ms = item.logged_at_ms
+            after_id = item.id
+            items.push(item)
+        }
+        if got < 100 { break }
+    }
+    items
+}
+
+priv fn reading_date(zone: str, logged_at_ms: i64) -> str fails { Error } {
+    core.Medication.local_date_of_epoch_ns(zone, logged_at_ms * 1_000_000i64) catch {
+        _ => fail .Storage
+    }
+}
+
+priv fn weekly_result(person: str, window: core.WeeklyWindow) -> Weekly
+    needs { core.Sql } fails { Error } {
+    validate_person(person)?
+    let _ = core.Medication.zone_rule(window.zone) catch { _ => fail .Storage }
+    let start_days = core.Medication.date_days(window.start) catch { _ => fail .Storage }
+    let span = if window.elapsed > 7u64 { 7u64 } else { window.elapsed }
+    let end_days = start_days + span.to_i64()
+    let end_date = core.Medication.date_from_days(end_days) catch { _ => fail .Storage }
+    let elapsed_end = core.Medication.resolve_local(window.zone, end_date, "00:00") catch {
+        _ => fail .Storage
+    }
+    let start_ms = window.start_ns / 1_000_000i64
+    let end_ms = elapsed_end.ns / 1_000_000i64
+    let readings = read_week(person, start_ms, end_ms)?
+    let count = readings.len()
+    let refs: Vec<i64> = []
+    let refs_truncated = false
+    let first: Option<Measurement> = .None
+    let last: Option<Measurement> = .None
+    let lowest: Option<Measurement> = .None
+    let highest: Option<Measurement> = .None
+    for index in 0..count {
+        let reading = readings[index]
+        if refs.len() < 100u64 {
+            refs.push(reading.id)
+        } else {
+            refs_truncated = true
+        }
+        if first.is_none() { first = .Some(reading) }
+        last = .Some(reading)
+        match lowest {
+            .None => { lowest = .Some(reading) }
+            .Some(low) => { if reading.kg < low.kg { lowest = .Some(reading) } }
+        }
+        match highest {
+            .None => { highest = .Some(reading) }
+            .Some(high) => { if reading.kg > high.kg { highest = .Some(reading) } }
+        }
+    }
+    let change_kg: Option<f64> = .None
+    if count >= 2u64 {
+        match first {
+            .Some(begin) => match last {
+                .Some(end) => { change_kg = .Some(end.kg - begin.kg) }
+                .None => ()
+            }
+            .None => ()
+        }
+    }
+    let daily: Vec<DailyWeight> = []
+    let days_sum = 0.0
+    let days: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        let date = reading_date(window.zone, readings[i].logged_at_ms)?
+        let day_sum = 0.0
+        let day_refs: Vec<i64> = []
+        let day_refs_truncated = false
+        let j = i
+        while j < count {
+            if reading_date(window.zone, readings[j].logged_at_ms)? != date { break }
+            let reading = readings[j]
+            day_sum += reading.kg
+            if day_refs.len() < 100u64 {
+                day_refs.push(reading.id)
+            } else {
+                day_refs_truncated = true
+            }
+            j += 1
+        }
+        let day_count = j - i
+        let day_average = day_sum / day_count.to_f64()
+        daily.push(DailyWeight {
+            date: date.clone(),
+            average_kg: day_average,
+            count: day_count,
+            refs: day_refs,
+            refs_truncated: day_refs_truncated,
+        })
+        days_sum += day_average
+        days += 1
+        i = j
+    }
+    let average_kg: Option<f64> = .None
+    if days > 0u64 { average_kg = .Some(days_sum / days.to_f64()) }
+    Weekly {
+        count, days, average_kg, daily, first, last, change_kg, lowest, highest, refs,
+        refs_truncated,
+    }
+}
+
 pub fn validate_person(person: str) fails { Error } {
     if person.trim().is_empty() || person.trim() != person || person.contains("\0") {
         fail .InvalidPerson
@@ -125,6 +274,11 @@ pub layer Events: Weight needs { core.Sql } {
             .None
         }
         Page { items, next_cursor }
+    }
+
+    /// Weekly effective readings in the supplied reporting-zone window.
+    fn weekly(person: str, window: core.WeeklyWindow) -> Weekly fails { Error } {
+        weekly_result(person, window)?
     }
 }
 
@@ -200,6 +354,14 @@ pub layer Sqlite(path: str): Weight needs { std.sys.Fs, std.sys.Clock } fails { 
             provide { core.NativeSql(connection), Events } {
                 weight_begin(connection, mut poisoned, false)?
                 weight_finish(connection, mut poisoned, try Weight.list(person, cursor), false)?
+            }
+        }
+    }
+    fn weekly(person: str, window: core.WeeklyWindow) -> Weekly fails { Error } {
+        session.with { mut poisoned =>
+            provide { core.NativeSql(connection), Events } {
+                weight_begin(connection, mut poisoned, false)?
+                weight_finish(connection, mut poisoned, try Weight.weekly(person, window), false)?
             }
         }
     }

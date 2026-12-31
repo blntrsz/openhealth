@@ -1,0 +1,415 @@
+namespace core
+
+priv fn weekly_test_now() -> i64 fails { Medication.Error } {
+    Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+}
+
+priv fn weekly_test_clock_at(stamp: str) needs { std.sys.Clock.TestControl } fails { Medication.Error } {
+    let ns = Medication.validate_time(stamp)?
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.nanos(ns.to_u64()))
+}
+
+priv fn weekly_test_ingredient() -> Meal.Ingredient fails { std.json.Bad } {
+    std.json.decode<Meal.Ingredient>(r#"{"name":"Synthetic oats","nutrition":{"kcal":380,"protein":13,"carbs":66,"fat":7},"source":{"type":"llm_estimate"},"portions":[{"id":"spoon","name":"Spoon","grams":12}]}"#)?
+}
+
+priv fn weekly_test_meal_entry(eaten_at: str) -> Meal.Entry fails { std.json.Bad } {
+    std.json.decode<Meal.Entry>(r#"{"type":"breakfast","eatenAt":"__EATEN__","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":"100"}}]}"#.replace("__EATEN__", eaten_at))?
+}
+
+priv fn weekly_test_workout(day: str) -> Workout.Entry fails { std.json.Bad } {
+    std.json.decode<Workout.Entry>(r#"{"day":"__DAY__","kind":"strength","measurements":{"durationSeconds":1800},"efforts":[{"type":"strength","name":"Synthetic squat","sets":[{"reps":5,"load":{"type":"bodyweight"}}]}]}"#.replace("__DAY__", day))?
+}
+
+priv fn weekly_test_report() -> Lab.Report fails { std.json.Bad } {
+    std.json.decode<Lab.Report>(r#"{"laboratory":"Synthetic Lab","externalId":"weekly-r1","collectedAt":"2026-03-26T09:00:00+01:00","documentRef":"doc-1","observations":[{"id":"marker","biomarker":"synthetic-marker","source":{"label":"Synthetic marker","value":"5.4"},"value":{"type":"quantity","amount":"5.4","unit":"mmol/L"},"interpretation":"high"}]}"#)?
+}
+
+priv fn weekly_test_regimen() -> Medication.Regimen {
+    Medication.Regimen {
+        name: "Synthetic Med",
+        category: .Medicine,
+        strength: .Some("10 mg"),
+        source: .Prescribed,
+        dose: Medication.Dose { amount: decimal.Decimal.from_i64(1), unit: "tablet" },
+        schedule: .Daily { times: ["08:00"] },
+        starts_on: "2026-03-23",
+        ends_on: .Some("2026-03-29"),
+        time_zone: "UTC",
+    }
+}
+
+priv fn weekly_test_metric(metrics: Vec<Weekly.Metric>, key: str) -> Option<Weekly.Metric> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key { return .Some(metrics[i].clone()) }
+    }
+    .None
+}
+
+priv layer WeeklyTooLargeMedication: Medication {
+    fn set_regimen(person: str, request: str, id: Option<str>, revision: Option<i64>, regimen: Medication.Regimen) -> Medication.RegimenRecord fails { Medication.Error } { fail .InvalidInput }
+    fn end_regimen(person: str, request: str, id: str, revision: i64, ends_on: Option<str>) -> Medication.RegimenRecord fails { Medication.Error } { fail .InvalidInput }
+    fn regimens(person: str, status: str) -> Medication.RegimenList fails { Medication.Error } { fail .InvalidInput }
+    fn record_intake(person: str, request: str, occurrence_id: Option<str>, dose: Option<Medication.Dose>, occurred_at: str, standalone: Option<Medication.StandaloneIntake>) -> Medication.Record fails { Medication.Error } { fail .InvalidInput }
+    fn skip_dose(person: str, request: str, occurrence_id: str) -> Medication.Record fails { Medication.Error } { fail .InvalidInput }
+    fn correct_record(person: str, request: str, record_id: str, revision: i64, reason: Option<str>, replacement: Option<Medication.Replacement>) -> Medication.Record fails { Medication.Error } { fail .InvalidInput }
+    fn schedule(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.OccurrenceList fails { Medication.Error } { fail .InvalidInput }
+    fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error } { fail .InvalidInput }
+    fn adherence(person: str, from: str, to: str, regimen_id: Option<str>) -> Medication.Adherence fails { Medication.Error } { fail .InvalidInput }
+    fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } { fail .TooLarge }
+}
+
+test "weekly review validates defaults, ranges and comparison settings" {
+    let now = weekly_test_now()?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/w-review-defaults.db"), core.Meal.Sqlite("/w-review-defaults.db"), core.Lab.Sqlite("/w-review-defaults.db"), core.Medication.Sqlite("/w-review-defaults.db"), core.Workout.Sqlite("/w-review-defaults.db"), Weekly.Live(now) } {
+        let report = Weekly.review("p", "", "", "", "")?
+        assert report.period.week_start == "2026-03-30"
+        assert report.period.week_end_inclusive == "2026-04-05"
+        assert report.period.week_end_exclusive == "2026-04-06"
+        assert report.period.time_zone == "UTC"
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 1u64
+        assert report.period.through == "2026-03-30"
+        assert report.comparison == "previous_week"
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2026-03-23"
+        assert report.comparison_periods[0].week_end_inclusive == "2026-03-29"
+        assert report.comparison_periods[0].week_end_exclusive == "2026-03-30"
+        assert report.comparison_periods[0].status == "completed"
+        assert report.comparison_periods[0].elapsed_days == 1u64
+        assert report.comparison_periods[0].through == "2026-03-23"
+        assert report.trend.len() == 8u64
+        assert report.trend[7].week_start == "2026-03-30"
+        assert report.trend[7].partial
+        assert !report.trend[6].partial
+        assert report.calendar.len() == 7u64
+        assert report.calendar[0].date == "2026-03-30"
+        assert report.calendar[6].date == "2026-04-05"
+        assert report.domains.len() == 5u64
+        assert report.domains[0].domain == "weight"
+        assert report.metrics.len() > 0u64
+        let json = std.json.encode(report)
+        assert json.contains(r#""weekStart":"2026-03-30""#)
+        assert !json.contains("week_start")
+
+        let completed = Weekly.review("p", "2026-03-25", "Europe/Budapest", "previous_week", "")?
+        assert completed.period.week_start == "2026-03-23"
+        assert completed.period.week_end_inclusive == "2026-03-29"
+        assert completed.period.week_end_exclusive == "2026-03-30"
+        assert completed.period.status == "completed"
+        assert completed.period.elapsed_days == 7u64
+        assert completed.period.through == "2026-03-29"
+        assert completed.trend.len() == 8u64
+        assert !completed.trend[7].partial
+
+        let selected = Weekly.review("p", "2026-03-25", "Europe/Budapest", "selected_week", "2026-03-16")?
+        assert selected.comparison == "selected_week"
+        assert selected.comparison_periods.len() == 1u64
+        assert selected.comparison_periods[0].week_start == "2026-03-16"
+        assert selected.comparison_periods[0].week_end_exclusive == "2026-03-23"
+        assert selected.comparison_periods[0].status == "completed"
+        assert selected.comparison_periods[0].elapsed_days == 7u64
+        assert selected.comparison_periods[0].through == "2026-03-22"
+
+        assert (try Weekly.review("p", "2026-03-25", "Europe/Budapest", "selected_week", "2026-03-23")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "2026-03-25", "Europe/Budapest", "selected_week", "2026-03-24")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "2026-03-25", "Europe/Budapest", "selected_week", "2026-03-30")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "2026-03-25", "Europe/Budapest", "selected_week", "2026-04-06")) is .Err(.InvalidComparison)
+
+        assert (try Weekly.review(" ", "", "", "", "")) is .Err(.InvalidPerson)
+        assert (try Weekly.review(" p", "", "", "", "")) is .Err(.InvalidPerson)
+        assert (try Weekly.review("p", "2026-02-30", "", "", "")) is .Err(.InvalidDate)
+        assert (try Weekly.review("p", "2099-12-28", "", "", "")) is .Err(.InvalidDate)
+        assert (try Weekly.review("p", "", "Europe/Nowhere", "", "")) is .Err(.InvalidTimeZone)
+        assert (try Weekly.review("p", "", "", "last_year", "")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "", "", "selected_week", "")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "", "", "selected_week", "bad")) is .Err(.InvalidDate)
+    }
+}
+
+test "weekly review current Sunday stays in progress and reports full week bounds" {
+    let sunday_now = Medication.resolve_local("Europe/Budapest", "2026-03-29", "23:59")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/w-review-sunday.db"), core.Meal.Sqlite("/w-review-sunday.db"), core.Lab.Sqlite("/w-review-sunday.db"), core.Medication.Sqlite("/w-review-sunday.db"), core.Workout.Sqlite("/w-review-sunday.db"), Weekly.Live(sunday_now) } {
+        let report = Weekly.review("p", "2026-03-25", "Europe/Budapest", "previous_week", "")?
+        assert report.period.week_start == "2026-03-23"
+        assert report.period.week_end_inclusive == "2026-03-29"
+        assert report.period.week_end_exclusive == "2026-03-30"
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 7u64
+        assert report.period.through == "2026-03-29"
+    }
+}
+
+test "weekly review handles future, sparse and lower-bound unavailable comparisons" {
+    let now = weekly_test_now()?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/w-review-future.db"), core.Meal.Sqlite("/w-review-future.db"), core.Lab.Sqlite("/w-review-future.db"), core.Medication.Sqlite("/w-review-future.db"), core.Workout.Sqlite("/w-review-future.db"), Weekly.Live(now) } {
+        let future = Weekly.review("p", "2026-04-06", "UTC", "previous_week", "")?
+        assert future.period.status == "future"
+        assert future.period.elapsed_days == 0u64
+        assert future.comparison_periods.is_empty()
+        assert future.metrics.is_empty()
+        assert future.highlights.is_empty()
+        assert future.trend.len() == 8u64
+        assert !future.trend[7].partial
+        assert future.calendar.len() == 7u64
+        assert future.calendar[0].weight == "future"
+        assert future.domains.len() == 5u64
+        assert future.domains[0].status == "future"
+        assert future.errors.is_empty()
+
+        let sparse = Weekly.review("p", "2026-03-25", "UTC", "previous_four_weeks", "")?
+        assert sparse.period.status == "completed"
+        assert sparse.comparison_periods.len() == 4u64
+        assert sparse.comparison_periods[0].week_start == "2026-03-16"
+        assert sparse.comparison_periods[3].week_start == "2026-02-23"
+        for metric in sparse.metrics {
+            assert metric.change.is_none()
+        }
+        let .Some(sparse_avg) = weekly_test_metric(sparse.metrics, "averageKg") else { assert false; return }
+        assert sparse_avg.previous.is_none()
+        assert sparse_avg.reason == .Some("no_measurements")
+    }
+
+    let lower_now = Medication.resolve_local("UTC", "2007-01-10", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/w-review-lower.db"), core.Meal.Sqlite("/w-review-lower.db"), core.Lab.Sqlite("/w-review-lower.db"), core.Medication.Sqlite("/w-review-lower.db"), core.Workout.Sqlite("/w-review-lower.db"), Weekly.Live(lower_now) } {
+        let lower = Weekly.review("p", "2007-01-01", "UTC", "previous_week", "")?
+        assert lower.period.week_start == "2007-01-01"
+        assert lower.period.week_end_inclusive == "2007-01-07"
+        assert lower.period.week_end_exclusive == "2007-01-08"
+        assert lower.comparison_periods.is_empty()
+        assert lower.trend.len() == 8u64
+        assert lower.trend[0].week_start == "2006-11-13"
+        assert lower.trend[0].average_kg.is_none()
+        assert lower.trend[7].week_start == "2007-01-01"
+        assert !lower.trend[0].partial && !lower.trend[7].partial
+
+        let four = Weekly.review("p", "2007-01-01", "UTC", "previous_four_weeks", "")?
+        assert four.comparison_periods.is_empty()
+        assert four.errors.is_empty()
+    }
+}
+
+test "weekly review composes all five domains, comparisons and weight-only trend" {
+    let now = weekly_test_now()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/w-review-full.db"), core.Meal.Sqlite("/w-review-full.db"), core.Lab.Sqlite("/w-review-full.db"), core.Medication.Sqlite("/w-review-full.db"), core.Workout.Sqlite("/w-review-full.db"), Weekly.Live(now) } {
+        weekly_test_clock_at("2026-03-16T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        weekly_test_clock_at("2026-03-23T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        weekly_test_clock_at("2026-03-23T20:00:00Z")?
+        let _ = core.weight.Weight.log("p", 72.0)?
+        weekly_test_clock_at("2026-03-25T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+
+        let ingredient = weekly_test_ingredient()?
+        let _ = Meal.write("p", "ingredient", .Ingredient { previous: .None, ingredient })?
+        let _ = Meal.write("p", "meal-selected", .Log { previous: .None, entry: weekly_test_meal_entry("2026-03-24T08:00:00Z")? })?
+        let _ = Meal.write("p", "meal-prev", .Log { previous: .None, entry: weekly_test_meal_entry("2026-03-17T08:00:00Z")? })?
+
+        let _ = Workout.write("p", "workout-selected", .Log { workout: weekly_test_workout("2026-03-25")? })?
+        let _ = Workout.write("p", "workout-prev", .Log { workout: weekly_test_workout("2026-03-17")? })?
+
+        let _ = Medication.set_regimen("p", "regimen", .None, .None, weekly_test_regimen())?
+        let _ = Medication.record_intake("p", "intake", .Some("1:2026-03-24:08:00"), .None, "2026-03-24T08:05:00Z", .None)?
+        let _ = Lab.log("p", weekly_test_report()?)?
+
+        let report = Weekly.review("p", "2026-03-24", "UTC", "previous_four_weeks", "")?
+        assert report.period.status == "completed"
+        assert report.comparison_periods.len() == 4u64
+        let weight_opt = report.weight.clone()
+        let .Some(weight) = weight_opt else { assert false; return }
+        assert weight.count == 3u64
+        assert weight.days == 2u64
+        assert weight.average_kg == .Some(70.5)
+        let nutrition_opt = report.nutrition.clone()
+        let .Some(nutrition) = nutrition_opt else { assert false; return }
+        assert nutrition.meals == 1u64
+        assert nutrition.days == 1u64
+        let workout_opt = report.workouts.clone()
+        let .Some(workouts) = workout_opt else { assert false; return }
+        assert workouts.sessions == 1u64
+        assert workouts.duration_seconds == .Some(1800.0)
+        let medication_opt = report.medications.clone()
+        let .Some(medications) = medication_opt else { assert false; return }
+        assert medications.expected == 7u64
+        assert medications.taken == 1u64
+        assert medications.unlogged == 6u64
+        let lab_opt = report.labs.clone()
+        let .Some(labs) = lab_opt else { assert false; return }
+        assert labs.count == 1u64
+        assert labs.observations == 1u64
+        assert labs.flagged == 1u64
+        assert report.errors.is_empty()
+
+        let .Some(avg) = weekly_test_metric(report.metrics, "averageKg") else { assert false; return }
+        assert avg.current == .Some(70.5)
+        assert avg.previous == .Some(70.0)
+        assert avg.change == .Some(0.5)
+        assert avg.relative_percent.is_none()
+        assert avg.contributing_weeks == 1u64
+
+        assert report.trend.len() == 8u64
+        assert report.trend[0].week_start == "2026-02-02"
+        assert report.trend[7].week_start == "2026-03-23"
+        assert report.trend[7].average_kg == .Some(70.5)
+        assert report.trend[7].average_kcal == .Some(380.0)
+        assert report.trend[7].average_protein == .Some(13.0)
+        assert report.trend[7].sessions == 1u64
+        assert report.trend[7].nutrition_days == 1u64
+        assert report.trend[7].workout_days == 1u64
+        assert report.trend[6].average_kcal == .Some(380.0)
+        assert report.trend[6].average_protein == .Some(13.0)
+        assert report.trend[6].sessions == 1u64
+        assert report.trend[6].nutrition_days == 1u64
+        assert report.trend[6].workout_days == 1u64
+        assert report.trend[0].average_kcal.is_none()
+        assert report.trend[0].average_protein.is_none()
+        assert report.trend[0].sessions == 0u64
+        assert report.trend[0].nutrition_days == 0u64
+        assert report.trend[0].workout_days == 0u64
+        assert !report.trend[7].partial
+        assert report.calendar.len() == 7u64 && report.domains.len() == 5u64
+        assert report.calendar[0].date == "2026-03-23"
+        assert report.calendar[0].weight == "recorded"
+        assert report.domains[0].status == "available"
+        assert report.domains[1].status == "available"
+        assert report.domains[2].status == "available"
+        assert report.domains[3].status == "available"
+        assert report.domains[4].status == "available"
+
+        let selected = Weekly.review("p", "2026-03-24", "UTC", "selected_week", "2026-03-16")?
+        assert selected.comparison_periods.len() == 1u64
+        assert selected.comparison_periods[0].week_start == "2026-03-16"
+        let .Some(selected_avg) = weekly_test_metric(selected.metrics, "averageKg") else { assert false; return }
+        assert selected_avg.previous == .Some(70.0)
+    }
+}
+
+test "weekly review keeps other domains on partial TooLarge failure" {
+    let now = weekly_test_now()?
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/w-review-partial.db"), core.Meal.Sqlite("/w-review-partial.db"), core.Lab.Sqlite("/w-review-partial.db"), WeeklyTooLargeMedication, core.Workout.Sqlite("/w-review-partial.db"), Weekly.Live(now) } {
+        weekly_test_clock_at("2026-03-24T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        let report = Weekly.review("p", "2026-03-24", "UTC", "previous_week", "")?
+        assert report.weight is .Some(_)
+        assert report.medications is .None
+        assert report.nutrition is .Some(_)
+        assert report.workouts is .Some(_)
+        assert report.labs is .Some(_)
+        assert report.errors.len() == 1u64
+        assert report.errors[0] == "medication.TooLarge"
+        assert report.domains.len() == 5u64
+        assert report.domains[3].domain == "medications"
+        assert report.domains[3].status == "incomplete"
+        assert report.domains[3].reason == .Some("TooLarge")
+        let .Some(adherence) = weekly_test_metric(report.metrics, "adherence") else { assert false; return }
+        assert adherence.current.is_none()
+        assert adherence.reason == .Some("unavailable")
+    }
+}
+
+test "weekly review selected_week requires prior week and preserves elapsed partial" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/w-review-selected-week.db"), core.Meal.Sqlite("/w-review-selected-week.db"), core.Lab.Sqlite("/w-review-selected-week.db"), core.Medication.Sqlite("/w-review-selected-week.db"), core.Workout.Sqlite("/w-review-selected-week.db"), Weekly.Live(now) } {
+        weekly_test_clock_at("2026-03-25T10:00:00Z")?
+        let regimen = Medication.Regimen {
+            name: "Synthetic Selected Prior",
+            category: .Medicine,
+            strength: .Some("10 mg"),
+            source: .Prescribed,
+            dose: Medication.Dose { amount: decimal.Decimal.from_i64(1), unit: "tablet" },
+            schedule: .Daily { times: ["08:00"] },
+            starts_on: "2026-03-09",
+            ends_on: .None,
+            time_zone: "UTC",
+        }
+        let _ = Medication.set_regimen("p", "selected-prior", .None, .None, regimen)?
+
+        let selected = Weekly.review("p", "2026-03-25", "UTC", "previous_week", "")?
+        assert selected.period.status == "in_progress"
+        assert selected.period.elapsed_days == 3u64
+
+        let report = Weekly.review("p", "2026-03-23", "UTC", "selected_week", "2026-03-10")?
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 3u64
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2026-03-09"
+        assert report.comparison_periods[0].week_end_inclusive == "2026-03-15"
+        assert report.comparison_periods[0].week_end_exclusive == "2026-03-16"
+        assert report.comparison_periods[0].elapsed_days == 3u64
+        assert report.comparison_periods[0].through == "2026-03-11"
+        assert report.comparison_periods[0].status == "completed"
+        let .Some(expected) = weekly_test_metric(report.metrics, "medicationExpected") else { assert false; return }
+        assert expected.current == .Some(3.0)
+        assert expected.previous == .Some(3.0)
+        assert expected.change.is_none()
+        let .Some(upcoming) = weekly_test_metric(report.metrics, "medicationUpcoming") else { assert false; return }
+        assert upcoming.current == .Some(4.0)
+        assert upcoming.previous == .Some(4.0)
+        let .Some(medications) = report.medications.clone() else { assert false; return }
+        assert medications.expected == 3u64
+        assert medications.upcoming == 4u64
+
+        assert (try Weekly.review("p", "2026-03-23", "UTC", "selected_week", "2026-03-23")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "2026-03-23", "UTC", "selected_week", "2026-03-30")) is .Err(.InvalidComparison)
+    }
+}
+
+test "weekly review trend uses full completed historical weeks" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/w-review-trend-full.db"), core.Meal.Sqlite("/w-review-trend-full.db"), core.Lab.Sqlite("/w-review-trend-full.db"), core.Medication.Sqlite("/w-review-trend-full.db"), core.Workout.Sqlite("/w-review-trend-full.db"), Weekly.Live(now) } {
+        weekly_test_clock_at("2026-03-16T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        weekly_test_clock_at("2026-03-19T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 80.0)?
+        weekly_test_clock_at("2026-03-23T08:00:00Z")?
+        let _ = core.weight.Weight.log("p", 60.0)?
+        let ingredient = weekly_test_ingredient()?
+        let _ = Meal.write("p", "trend-food", .Ingredient { previous: .None, ingredient })?
+        let _ = Meal.write("p", "trend-meal-mon", .Log { previous: .None, entry: weekly_test_meal_entry("2026-03-16T12:00:00Z")? })?
+        let _ = Meal.write("p", "trend-meal-thu", .Log { previous: .None, entry: weekly_test_meal_entry("2026-03-19T12:00:00Z")? })?
+        let _ = Meal.write("p", "trend-meal-cur", .Log { previous: .None, entry: weekly_test_meal_entry("2026-03-23T12:00:00Z")? })?
+        let _ = Workout.write("p", "trend-w-mon", .Log { workout: weekly_test_workout("2026-03-16")? })?
+        let _ = Workout.write("p", "trend-w-thu", .Log { workout: weekly_test_workout("2026-03-19")? })?
+        let _ = Workout.write("p", "trend-w-cur", .Log { workout: weekly_test_workout("2026-03-23")? })?
+
+        let report = Weekly.review("p", "2026-03-23", "UTC", "previous_week", "")?
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 3u64
+        assert report.period.through == "2026-03-25"
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2026-03-16"
+        assert report.comparison_periods[0].elapsed_days == 3u64
+        assert report.comparison_periods[0].through == "2026-03-18"
+
+        let .Some(avg_kg) = weekly_test_metric(report.metrics, "averageKg") else { assert false; return }
+        assert avg_kg.current == .Some(60.0)
+        assert avg_kg.previous == .Some(70.0)
+        assert avg_kg.change == .Some(-10.0)
+
+        assert report.trend.len() == 8u64
+        let prev = report.trend[6]
+        assert prev.week_start == "2026-03-16"
+        assert prev.partial == false
+        assert prev.average_kg == .Some(75.0)
+        assert prev.days == 2u64
+        assert prev.count == 2u64
+        assert prev.average_kcal == .Some(380.0)
+        assert prev.average_protein == .Some(13.0)
+        assert prev.nutrition_days == 2u64
+        assert prev.sessions == 2u64
+        assert prev.workout_days == 2u64
+        let current = report.trend[7]
+        assert current.week_start == "2026-03-23"
+        assert current.partial
+        assert current.average_kg == .Some(60.0)
+        assert current.days == 1u64
+        assert current.count == 1u64
+        assert current.average_kcal == .Some(380.0)
+        assert current.average_protein == .Some(13.0)
+        assert current.nutrition_days == 1u64
+        assert current.sessions == 1u64
+        assert current.workout_days == 1u64
+    }
+}

@@ -41,6 +41,7 @@ priv fn new_session(t: i18n.Labels) -> mcp.Session fails { mcp.Error } {
     add_meal_tools(t, mut tools)?
     add_medication_tools(t, mut tools)?
     add_workout_tools(t, mut tools)?
+    add_weekly_tools(t, mut tools)?
     let catalog = mcp.Catalog.new(tools: move tools)?
     mcp.Session.new(mcp.Session.Config.new("openhealth", SERVER_VERSION.clone()), move catalog)?
 }
@@ -51,7 +52,11 @@ priv fn structured(move raw: str) -> mcp.Tool.Result fails { mcp.Error } {
 }
 
 priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call, t: i18n.Labels)
-    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } {
+    needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout, core.Weekly } {
+    if call.name == "weekly_review" {
+        let _ = session.reply_tool(call.id, handle_weekly(call, t))
+        return
+    }
     if call.name == "record_workout" || call.name == "correct_workout" || call.name == "retract_workout" || call.name == "list_workouts" || call.name == "workout_history" {
         let _ = session.reply_tool(call.id, handle_workout(call, t))
         return

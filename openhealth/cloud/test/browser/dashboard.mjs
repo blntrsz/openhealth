@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { chromium } from "playwright-core";
 
@@ -397,6 +397,7 @@ test("mobile hides section navigation while desktop keeps it", async (t) => {
     ),
     [
       ["#overview", "Overview"],
+      ["#weekly", "Weekly review"],
       ["#weight", "Weight"],
       ["#meals", "Meals"],
       ["#labs", "Lab results"],
@@ -973,4 +974,249 @@ test("cloud dashboard daily workout diary covers EN/HU, narrow/wide, empty and f
   });
   assert.equal(wideHuLayout.fits, true);
   assert.ok(wideHuLayout.width > 400);
+});
+
+test("cloud dashboard weekly review uses authenticated weekly API states, navigation and Hungarian copy", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  t.after(() => browser.close());
+  const { sampleWeekly } = await import(new URL("../../../apps/web/public/sample.js", import.meta.url).href);
+  const fixedShift = (days, now = false) => {
+    const base = now ? "2026-12-30" : "2026-12-21";
+    const date = new Date(base + "T00:00:00Z");
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  };
+  const build = (query) => {
+    const report = sampleWeekly(query.date || "", fixedShift, (key) => key, {
+      timeZone: query.timeZone || "UTC",
+      comparison: query.comparison || "previous_week",
+      comparisonDate: query.comparisonDate || "",
+    });
+    return report;
+  };
+  const calls = [];
+  let mode = "ok";
+  let language = "en";
+  const origin = "https://dashboard.example.test";
+  const context = await browser.newContext({
+    reducedMotion: "reduce",
+    viewport: { width: 375, height: 760 },
+    timezoneId: "Europe/Budapest",
+  });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10000);
+  await context.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language } });
+    if (url.pathname === "/api/account") {
+      return route.fulfill({
+        json: { auth: "openhealth", status: "active", email: "weekly-cloud@example.test" },
+      });
+    }
+    if (url.pathname === "/api/view") {
+      const query = request.postDataJSON();
+      calls.push(query);
+      if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+      if (query.view === "weekly") {
+        if (mode === "invalid") return route.fulfill({ status: 400, json: { error: "InvalidDate" } });
+        if (mode === "failed") return route.fulfill({ status: 500, json: { error: "Storage" } });
+        const report = build(query);
+        if (mode === "partial") {
+          const partial = {
+            ...report,
+            nutrition: null,
+            errors: ["meal.TooLarge"],
+            domains: report.domains.map((item) =>
+              item.domain === "nutrition" ? { domain: "nutrition", status: "unavailable", reason: "TooLarge" } : item,
+            ),
+            calendar: report.calendar.map((day) => ({ ...day, nutrition: "unavailable" })),
+          };
+          return route.fulfill({ json: partial });
+        }
+        return route.fulfill({ json: report });
+      }
+      if (query.view === "summary") return route.fulfill({ json: { total: null } });
+      if (query.view === "medicationAdherence") {
+        return route.fulfill({
+          json: {
+            from: "2026-11-30",
+            to: "2026-12-29",
+            expected: 0,
+            taken: 0,
+            skipped: 0,
+            unlogged: 0,
+            recordedAdherencePercent: null,
+            currentStreak: 0,
+            longestStreak: 0,
+            courses: [],
+          },
+        });
+      }
+      if (query.view === "medicationHistory") return route.fulfill({ json: { items: [], nextCursor: null } });
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    }
+    const allowed = {
+      "/": "index.html",
+      "/app.js": "app.js",
+      "/labels.js": "labels.js",
+      "/app.css": "app.css",
+      "/sample.js": "sample.js",
+    };
+    const file = allowed[url.pathname];
+    if (!file) return route.abort();
+    const extension = file.split(".").pop();
+    const contentType =
+      extension === "js"
+        ? "text/javascript; charset=utf-8"
+        : extension === "css"
+          ? "text/css; charset=utf-8"
+          : "text/html; charset=utf-8";
+    return route.fulfill({
+      path: fileURLToPath(new URL(`../../../apps/web/public/${file}`, import.meta.url)),
+      contentType,
+    });
+  });
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date("2026-12-30T12:00:00Z") });
+  await page.goto(origin + "/#overview");
+  const summary = page.locator("#weekly-summary");
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /Dec 28, 2026 – Jan 3, 2027/);
+  assert.match(await summary.innerText(), /In progress/);
+  assert.equal(
+    await summary.getByRole("link", { name: /Open weekly review/ }).getAttribute("href"),
+    "#weekly",
+  );
+  assert.equal(
+    calls.some(
+      (query) =>
+        query.view === "weekly" &&
+        query.timeZone === "Europe/Budapest" &&
+        query.comparison === "previous_week" &&
+        !("date" in query),
+    ),
+    true,
+  );
+
+  await summary.getByRole("link", { name: /Open weekly review/ }).click();
+  await page.locator("#weekly-weight").waitFor();
+  assert.match(await page.locator("#weeklyTitle").innerText(), /Dec 28, 2026 – Jan 3, 2027/);
+  assert.equal(await page.locator("#weekly-labs.compact").count(), 1);
+
+  await page.locator("[data-weekly-prev]").click();
+  await page.waitForURL(/#weekly\/2026-12-21$/);
+  await page.waitForFunction(() => document.querySelector("#weeklyTitle")?.textContent.includes("Dec 21"));
+  assert.equal(await page.locator(".weeklyMasthead .badge").first().innerText(), "Completed");
+  assert.match(await page.locator("#weekly-labs").innerText(), /Sample laboratory/);
+  assert.equal(await page.locator('#weekly-weight [data-weekly-chart="weight-daily"] svg').count(), 1);
+  assert.equal(
+    calls.some(
+      (query) =>
+        query.view === "weekly" &&
+        query.date === "2026-12-21" &&
+        query.timeZone === "Europe/Budapest" &&
+        query.comparison === "previous_week",
+    ),
+    true,
+  );
+
+  await page.locator('[data-weekly-comparison="previous_four_weeks"]').click();
+  await page.waitForURL(/#weekly\/2026-12-21\?comparison=previous_four_weeks$/);
+  await page.waitForFunction(() => document.querySelectorAll(".comparisonPeriod").length === 4);
+  assert.equal(
+    calls.some((query) => query.view === "weekly" && query.comparison === "previous_four_weeks"),
+    true,
+  );
+
+  await page.locator('[data-weekly-comparison="selected_week"]').click();
+  await page.waitForURL(/#weekly\/2026-12-21\?comparison=selected_week&comparisonDate=2026-12-14$/);
+  await page.locator("[data-comparison-date]").waitFor();
+  assert.equal(
+    calls.some(
+      (query) =>
+        query.view === "weekly" &&
+        query.comparison === "selected_week" &&
+        query.comparisonDate === "2026-12-14",
+    ),
+    true,
+  );
+
+  mode = "invalid";
+  await page.locator("#refresh").click();
+  const errorCard = page.locator(".weeklyErrorCard");
+  await errorCard.waitFor();
+  assert.equal(await errorCard.getAttribute("role"), "alert");
+  assert.match(await errorCard.innerText(), /This week or comparison selection is outside the supported range/);
+  mode = "failed";
+  await errorCard.getByRole("button", { name: "Try again" }).click();
+  await page.getByText("Unable to load the weekly review. Check the connection and try again.").waitFor();
+  mode = "partial";
+  await errorCard.getByRole("button", { name: "Try again" }).click();
+  await page.locator("#weekly-weight").waitFor();
+  assert.match(
+    await page.locator("#weekly-nutrition").innerText(),
+    /Nutrition summary is unavailable for this week: Too large to summarize/,
+  );
+  assert.equal(await page.locator("#weekly-workouts").count(), 1);
+  assert.equal(await page.locator("#weekly-calendar").count(), 1);
+
+  const hun = await browser.newContext({
+    reducedMotion: "reduce",
+    viewport: { width: 375, height: 760 },
+    timezoneId: "UTC",
+  });
+  t.after(() => hun.close());
+  hun.setDefaultTimeout(10000);
+  language = "hu";
+  await hun.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/language") return route.fulfill({ json: { language: "hu" } });
+    if (url.pathname === "/api/account") {
+      return route.fulfill({ json: { auth: "openhealth", status: "active", email: "weekly-hu@example.test" } });
+    }
+    if (url.pathname === "/api/view") {
+      const query = request.postDataJSON();
+      if (query.view === "settings") return route.fulfill({ json: { connected: true } });
+      if (query.view === "weekly") return route.fulfill({ json: build(query) });
+      if (query.view === "summary") return route.fulfill({ json: { total: null } });
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    }
+    const allowed = {
+      "/": "index.html",
+      "/app.js": "app.js",
+      "/labels.js": "labels.js",
+      "/app.css": "app.css",
+      "/sample.js": "sample.js",
+    };
+    const file = allowed[url.pathname];
+    if (!file) return route.abort();
+    const extension = file.split(".").pop();
+    const contentType =
+      extension === "js"
+        ? "text/javascript; charset=utf-8"
+        : extension === "css"
+          ? "text/css; charset=utf-8"
+          : "text/html; charset=utf-8";
+    return route.fulfill({
+      path: fileURLToPath(new URL(`../../../apps/web/public/${file}`, import.meta.url)),
+      contentType,
+    });
+  });
+  const huPage = await hun.newPage();
+  await huPage.clock.install({ time: new Date("2026-12-30T12:00:00Z") });
+  await huPage.goto(origin + "/#weekly/2026-12-21");
+  await huPage.locator("#weekly-weight").waitFor();
+  const huText = await huPage.locator("#content").textContent();
+  assert.match(huText, /Heti áttekintés/);
+  assert.match(huText, /Kiemelések/);
+  assert.match(huText, /Egy pillantásra/);
+  assert.match(huText, /Heti aktivitási naptár/);
+  assert.match(huText, /Történeti összehasonlítás és trend/);
+  assert.match(huText, /Befejezve/);
+  assert.equal(huText.includes("Historical comparison and trend"), false);
+  assert.equal(huText.includes("Open weekly review"), false);
 });

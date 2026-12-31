@@ -1,0 +1,913 @@
+namespace core
+
+priv fn comparison_test_weight(count: u64, days: u64, average: Option<f64>) -> weight.Weekly {
+    weight.Weekly {
+        count,
+        days,
+        average_kg: average,
+        daily: [],
+        first: .None,
+        last: .None,
+        change_kg: .None,
+        lowest: .None,
+        highest: .None,
+        refs: [],
+        refs_truncated: false,
+    }
+}
+
+priv fn comparison_test_nutrition(meals: u64, days: u64, kcal: Option<f64>, protein: Option<f64>, carbs: Option<f64>, fat: Option<f64>) -> Meal.Weekly {
+    Meal.Weekly {
+        meals,
+        days,
+        elapsed_days: days,
+        total: .None,
+        estimated: false,
+        average_kcal: kcal,
+        average_protein: protein,
+        average_carbs: carbs,
+        average_fat: fat,
+        calendar_average_kcal: .None,
+        calendar_average_protein: .None,
+        calendar_average_carbs: .None,
+        calendar_average_fat: .None,
+        macros: .None,
+        frequencies: [],
+        daily: [],
+        refs: [],
+        refs_truncated: false,
+    }
+}
+
+priv fn comparison_test_workouts(sessions: u64, days: u64, duration: Option<f64>, known_durations: u64, distance: Option<f64>, known_distances: u64) -> Workout.Weekly {
+    let average_duration: Option<f64> = .None
+    if known_durations > 0u64 {
+        if duration is .Some(total) {
+            average_duration = .Some(total / known_durations.to_f64())
+        }
+    }
+    Workout.Weekly {
+        sessions,
+        days,
+        duration_seconds: duration,
+        known_durations,
+        average_duration_seconds: average_duration,
+        distance_m: distance,
+        known_distances,
+        kinds: Workout.KindCounts { simple: 0u64, strength: sessions, cardio: 0u64, mixed: 0u64 },
+        efforts: Workout.EffortCounts { simple: 0u64, strength: 0u64, cardio: 0u64 },
+        sets: 0u64,
+        sets_with_reps: 0u64,
+        reps: 0u64,
+        loads: Workout.LoadCounts { bodyweight: 0u64, external: 0u64, added: 0u64, assisted: 0u64 },
+        frequencies: [],
+        daily: [],
+        timeline: [],
+        refs: [],
+    }
+}
+
+priv fn comparison_test_regimen(id: str, expected: u64, taken: u64, skipped: u64) -> Medication.WeeklyRegimen {
+    let unlogged = if expected >= taken + skipped { expected - taken - skipped } else { 0u64 }
+    let adherence: Option<f64> = if expected > 0u64 && taken <= expected {
+        .Some((taken.to_f64() / expected.to_f64()) * 100.0)
+    } else { .None }
+    Medication.WeeklyRegimen {
+        id: id.clone(),
+        revision: 1i64,
+        name: "Synthetic",
+        category: .Medicine,
+        strength: .None,
+        source: .SelfDirected,
+        dose: Medication.Dose { amount: decimal.Decimal.from_i64(1), unit: "tablet" },
+        schedule: .Daily { times: ["08:00"] },
+        starts_on: "2026-03-01",
+        ends_on: .None,
+        time_zone: "UTC",
+        status: "active",
+        expected,
+        taken,
+        skipped,
+        unlogged,
+        upcoming: 0u64,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: 0u64,
+        adherence,
+        adherence_percent: .None,
+        progress: Medication.CourseProgress {
+            total_expected: .None,
+            elapsed_expected: expected,
+            taken,
+            skipped,
+            unlogged,
+            remaining: .None,
+            recorded_adherence_percent: .None,
+        },
+        started_this_week: false,
+        completed_this_week: false,
+    }
+}
+
+priv fn comparison_test_medications(regimens: Vec<Medication.WeeklyRegimen>) -> Medication.Weekly {
+    let expected = 0u64
+    let taken = 0u64
+    let skipped = 0u64
+    let unlogged = 0u64
+    for i in 0..regimens.len() {
+        expected += regimens[i].expected
+        taken += regimens[i].taken
+        skipped += regimens[i].skipped
+        unlogged += regimens[i].unlogged
+    }
+    let adherence: Option<f64> = if expected > 0u64 && taken <= expected {
+        .Some((taken.to_f64() / expected.to_f64()) * 100.0)
+    } else { .None }
+    Medication.Weekly {
+        from: "2026-03-23",
+        to: "2026-03-29",
+        expected,
+        taken,
+        skipped,
+        unlogged,
+        upcoming: 0u64,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: 0u64,
+        adherence,
+        adherence_percent: .None,
+        courses_started: [],
+        courses_completed: [],
+        regimens: regimens.clone(),
+        daily: [],
+    }
+}
+
+priv fn comparison_test_labs(count: u64, observations: u64, flagged: u64) -> Lab.Weekly {
+    Lab.Weekly {
+        count,
+        observations,
+        flagged,
+        reports: [],
+        changes: [],
+    }
+}
+
+priv fn comparison_test_data(weight: Option<weight.Weekly>, nutrition: Option<Meal.Weekly>, workouts: Option<Workout.Weekly>, medications: Option<Medication.Weekly>, labs: Option<Lab.Weekly>) -> Weekly.Data {
+    Weekly.Data { weight: weight.clone(), nutrition: nutrition.clone(), workouts: workouts.clone(), medications: medications.clone(), labs: labs.clone(), errors: [] }
+}
+
+priv fn comparison_test_find(metrics: Vec<Weekly.Metric>, key: str) -> Option<Weekly.Metric> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key {
+            return .Some(Weekly.Metric {
+                key: metrics[i].key.clone(),
+                current: metrics[i].current,
+                previous: metrics[i].previous,
+                change: metrics[i].change,
+                relative_percent: metrics[i].relative_percent,
+                contributing_weeks: metrics[i].contributing_weeks,
+                coverage: metrics[i].coverage,
+                sample_size: metrics[i].sample_size,
+                common_regimens: metrics[i].common_regimens,
+                reason: metrics[i].reason.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn comparison_test_highlight(highlights: Vec<Weekly.Highlight>, code: str) -> Option<Weekly.Highlight> {
+    for i in 0..highlights.len() {
+        if highlights[i].code == code {
+            return .Some(highlights[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn comparison_test_fact_count(facts: Vec<Weekly.Fact>, key: str) -> Option<u64> {
+    for i in 0..facts.len() {
+        if facts[i].key == key { return .Some(facts[i].count) }
+    }
+    .None
+}
+
+priv fn comparison_test_fact_value(facts: Vec<Weekly.Fact>, key: str) -> Option<f64> {
+    for i in 0..facts.len() {
+        if facts[i].key == key { return facts[i].value }
+    }
+    .None
+}
+
+priv fn comparison_test_close(actual: Option<f64>, expected: f64) -> bool {
+    match actual {
+        .Some(value) => std.f64.abs(value - expected) < 0.001
+        .None => false
+    }
+}
+
+priv fn comparison_test_complete_pair() -> (Weekly.Data, Weekly.Data) {
+    let current_weight = comparison_test_weight(5u64, 4u64, .Some(70.0))
+    let current_nutrition = comparison_test_nutrition(6u64, 4u64, .Some(1400.0), .Some(130.0), .Some(150.0), .Some(45.0))
+    let current_workouts = comparison_test_workouts(3u64, 3u64, .Some(4200.0), 2u64, .Some(5000.0), 1u64)
+    let current_meds = comparison_test_medications([
+        comparison_test_regimen("A", 7u64, 6u64, 0u64),
+        comparison_test_regimen("B", 4u64, 3u64, 1u64),
+    ])
+    let current_labs = comparison_test_labs(1u64, 2u64, 1u64)
+    let current = comparison_test_data(.Some(current_weight), .Some(current_nutrition), .Some(current_workouts), .Some(current_meds), .Some(current_labs))
+
+    let previous_weight = comparison_test_weight(4u64, 4u64, .Some(70.5))
+    let previous_nutrition = comparison_test_nutrition(5u64, 3u64, .Some(1600.0), .Some(112.0), .Some(150.0), .Some(45.0))
+    let previous_workouts = comparison_test_workouts(4u64, 4u64, .Some(5000.0), 4u64, .Some(5000.0), 4u64)
+    let previous_meds = comparison_test_medications([comparison_test_regimen("A", 7u64, 5u64, 0u64)])
+    let previous_labs = comparison_test_labs(0u64, 0u64, 0u64)
+    let previous = comparison_test_data(.Some(previous_weight), .Some(previous_nutrition), .Some(previous_workouts), .Some(previous_meds), .Some(previous_labs))
+    (current, previous)
+}
+
+test "weekly metrics computes complete domain comparisons and common regimen adherence" {
+    let (current, previous) = comparison_test_complete_pair()
+    let metrics = Weekly.metrics(current, [previous])
+    assert metrics.len() == 22u64
+
+    let .Some(weight) = comparison_test_find(metrics, "averageKg") else { assert false; return }
+    assert comparison_test_close(weight.current, 70.0)
+    assert comparison_test_close(weight.previous, 70.5)
+    assert comparison_test_close(weight.change, -0.5)
+    assert weight.relative_percent.is_none()
+    assert weight.contributing_weeks == 1u64
+    assert weight.coverage == 4u64
+    assert weight.sample_size == 5u64
+    assert weight.reason.is_none()
+
+    let .Some(kcal) = comparison_test_find(metrics, "averageKcal") else { assert false; return }
+    assert comparison_test_close(kcal.current, 1400.0)
+    assert comparison_test_close(kcal.previous, 1600.0)
+    assert comparison_test_close(kcal.change, -200.0)
+    assert comparison_test_close(kcal.relative_percent, -12.5)
+    assert kcal.coverage == 4u64
+    assert kcal.sample_size == 6u64
+
+    let .Some(protein) = comparison_test_find(metrics, "averageProtein") else { assert false; return }
+    assert comparison_test_close(protein.change, 18.0)
+    assert comparison_test_close(protein.relative_percent, (18.0 / 112.0) * 100.0)
+
+    let .Some(carbs) = comparison_test_find(metrics, "averageCarbs") else { assert false; return }
+    assert carbs.change.is_none()
+    assert carbs.relative_percent.is_none()
+
+    let .Some(sessions) = comparison_test_find(metrics, "sessions") else { assert false; return }
+    assert comparison_test_close(sessions.current, 3.0)
+    assert comparison_test_close(sessions.previous, 4.0)
+    assert comparison_test_close(sessions.change, -1.0)
+    assert comparison_test_close(sessions.relative_percent, -25.0)
+
+    let .Some(duration) = comparison_test_find(metrics, "durationSeconds") else { assert false; return }
+    assert comparison_test_close(duration.current, 4200.0)
+    assert comparison_test_close(duration.previous, 5000.0)
+    assert duration.change.is_none()
+    assert duration.reason is .Some("partial_duration")
+    assert duration.coverage == 2u64
+    assert duration.sample_size == 3u64
+
+    let .Some(adherence) = comparison_test_find(metrics, "adherence") else { assert false; return }
+    assert comparison_test_close(adherence.current, (6.0 / 7.0) * 100.0)
+    assert comparison_test_close(adherence.previous, (5.0 / 7.0) * 100.0)
+    assert comparison_test_close(adherence.change, ((6.0 / 7.0) - (5.0 / 7.0)) * 100.0)
+    assert adherence.relative_percent.is_none()
+    assert adherence.contributing_weeks == 1u64
+    assert adherence.common_regimens == 1u64
+    assert adherence.coverage == 7u64
+    assert adherence.sample_size == 6u64
+
+    let .Some(taken) = comparison_test_find(metrics, "medicationTaken") else { assert false; return }
+    assert comparison_test_close(taken.current, 9.0)
+    assert comparison_test_close(taken.previous, 5.0)
+    assert comparison_test_close(taken.change, 4.0)
+
+    let .Some(reports) = comparison_test_find(metrics, "reports") else { assert false; return }
+    assert comparison_test_close(reports.current, 1.0)
+    assert reports.previous.is_none()
+    assert reports.change.is_none()
+    assert reports.contributing_weeks == 0u64
+    assert reports.reason is .Some("no_comparable_baseline")
+}
+
+test "weekly highlights are deterministic, ordered and source traceable" {
+    let (current, previous) = comparison_test_complete_pair()
+    let metrics = Weekly.metrics(current, [previous])
+    let highlights = Weekly.highlights(current, metrics)
+    assert highlights.len() == 6u64
+    assert highlights[0].code == "medication_outcomes"
+    assert highlights[0].priority == 1u64
+    assert highlights[0].direction == "increase"
+    assert comparison_test_close(highlights[0].change, ((6.0 / 7.0) - (5.0 / 7.0)) * 100.0)
+    assert comparison_test_fact_count(highlights[0].facts, "expected") is .Some(11u64)
+    assert comparison_test_fact_count(highlights[0].facts, "taken") is .Some(9u64)
+    assert comparison_test_fact_count(highlights[0].facts, "skipped") is .Some(1u64)
+    assert comparison_test_fact_count(highlights[0].facts, "unlogged") is .Some(1u64)
+    assert comparison_test_fact_count(highlights[0].facts, "commonRegimens") is .Some(1u64)
+    assert comparison_test_close(comparison_test_fact_value(highlights[0].facts, "overallAdherence"), (9.0 / 11.0) * 100.0)
+
+    assert highlights[1].code == "weight_average_change"
+    assert highlights[1].metric == "averageKg"
+    assert highlights[1].direction == "decrease"
+    assert comparison_test_close(highlights[1].change, -0.5)
+    assert comparison_test_fact_count(highlights[1].facts, "days") is .Some(4u64)
+    assert comparison_test_fact_count(highlights[1].facts, "readings") is .Some(5u64)
+
+    assert highlights[2].code == "workout_sessions_change"
+    assert highlights[2].direction == "decrease"
+    assert comparison_test_close(highlights[2].change, -1.0)
+
+    assert highlights[3].code == "nutrition_kcal_change"
+    assert highlights[3].direction == "decrease"
+    assert comparison_test_fact_count(highlights[3].facts, "days") is .Some(4u64)
+    assert comparison_test_fact_count(highlights[3].facts, "meals") is .Some(6u64)
+
+    assert highlights[4].code == "nutrition_protein_change"
+    assert highlights[4].direction == "increase"
+    assert comparison_test_close(highlights[4].change, 18.0)
+
+    assert highlights[5].code == "lab_activity"
+    assert highlights[5].priority == 5u64
+    assert highlights[5].direction == "same"
+    assert comparison_test_fact_count(highlights[5].facts, "reports") is .Some(1u64)
+    assert comparison_test_fact_count(highlights[5].facts, "observations") is .Some(2u64)
+    assert comparison_test_fact_count(highlights[5].facts, "flagged") is .Some(1u64)
+    assert comparison_test_fact_count(highlights[5].facts, "comparableChanges") is .Some(0u64)
+}
+
+test "four-week baselines weight each contributing week equally and exclude partial duration" {
+    let current = comparison_test_data(
+        .Some(comparison_test_weight(3u64, 2u64, .Some(69.0))),
+        .None,
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(3000.0), 2u64, .None, 0u64)),
+        .Some(comparison_test_medications([
+            comparison_test_regimen("A", 10u64, 8u64, 1u64),
+            comparison_test_regimen("B", 5u64, 5u64, 0u64),
+        ])),
+        .None,
+    )
+    let b1 = comparison_test_data(
+        .Some(comparison_test_weight(10u64, 5u64, .Some(70.0))),
+        .None,
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(3000.0), 2u64, .None, 0u64)),
+        .Some(comparison_test_medications([
+            comparison_test_regimen("A", 7u64, 5u64, 1u64),
+            comparison_test_regimen("B", 7u64, 7u64, 0u64),
+        ])),
+        .None,
+    )
+    let b2 = comparison_test_data(
+        .Some(comparison_test_weight(1u64, 1u64, .Some(80.0))),
+        .None,
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(9999.0), 1u64, .None, 0u64)),
+        .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 6u64, 0u64)])),
+        .None,
+    )
+    let b3 = comparison_test_data(
+        .None,
+        .None,
+        .Some(comparison_test_workouts(0u64, 0u64, .None, 0u64, .None, 0u64)),
+        .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 4u64, 0u64)])),
+        .None,
+    )
+    let b4 = comparison_test_data(
+        .Some(comparison_test_weight(3u64, 2u64, .Some(60.0))),
+        .None,
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(4200.0), 2u64, .None, 0u64)),
+        .Some(comparison_test_medications([comparison_test_regimen("C", 7u64, 7u64, 0u64)])),
+        .None,
+    )
+    let baselines: Vec<Weekly.Data> = []
+    baselines.push(b1)
+    baselines.push(b2)
+    baselines.push(b3)
+    baselines.push(b4)
+    let metrics = Weekly.metrics(current, baselines)
+
+    let .Some(weight) = comparison_test_find(metrics, "averageKg") else { assert false; return }
+    assert comparison_test_close(weight.previous, 70.0)
+    assert comparison_test_close(weight.change, -1.0)
+    assert weight.contributing_weeks == 3u64
+
+    let .Some(duration) = comparison_test_find(metrics, "durationSeconds") else { assert false; return }
+    assert comparison_test_close(duration.current, 3000.0)
+    assert comparison_test_close(duration.previous, 3600.0)
+    assert comparison_test_close(duration.change, -600.0)
+    assert comparison_test_close(duration.relative_percent, (-600.0 / 3600.0) * 100.0)
+    assert duration.contributing_weeks == 2u64
+
+    let .Some(adherence) = comparison_test_find(metrics, "adherence") else { assert false; return }
+    // Only A is common to the selected period and all candidate baselines; C is disjoint and excluded.
+    assert adherence.common_regimens == 1u64
+    assert adherence.contributing_weeks == 3u64
+    assert comparison_test_close(adherence.current, 80.0)
+    let expected_baseline = (((5.0 / 7.0) + (6.0 / 7.0) + (4.0 / 7.0)) / 3.0) * 100.0
+    assert comparison_test_close(adherence.previous, expected_baseline)
+    assert comparison_test_close(adherence.change, 80.0 - expected_baseline)
+    assert adherence.coverage == 10u64
+    assert adherence.sample_size == 8u64
+}
+
+test "comparison suppression handles zero baselines, rounded-zero changes and sparse history" {
+    let current = comparison_test_data(
+        .Some(comparison_test_weight(1u64, 1u64, .Some(70.001))),
+        .Some(comparison_test_nutrition(1u64, 1u64, .Some(1500.0), .Some(100.0), .Some(120.0), .Some(40.0))),
+        .None,
+        .None,
+        .None,
+    )
+    let baseline = comparison_test_data(
+        .Some(comparison_test_weight(1u64, 1u64, .Some(70.0))),
+        .Some(comparison_test_nutrition(1u64, 1u64, .Some(0.0), .Some(0.0), .Some(0.0), .Some(0.0))),
+        .None,
+        .None,
+        .None,
+    )
+    let metrics = Weekly.metrics(current, [baseline.clone()])
+
+    let .Some(weight) = comparison_test_find(metrics, "averageKg") else { assert false; return }
+    assert weight.current is .Some(_)
+    assert weight.previous is .Some(_)
+    assert weight.change.is_none()
+    assert weight.relative_percent.is_none()
+
+    let .Some(kcal) = comparison_test_find(metrics, "averageKcal") else { assert false; return }
+    assert comparison_test_close(kcal.current, 1500.0)
+    assert comparison_test_close(kcal.previous, 0.0)
+    assert comparison_test_close(kcal.change, 1500.0)
+    assert kcal.relative_percent.is_none()
+
+    let no_baselines: Vec<Weekly.Data> = []
+    let no_baseline = Weekly.metrics(current, no_baselines)
+    let .Some(weight_only) = comparison_test_find(no_baseline, "averageKg") else { assert false; return }
+    assert comparison_test_close(weight_only.current, 70.001)
+    assert weight_only.previous.is_none()
+    assert weight_only.change.is_none()
+    assert weight_only.contributing_weeks == 0u64
+    assert weight_only.reason is .Some("no_comparable_baseline")
+
+    let empty_baseline = comparison_test_data(.None, .None, .None, .None, .None)
+    let unavailable = Weekly.metrics(current, [empty_baseline])
+    let .Some(weight_sparse) = comparison_test_find(unavailable, "averageKg") else { assert false; return }
+    assert weight_sparse.current is .Some(_)
+    assert weight_sparse.previous.is_none()
+    assert weight_sparse.change.is_none()
+    assert weight_sparse.contributing_weeks == 0u64
+
+    let missing_current_weight = comparison_test_data(
+        .Some(comparison_test_weight(0u64, 0u64, .None)),
+        .None,
+        .None,
+        .None,
+        .None,
+    )
+    let missing = Weekly.metrics(missing_current_weight, [baseline.clone()])
+    let .Some(weight_missing) = comparison_test_find(missing, "averageKg") else { assert false; return }
+    assert weight_missing.current.is_none()
+    assert comparison_test_close(weight_missing.previous, 70.0)
+    assert weight_missing.change.is_none()
+    assert weight_missing.reason is .Some("no_measurements")
+    assert weight_missing.contributing_weeks == 1u64
+
+    let empty = comparison_test_data(.None, .None, .None, .None, .None)
+    let no_empty_baselines: Vec<Weekly.Data> = []
+    let empty_metrics = Weekly.metrics(empty, no_empty_baselines)
+    let empty_highlights = Weekly.highlights(empty, empty_metrics)
+    assert empty_highlights.is_empty()
+
+    let equal_current = comparison_test_data(.Some(comparison_test_weight(1u64, 1u64, .Some(70.0))), .None, .None, .None, .None)
+    let equal_baseline = comparison_test_data(.Some(comparison_test_weight(1u64, 1u64, .Some(70.0))), .None, .None, .None, .None)
+    let equal_metrics = Weekly.metrics(equal_current, [equal_baseline])
+    let equal_highlights = Weekly.highlights(equal_current, equal_metrics)
+    assert equal_highlights.len() == 1u64
+    assert equal_highlights[0].code == "weekly_coverage"
+    assert equal_highlights[0].priority == 6u64
+    assert equal_highlights[0].direction == "same"
+    assert comparison_test_close(equal_highlights[0].current, 1.0)
+}
+
+test "empty domain snapshots expose no misleading comparisons or zeros" {
+    let current = comparison_test_data(
+        .Some(comparison_test_weight(0u64, 0u64, .None)),
+        .Some(comparison_test_nutrition(0u64, 0u64, .None, .None, .None, .None)),
+        .Some(comparison_test_workouts(0u64, 0u64, .None, 0u64, .None, 0u64)),
+        .Some(comparison_test_medications([])),
+        .Some(comparison_test_labs(0u64, 0u64, 0u64)),
+    )
+    let baseline = comparison_test_data(
+        .Some(comparison_test_weight(0u64, 0u64, .None)),
+        .Some(comparison_test_nutrition(0u64, 0u64, .None, .None, .None, .None)),
+        .Some(comparison_test_workouts(0u64, 0u64, .None, 0u64, .None, 0u64)),
+        .Some(comparison_test_medications([])),
+        .Some(comparison_test_labs(0u64, 0u64, 0u64)),
+    )
+    let metrics = Weekly.metrics(current, [baseline])
+    assert metrics.len() == 22u64
+    for i in 0..metrics.len() {
+        assert metrics[i].current.is_none()
+        assert metrics[i].previous.is_none()
+        assert metrics[i].change.is_none()
+        assert metrics[i].contributing_weeks == 0u64
+    }
+    let highlights = Weekly.highlights(current, metrics)
+    assert highlights.is_empty()
+}
+
+test "highlight cap preserves fixed priority order and neutral directions" {
+    let current = comparison_test_data(
+        .Some(comparison_test_weight(2u64, 2u64, .Some(72.0))),
+        .Some(comparison_test_nutrition(3u64, 2u64, .Some(1500.0), .Some(100.0), .Some(150.0), .Some(50.0))),
+        .Some(comparison_test_workouts(3u64, 2u64, .Some(3000.0), 3u64, .Some(5000.0), 3u64)),
+        .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 7u64, 0u64)])),
+        .Some(comparison_test_labs(1u64, 2u64, 0u64)),
+    )
+    let baseline = comparison_test_data(
+        .Some(comparison_test_weight(2u64, 2u64, .Some(71.0))),
+        .Some(comparison_test_nutrition(3u64, 2u64, .Some(1200.0), .Some(90.0), .Some(150.0), .Some(50.0))),
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(2400.0), 2u64, .Some(4000.0), 2u64)),
+        .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 5u64, 0u64)])),
+        .None,
+    )
+    let metrics = Weekly.metrics(current, [baseline])
+    let highlights = Weekly.highlights(current, metrics)
+    assert highlights.len() == 6u64
+    assert highlights[0].code == "medication_outcomes"
+    assert highlights[1].code == "weight_average_change"
+    assert highlights[1].direction == "increase"
+    assert highlights[2].code == "workout_sessions_change"
+    assert highlights[3].code == "workout_duration_change"
+    assert highlights[4].code == "workout_distance_change"
+    assert highlights[5].code == "nutrition_kcal_change"
+    assert highlights[5].priority == 4u64
+}
+
+test "medication adherence handles missing common regimens, zero expectations and invariant errors" {
+    let current_a = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 6u64, 0u64)])), .None)
+    let baseline_b = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("B", 7u64, 5u64, 0u64)])), .None)
+    let no_common_metrics = Weekly.metrics(current_a, [baseline_b])
+    let .Some(no_common) = comparison_test_find(no_common_metrics, "adherence") else { assert false; return }
+    assert comparison_test_close(no_common.current, (6.0 / 7.0) * 100.0)
+    assert no_common.previous.is_none()
+    assert no_common.change.is_none()
+    assert no_common.contributing_weeks == 0u64
+    assert no_common.common_regimens == 0u64
+    assert no_common.coverage == 7u64
+    assert no_common.sample_size == 6u64
+    assert no_common.reason is .Some("no_common_regimens")
+
+    let current_zero = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([])), .None)
+    let zero_baselines: Vec<Weekly.Data> = []
+    let zero_metrics = Weekly.metrics(current_zero, zero_baselines)
+    let .Some(zero) = comparison_test_find(zero_metrics, "adherence") else { assert false; return }
+    assert zero.current.is_none()
+    assert zero.reason is .Some("zero_expected")
+    assert zero.coverage == 0u64
+    assert zero.sample_size == 0u64
+
+    let current_invalid = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 8u64, 0u64)])), .None)
+    let invalid_baselines: Vec<Weekly.Data> = []
+    let invalid_metrics = Weekly.metrics(current_invalid, invalid_baselines)
+    let .Some(invalid) = comparison_test_find(invalid_metrics, "adherence") else { assert false; return }
+    assert invalid.current.is_none()
+    assert invalid.change.is_none()
+    assert invalid.reason is .Some("inconsistent_outcomes")
+    assert invalid.coverage == 7u64
+    assert invalid.sample_size == 8u64
+
+    let current_valid = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 6u64, 0u64)])), .None)
+    let baseline_invalid = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 8u64, 0u64)])), .None)
+    let excluded_metrics = Weekly.metrics(current_valid, [baseline_invalid])
+    let .Some(excluded) = comparison_test_find(excluded_metrics, "adherence") else { assert false; return }
+    assert comparison_test_close(excluded.current, (6.0 / 7.0) * 100.0)
+    assert excluded.previous.is_none()
+    assert excluded.change.is_none()
+    assert excluded.contributing_weeks == 0u64
+    assert excluded.common_regimens == 1u64
+    assert excluded.reason is .Some("no_comparable_baseline")
+
+    let no_common_highlights = Weekly.highlights(current_a, no_common_metrics)
+    let .Some(med_highlight) = comparison_test_highlight(no_common_highlights, "medication_outcomes") else { assert false; return }
+    assert med_highlight.direction == "same"
+    assert comparison_test_fact_count(med_highlight.facts, "expected") is .Some(7u64)
+    assert comparison_test_fact_count(med_highlight.facts, "taken") is .Some(6u64)
+}
+
+test "disjoint baseline overlaps make the common regimen comparison unavailable" {
+    let current = comparison_test_data(
+        .None,
+        .None,
+        .None,
+        .Some(comparison_test_medications([
+            comparison_test_regimen("A", 7u64, 6u64, 0u64),
+            comparison_test_regimen("B", 5u64, 5u64, 0u64),
+        ])),
+        .None,
+    )
+    let week_one = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 5u64, 0u64)])), .None)
+    let week_two = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("B", 5u64, 4u64, 0u64)])), .None)
+    let metrics = Weekly.metrics(current, [week_one, week_two])
+    let .Some(adherence) = comparison_test_find(metrics, "adherence") else { assert false; return }
+    assert comparison_test_close(adherence.current, (11.0 / 12.0) * 100.0)
+    assert adherence.previous.is_none()
+    assert adherence.change.is_none()
+    assert adherence.contributing_weeks == 0u64
+    assert adherence.common_regimens == 0u64
+    assert adherence.coverage == 12u64
+    assert adherence.sample_size == 11u64
+    assert adherence.reason is .Some("no_common_regimens")
+}
+
+test "failed medication baselines are distinguished from no common regimens" {
+    let current = comparison_test_data(
+        .None,
+        .None,
+        .None,
+        .Some(comparison_test_medications([
+            comparison_test_regimen("A", 7u64, 6u64, 0u64),
+            comparison_test_regimen("B", 5u64, 5u64, 0u64),
+        ])),
+        .None,
+    )
+    let failed = comparison_test_data(.None, .None, .None, .None, .None)
+    let no_baselines: Vec<Weekly.Data> = []
+    let failed_only = Weekly.metrics(current, [failed.clone()])
+    let .Some(failed_adherence) = comparison_test_find(failed_only, "adherence") else { assert false; return }
+    assert comparison_test_close(failed_adherence.current, (11.0 / 12.0) * 100.0)
+    assert failed_adherence.previous.is_none()
+    assert failed_adherence.change.is_none()
+    assert failed_adherence.contributing_weeks == 0u64
+    assert failed_adherence.common_regimens == 0u64
+    assert failed_adherence.coverage == 12u64
+    assert failed_adherence.sample_size == 11u64
+    assert failed_adherence.reason is .Some("unavailable")
+
+    let empty = Weekly.metrics(current, no_baselines)
+    let .Some(empty_adherence) = comparison_test_find(empty, "adherence") else { assert false; return }
+    assert empty_adherence.previous.is_none()
+    assert empty_adherence.reason is .Some("no_comparable_baseline")
+
+    // A failed baseline is skipped, while still comparing the valid common regimen only.
+    let valid_week = comparison_test_data(.None, .None, .None, .Some(comparison_test_medications([comparison_test_regimen("A", 7u64, 5u64, 0u64)])), .None)
+    let mixed = Weekly.metrics(current, [failed, valid_week])
+    let .Some(mixed_adherence) = comparison_test_find(mixed, "adherence") else { assert false; return }
+    assert comparison_test_close(mixed_adherence.current, (6.0 / 7.0) * 100.0)
+    assert comparison_test_close(mixed_adherence.previous, (5.0 / 7.0) * 100.0)
+    assert comparison_test_close(mixed_adherence.change, ((6.0 / 7.0) - (5.0 / 7.0)) * 100.0)
+    assert mixed_adherence.contributing_weeks == 1u64
+    assert mixed_adherence.common_regimens == 1u64
+    assert mixed_adherence.coverage == 7u64
+    assert mixed_adherence.sample_size == 6u64
+    assert mixed_adherence.reason.is_none()
+}
+
+test "workout distance is comparable with known coverage while duration requires complete coverage" {
+    let current = comparison_test_data(
+        .None,
+        .None,
+        .Some(comparison_test_workouts(2u64, 2u64, .Some(2000.0), 2u64, .Some(5000.0), 1u64)),
+        .None,
+        .None,
+    )
+    let partial_baseline = comparison_test_data(.None, .None, .Some(comparison_test_workouts(2u64, 2u64, .Some(9999.0), 1u64, .Some(4500.0), 2u64)), .None, .None)
+    let full_baseline = comparison_test_data(.None, .None, .Some(comparison_test_workouts(2u64, 2u64, .Some(4000.0), 2u64, .Some(4000.0), 2u64)), .None, .None)
+    let empty_baseline = comparison_test_data(.None, .None, .Some(comparison_test_workouts(0u64, 0u64, .None, 0u64, .None, 0u64)), .None, .None)
+    let metrics = Weekly.metrics(current, [partial_baseline.clone(), full_baseline.clone(), empty_baseline.clone()])
+
+    let .Some(duration) = comparison_test_find(metrics, "durationSeconds") else { assert false; return }
+    assert comparison_test_close(duration.current, 2000.0)
+    assert comparison_test_close(duration.previous, 4000.0)
+    assert comparison_test_close(duration.change, -2000.0)
+    assert comparison_test_close(duration.relative_percent, -50.0)
+    assert duration.contributing_weeks == 1u64
+
+    let .Some(distance) = comparison_test_find(metrics, "distanceM") else { assert false; return }
+    assert comparison_test_close(distance.current, 5000.0)
+    let baseline_distance = (4500.0 + 4000.0) / 2.0
+    assert comparison_test_close(distance.previous, baseline_distance)
+    assert comparison_test_close(distance.change, 5000.0 - baseline_distance)
+    assert distance.contributing_weeks == 2u64
+    assert distance.coverage == 1u64
+    assert distance.sample_size == 2u64
+
+    let partial_current = comparison_test_data(
+        .None,
+        .None,
+        .Some(comparison_test_workouts(3u64, 3u64, .Some(4200.0), 2u64, .None, 0u64)),
+        .None,
+        .None,
+    )
+    let partial_metrics = Weekly.metrics(partial_current, [full_baseline.clone()])
+    let .Some(partial) = comparison_test_find(partial_metrics, "durationSeconds") else { assert false; return }
+    assert partial.change.is_none()
+    assert partial.reason is .Some("partial_duration")
+    assert partial.contributing_weeks == 1u64
+}
+
+test "lab activity and trend expose compact traceable data" {
+    let labs = comparison_test_labs(1u64, 2u64, 1u64)
+    let current = comparison_test_data(.Some(comparison_test_weight(5u64, 4u64, .Some(70.0))), .None, .None, .None, .Some(labs))
+    let metrics = Weekly.metrics(current, [])
+    let highlights = Weekly.highlights(current, metrics)
+    let .Some(lab) = comparison_test_highlight(highlights, "lab_activity") else { assert false; return }
+    assert lab.metric == "reports"
+    assert lab.direction == "same"
+    assert lab.previous.is_none()
+    assert lab.change.is_none()
+    assert comparison_test_close(lab.current, 1.0)
+    assert comparison_test_fact_count(lab.facts, "reports") is .Some(1u64)
+    assert comparison_test_fact_count(lab.facts, "observations") is .Some(2u64)
+    assert comparison_test_fact_count(lab.facts, "flagged") is .Some(1u64)
+
+    let point = Weekly.trend("2026-03-23", current)
+    assert point.week_start == "2026-03-23"
+    assert comparison_test_close(point.average_kg, 70.0)
+    assert point.days == 4u64
+    assert point.count == 5u64
+    assert !point.partial
+
+    let empty = comparison_test_data(.None, .None, .None, .None, .None)
+    let empty_point = Weekly.trend("2007-01-01", empty)
+    assert empty_point.week_start == "2007-01-01"
+    assert empty_point.average_kg.is_none()
+    assert empty_point.days == 0u64
+    assert empty_point.count == 0u64
+    assert !empty_point.partial
+}
+
+test "highlights carry bounded source references and metric evidence pointers" {
+    let refs: Vec<i64> = []
+    for i in 1..=20i64 { refs.push(i) }
+    let weight = weight.Weekly {
+        count: 20u64,
+        days: 1u64,
+        average_kg: .Some(70.0),
+        daily: [],
+        first: .None,
+        last: .None,
+        change_kg: .None,
+        lowest: .None,
+        highest: .None,
+        refs,
+        refs_truncated: false,
+    }
+    let nutrition = comparison_test_nutrition(2u64, 2u64, .Some(1500.0), .Some(110.0), .Some(150.0), .Some(45.0))
+    nutrition.refs.push(Meal.WeeklyRef {
+        id: "meal-1",
+        revision: 3i64,
+        date: "2026-03-23",
+        kind: .Breakfast,
+        eaten_at: "2026-03-23T08:00:00Z",
+    })
+    let workouts = comparison_test_workouts(1u64, 1u64, .Some(1800.0), 1u64, .None, 0u64)
+    workouts.refs.push(Workout.SourceRef { id: "workout-1", revision: 2i64, day: "2026-03-23" })
+    let meds = comparison_test_medications([comparison_test_regimen("A", 7u64, 6u64, 0u64)])
+    let labs = comparison_test_labs(1u64, 1u64, 0u64)
+    labs.reports.push(Lab.WeeklyReport {
+        report_id: "report-1",
+        revision: 4i64,
+        laboratory: "Synthetic",
+        collected_at: "2026-03-24T08:00:00Z",
+        date: "2026-03-24",
+        document_ref: .None,
+        count: 1u64,
+        flagged: 0u64,
+        observations: [],
+    })
+    let current = comparison_test_data(.Some(weight), .Some(nutrition), .Some(workouts), .Some(meds), .Some(labs))
+
+    let previous_weight = comparison_test_weight(1u64, 1u64, .Some(71.0))
+    let previous_nutrition = comparison_test_nutrition(2u64, 2u64, .Some(1600.0), .Some(100.0), .Some(150.0), .Some(45.0))
+    let previous_workouts = comparison_test_workouts(2u64, 2u64, .Some(1800.0), 2u64, .None, 0u64)
+    let previous_meds = comparison_test_medications([comparison_test_regimen("A", 7u64, 5u64, 0u64)])
+    let previous_labs = comparison_test_labs(0u64, 0u64, 0u64)
+    let baseline = comparison_test_data(.Some(previous_weight), .Some(previous_nutrition), .Some(previous_workouts), .Some(previous_meds), .Some(previous_labs))
+
+    let metrics = Weekly.metrics(current, [baseline])
+    let highlights = Weekly.highlights(current, metrics)
+
+    let .Some(med) = comparison_test_highlight(highlights, "medication_outcomes") else { assert false; return }
+    assert med.source_refs.len() == 1u64
+    assert med.source_refs[0].domain == "medications"
+    assert med.source_refs[0].id == "A"
+    assert med.source_refs[0].revision is .Some(1i64)
+    assert med.source_refs[0].pointer == "/medications/regimens/0"
+    assert med.metric_pointer is .Some("/metrics/12")
+
+    let .Some(weight_highlight) = comparison_test_highlight(highlights, "weight_average_change") else { assert false; return }
+    assert weight_highlight.source_refs.len() == 12u64
+    assert weight_highlight.source_refs[0].domain == "weight"
+    assert weight_highlight.source_refs[0].id == "1"
+    assert weight_highlight.source_refs[0].revision.is_none()
+    assert weight_highlight.source_refs[0].pointer == "/weight/refs/0"
+    assert weight_highlight.source_refs[11].id == "12"
+    assert weight_highlight.source_refs[11].pointer == "/weight/refs/11"
+    assert weight_highlight.metric_pointer is .Some("/metrics/0")
+
+    let .Some(workout_highlight) = comparison_test_highlight(highlights, "workout_sessions_change") else { assert false; return }
+    assert workout_highlight.source_refs.len() == 1u64
+    assert workout_highlight.source_refs[0].domain == "workouts"
+    assert workout_highlight.source_refs[0].id == "workout-1"
+    assert workout_highlight.source_refs[0].revision is .Some(2i64)
+    assert workout_highlight.source_refs[0].pointer == "/workouts/refs/0"
+
+    let .Some(kcal_highlight) = comparison_test_highlight(highlights, "nutrition_kcal_change") else { assert false; return }
+    assert kcal_highlight.source_refs.len() == 1u64
+    assert kcal_highlight.source_refs[0].domain == "nutrition"
+    assert kcal_highlight.source_refs[0].id == "meal-1"
+    assert kcal_highlight.source_refs[0].revision is .Some(3i64)
+    assert kcal_highlight.source_refs[0].pointer == "/nutrition/refs/0"
+
+    let .Some(lab_highlight) = comparison_test_highlight(highlights, "lab_activity") else { assert false; return }
+    assert lab_highlight.source_refs.len() == 1u64
+    assert lab_highlight.source_refs[0].domain == "labs"
+    assert lab_highlight.source_refs[0].id == "report-1"
+    assert lab_highlight.source_refs[0].revision is .Some(4i64)
+    assert lab_highlight.source_refs[0].pointer == "/labs/reports/0"
+    assert lab_highlight.metric_pointer.is_some()
+}
+
+test "weekly comparison structs serialize with camelCase fields" {
+    let metric = Weekly.Metric {
+        key: "averageKg",
+        current: .Some(70.0),
+        previous: .Some(70.5),
+        change: .Some(-0.5),
+        relative_percent: .None,
+        contributing_weeks: 1u64,
+        coverage: 4u64,
+        sample_size: 5u64,
+        common_regimens: 0u64,
+        reason: .None,
+    }
+    let encoded = std.json.encode(metric)
+    assert encoded.contains("\"relativePercent\"")
+    assert encoded.contains("\"contributingWeeks\"")
+    assert encoded.contains("\"commonRegimens\"")
+    assert encoded.contains("\"sampleSize\"")
+
+    let highlight = Weekly.Highlight {
+        code: "weight_average_change",
+        metric: "averageKg",
+        direction: "decrease",
+        priority: 2u64,
+        current: .Some(70.0),
+        previous: .Some(70.5),
+        change: .Some(-0.5),
+        relative_percent: .None,
+        contributing_weeks: 1u64,
+        coverage: 4u64,
+        sample_size: 5u64,
+        metric_pointer: .Some("/metrics/0"),
+        source_refs: [Weekly.SourceRef { domain: "weight", id: "11", revision: .None, pointer: "/weight/refs/0" }],
+        facts: [Weekly.Fact { key: "readings", count: 5u64, value: .None }],
+    }
+    let encoded_highlight = std.json.encode(highlight)
+    assert encoded_highlight.contains("\"direction\"")
+    assert encoded_highlight.contains("\"priority\"")
+    assert encoded_highlight.contains("\"facts\"")
+    assert encoded_highlight.contains("\"sampleSize\"")
+    assert encoded_highlight.contains("\"metricPointer\"")
+    assert encoded_highlight.contains("\"sourceRefs\"")
+    assert encoded_highlight.contains("\"pointer\"")
+
+    let point = Weekly.Trend { week_start: "2026-03-23", average_kg: .Some(70.0), days: 4u64, count: 5u64, partial: true }
+    let encoded_trend = std.json.encode(point)
+    assert encoded_trend.contains("\"weekStart\"")
+    assert encoded_trend.contains("\"averageKg\"")
+    assert encoded_trend.contains("\"partial\":true")
+}
+
+test "trend carries nutrition and workout fields with explicit missing defaults" {
+    let current = comparison_test_data(
+        .Some(comparison_test_weight(5u64, 4u64, .Some(70.0))),
+        .Some(comparison_test_nutrition(6u64, 4u64, .Some(1400.0), .Some(112.0), .Some(160.0), .Some(30.0))),
+        .Some(comparison_test_workouts(3u64, 3u64, .Some(4200.0), 2u64, .Some(5000.0), 1u64)),
+        .None,
+        .None,
+    )
+    let point = Weekly.trend("2026-03-23", current)
+    assert comparison_test_close(point.average_kg, 70.0)
+    assert comparison_test_close(point.average_kcal, 1400.0)
+    assert comparison_test_close(point.average_protein, 112.0)
+    assert point.days == 4u64 && point.count == 5u64
+    assert point.sessions == 3u64 && point.nutrition_days == 4u64 && point.workout_days == 3u64
+    assert !point.partial
+    let encoded = std.json.encode(point)
+    assert encoded.contains("\"averageKcal\"")
+    assert encoded.contains("\"averageProtein\"")
+    assert encoded.contains("\"sessions\"")
+    assert encoded.contains("\"nutritionDays\"")
+    assert encoded.contains("\"workoutDays\"")
+
+    let empty = comparison_test_data(.None, .None, .None, .None, .None)
+    let gap = Weekly.trend("2006-11-13", empty)
+    assert gap.average_kg.is_none() && gap.average_kcal.is_none() && gap.average_protein.is_none()
+    assert gap.days == 0u64 && gap.count == 0u64
+    assert gap.sessions == 0u64 && gap.nutrition_days == 0u64 && gap.workout_days == 0u64
+    assert !gap.partial
+}

@@ -1736,3 +1736,1149 @@ body.booting main {
   background: var(--green);
   color: white;
 }
+
+/* Weekly review */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.grid > .back,
+.grid > .weeklySummaryCard {
+  grid-column: 1 / -1;
+}
+.kicker {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.weeklyPage {
+  gap: 20px;
+}
+.weeklyMasthead {
+  display: grid;
+  gap: 16px;
+}
+.weeklyMastheadTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.weeklyMasthead h2 {
+  font-size: 24px;
+  letter-spacing: -0.6px;
+}
+.weeklyMasthead h2:focus {
+  outline: none;
+}
+.weeklyMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.weeklyMeta .fine {
+  margin: 0;
+}
+.status-in_progress {
+  background: #fff3e5;
+  color: #8b5218;
+}
+.status-completed {
+  background: var(--mint);
+  color: var(--green);
+}
+.status-future {
+  background: #eef1f0;
+  color: var(--muted);
+}
+.weeklyWeekNav,
+.weeklyCompareControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.weekInput {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid #dce5df;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 13px;
+  color: var(--muted);
+}
+.weekInput input {
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  min-height: 30px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.weekInput input:focus {
+  outline: none;
+}
+.weekInput:focus-within {
+  outline: 3px solid #6ec1ab;
+  outline-offset: 2px;
+}
+.iconButton {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid #dce5df;
+  background: #fff;
+}
+.iconButton:not(:disabled):hover {
+  background: #f5f9f7;
+}
+.smallAction {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  min-height: 38px;
+}
+.weeklyCompareControls {
+  padding-top: 12px;
+  border-top: 1px solid #edf0ed;
+}
+.weeklyCompareControls .label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.weeklyHighlights .highlightList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.highlightItem {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 0 0;
+  border-top: 1px solid #edf0ed;
+}
+.highlightItem:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.highlightItem p {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.highlightIcon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #f2f5f3;
+  color: #51655f;
+  flex: none;
+}
+.evidence,
+.metricsDetail {
+  margin-top: 6px;
+}
+.evidence summary,
+.metricsDetail summary,
+.chartData summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--green);
+  width: fit-content;
+}
+.evidenceList {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: #f7faf8;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+.evidenceList div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.evidenceList dt {
+  color: var(--muted);
+}
+.evidenceList dd {
+  margin: 0;
+  font-weight: 550;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f2f5f3;
+  color: #465a55;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.delta.increase,
+.delta.decrease,
+.delta.same {
+  background: #f2f5f3;
+  color: #465a55;
+}
+.deltaRel {
+  font-weight: 500;
+  color: var(--muted);
+}
+.glanceHeader,
+.glanceRow {
+  display: grid;
+  grid-template-columns: minmax(128px, 1.2fr) minmax(96px, 1fr) minmax(96px, 1fr) minmax(108px, 1.1fr) minmax(130px, 1.3fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+.glanceHeader {
+  padding: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.glanceRow {
+  padding: 12px 0;
+  border-top: 1px solid #edf0ed;
+  font-size: 13.5px;
+}
+.glanceDomain {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  min-width: 0;
+}
+.glanceDomain .icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.glanceCell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.glanceCoverage {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.glanceLink {
+  justify-content: flex-end;
+  min-height: 36px;
+  white-space: nowrap;
+}
+.weeklyHero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.weeklyCompare {
+  margin-top: 4px;
+}
+.weeklyNote {
+  margin: 10px 0 0;
+}
+.notice {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fff3e5;
+  color: #7a4a16;
+  font-size: 13px;
+}
+.metricGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.metricGridCompact {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.metricBox {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px;
+  border: 1px solid #edf0ed;
+  border-radius: 12px;
+  background: #f9fbfa;
+  min-width: 0;
+}
+.metricBox span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.metricBox b {
+  font-size: 16px;
+  font-weight: 620;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.metricBox small {
+  font-size: 11.5px;
+  line-height: 1.4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.metricBox .chipRow {
+  margin-top: 2px;
+}
+.subSection {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid #edf0ed;
+}
+.subSection h3 {
+  font-size: 14px;
+  font-weight: 620;
+  letter-spacing: -0.15px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.nutrientLines {
+  display: grid;
+  gap: 0;
+}
+.nutrientLine {
+  padding: 9px 0;
+  border-top: 1px dashed #e1e8e4;
+  font-size: 13.5px;
+}
+.nutrientLine:first-child {
+  border-top: 0;
+}
+.nutrientValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+.chipRow.compact {
+  gap: 4px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: #f2f5f3;
+  color: #51655f;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.chip b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.macroList {
+  display: grid;
+  gap: 8px;
+  max-width: 520px;
+}
+.macroRow {
+  display: grid;
+  grid-template-columns: minmax(94px, 1fr) minmax(80px, 2fr) auto;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+}
+.macroLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.macroBar {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: #edf3f0;
+  overflow: hidden;
+}
+.macroBar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.dayLinks {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.dayLink {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 1px solid #e5ece8;
+  background: #f9fbfa;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+}
+.dayLink small {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.dayLink.disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.frequencyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0;
+}
+.frequencyList li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid #edf0ed;
+  font-size: 13.5px;
+}
+.frequencyList li:first-child {
+  border-top: 0;
+}
+.frequencyList .grow {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.frequencyList b {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.frequencyList small {
+  margin: 0;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+.timelineList {
+  display: grid;
+  gap: 0;
+}
+.timelineDay {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid #edf0ed;
+  font-size: 13px;
+}
+.timelineDay:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.timelineDate {
+  min-width: 72px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.timelineDay .link {
+  white-space: nowrap;
+  margin-left: auto;
+}
+.timelineSessions {
+  display: grid;
+  gap: 5px;
+}
+.timelineSession {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+.timelineSession small {
+  margin: 0;
+  font-size: 12px;
+}
+.timelineDay.future {
+  opacity: 0.6;
+}
+.regimenRow {
+  padding: 14px 0;
+  border-top: 1px solid #edf0ed;
+}
+.regimenRow:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.regimenHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.regimenHead .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.regimenAdherence {
+  text-align: right;
+  flex: none;
+}
+.regimenAdherence b {
+  display: block;
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.2;
+}
+.regimenAdherence small {
+  font-size: 11px;
+  margin: 0;
+}
+.medStatsCompact {
+  margin: 10px 0 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.medStatsCompact .medStat {
+  padding: 8px 9px;
+}
+.medStatsCompact .medStat span {
+  font-size: 10.5px;
+}
+.medStatsCompact .medStat strong {
+  font-size: 17px;
+}
+.labWeeklyRow {
+  display: grid;
+  gap: 5px;
+  padding: 12px 0;
+  border-top: 1px solid #edf0ed;
+}
+.labWeeklyRow:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.labWeeklyRow .link {
+  width: fit-content;
+  margin-top: 3px;
+}
+.flagList {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: #7a4a16;
+}
+.labChangeRow {
+  padding: 9px 0;
+  border-top: 1px dashed #e1e8e4;
+  align-items: flex-start;
+}
+.labChangeRow:first-child {
+  border-top: 0;
+}
+.labChangeRow small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}
+.changeValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  text-align: right;
+}
+.changeValue .link {
+  margin-left: 4px;
+}
+.chartBlock {
+  margin-top: 12px;
+}
+.chartBlock + .chartBlock {
+  margin-top: 18px;
+}
+.chartSummary {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.chartInteractionHelp {
+  margin-top: 2px;
+  font-size: 11.5px;
+}
+.weeklyChart svg {
+  width: 100%;
+  height: 196px;
+  overflow: visible;
+}
+.weeklyChart .chartPoint,
+.weeklyChart .chartBar {
+  cursor: pointer;
+}
+.weeklyChart .chartPoint:focus,
+.weeklyChart .chartBar:focus {
+  outline: none;
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+.weeklyChart .chartPoint.partial {
+  stroke-dasharray: 3 2;
+}
+.weeklyChart .chartBar.partial {
+  fill-opacity: 0.55;
+}
+.chartData {
+  margin-top: 4px;
+}
+.tableScroll {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+.dataTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.dataTable th,
+.dataTable td {
+  text-align: left;
+  padding: 7px 8px;
+  border-top: 1px solid #edf0ed;
+  vertical-align: top;
+}
+.dataTable thead th {
+  border-top: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+.dataTable tbody th {
+  font-weight: 600;
+}
+.dataTable small {
+  display: block;
+  margin: 0;
+  font-size: 11px;
+}
+.metricsTable td .delta {
+  white-space: normal;
+}
+.calendarScroll {
+  overflow-x: auto;
+  margin-top: 10px;
+  padding-bottom: 4px;
+}
+.activityCalendar {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: separate;
+  border-spacing: 4px;
+  table-layout: fixed;
+}
+.activityCalendar th {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  text-align: center;
+  padding: 0 0 4px;
+}
+.activityCalendar thead th:first-child,
+.actRowHead {
+  text-align: left;
+  width: 126px;
+}
+.activityCalendar .calWeekday {
+  display: block;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 10.5px;
+}
+.activityCalendar .calDate {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 650;
+}
+.actRowHead {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 0 8px 0 0;
+  vertical-align: middle;
+}
+.actTd {
+  padding: 0;
+}
+.actCell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid #e5ece8;
+  background: #f7faf8;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1;
+}
+a.actCell:hover {
+  border-color: var(--green);
+  background: var(--mint);
+}
+a.actCell:focus-visible {
+  outline: 3px solid #6ec1ab;
+  outline-offset: 2px;
+}
+.actCell.state-recorded {
+  background: var(--mint);
+  border-color: #b9dfd0;
+  color: var(--green);
+}
+.actCell.state-partial {
+  background: #fff3e5;
+  border-color: #f2d3b0;
+  color: #8b5218;
+}
+.actCell.state-unknown {
+  background: #f1edfc;
+  border-color: #d8cff0;
+  color: #6a54ab;
+}
+.actCell.state-scheduled {
+  background: #e8f1ff;
+  border-color: #c6d9f5;
+  color: #3d659d;
+}
+.actCell.state-none {
+  background: #fbfdfc;
+  color: #9aa8a3;
+}
+.actCell.state-future {
+  background: #f6f8f6;
+  color: #b3beb9;
+  border-style: dashed;
+}
+.actCell.state-unavailable {
+  background: #f6f8f6;
+  color: #647671;
+  border-color: #d7dfdb;
+}
+.activityLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legendGlyph {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid #e5ece8;
+  font-size: 12px;
+  font-weight: 700;
+}
+.legendGlyph.state-recorded {
+  background: var(--mint);
+  color: var(--green);
+}
+.legendGlyph.state-partial {
+  background: #fff3e5;
+  color: #8b5218;
+}
+.legendGlyph.state-unknown {
+  background: #f1edfc;
+  color: #6a54ab;
+}
+.legendGlyph.state-scheduled {
+  background: #e8f1ff;
+  color: #3d659d;
+}
+.legendGlyph.state-future {
+  background: #f6f8f6;
+  color: #8a9893;
+  border-style: dashed;
+}
+.comparisonPeriods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.comparisonPeriod {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid #e5ece8;
+  background: #f9fbfa;
+  font-size: 12.5px;
+}
+.comparisonPeriod small {
+  margin: 0;
+  font-size: 11px;
+}
+.metricsDetail {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #edf0ed;
+}
+.weeklyLabs.compact {
+  padding-top: 18px;
+  padding-bottom: 18px;
+}
+.weeklyLabs.compact .cardhead {
+  margin-bottom: 4px;
+}
+.weeklySummaryCard {
+  display: grid;
+  gap: 12px;
+}
+.weeklySummaryCard .cardhead {
+  margin-bottom: 0;
+}
+.weeklySummaryMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 13px;
+}
+.weeklySummaryMeta .fine {
+  margin: 0;
+}
+.summaryMetrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.summaryMetric {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #edf0ed;
+  background: #f9fbfa;
+  min-width: 0;
+}
+.summaryMetric:hover {
+  border-color: #b9dfd0;
+  background: #f5faf8;
+}
+.summaryMetricHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.summaryMetricHead .icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.summaryMetric b {
+  font-size: 17px;
+  font-weight: 620;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.summaryMetricFoot {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.summaryMetricFoot .fine {
+  margin: 0;
+  font-size: 11.5px;
+}
+.sectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.sectionActions .action {
+  margin: 0;
+}
+.secondaryAction {
+  background: #f2f5f3;
+  color: var(--ink);
+}
+.sk-summaryMetric {
+  height: 86px;
+  border-radius: 12px;
+}
+@media (max-width: 980px) {
+  .summaryMetrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .glanceHeader {
+    display: none;
+  }
+  .glanceRow {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 14px;
+  }
+  .glanceDomain {
+    grid-column: 1 / -1;
+  }
+  .glanceCell::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+    margin-bottom: 1px;
+  }
+  .glanceLink {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    padding: 2px 0;
+  }
+}
+@media (max-width: 780px) {
+  .weeklyMastheadTop {
+    flex-direction: column;
+  }
+  .weeklyMasthead h2 {
+    font-size: 21px;
+  }
+  .weeklyWeekNav {
+    width: 100%;
+  }
+  .weeklyWeekNav .weekInput {
+    flex: 1;
+    min-width: 140px;
+  }
+  .weeklyWeekNav .weekInput input {
+    width: 100%;
+  }
+  .summaryMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dayLinks {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .weeklyChart svg {
+    height: 164px;
+  }
+  .medStatsCompact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .macroRow {
+    grid-template-columns: minmax(82px, 1fr) minmax(60px, 1.4fr) auto;
+  }
+}
+@media (max-width: 480px) {
+  .summaryMetrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .metricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metricGridCompact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dayLinks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .timelineDay {
+    flex-wrap: wrap;
+  }
+  .timelineDay .link {
+    margin-left: 0;
+  }
+  .regimenHead {
+    flex-wrap: wrap;
+  }
+  .regimenAdherence {
+    text-align: left;
+  }
+  .weeklyWeekNav .iconButton {
+    width: 34px;
+    height: 34px;
+  }
+  .weeklyCompareControls .segments {
+    flex-wrap: wrap;
+  }
+}
+.actCell.state-unlogged {
+  background: #f1edfc;
+  border-color: #d8cff0;
+  color: #6a54ab;
+}
+.actCell.state-unknown {
+  background: #f2f5f3;
+  border-color: #dfe6e2;
+  color: #51655f;
+}
+.legendGlyph.state-unlogged {
+  background: #f1edfc;
+  color: #6a54ab;
+}
+.legendGlyph.state-unknown {
+  background: #f2f5f3;
+  color: #51655f;
+}
+.chartPartialNote {
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+.weeklyMasthead .kicker {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+}
+.legendGlyph.state-none {
+  background: #fbfdfc;
+  color: #7d8d87;
+}
+.legendGlyph.state-unavailable {
+  background: #f6f8f6;
+  color: #647671;
+}
+.legendPair {
+  gap: 4px;
+}
+.evidenceSources {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #dce7e1;
+}
+.sourceRefs {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.sourceRefs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.sourceRefs code {
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #eef3f1;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sourceDomain,
+.sourcePointer,
+.sourceRevision {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.medicationCompare {
+  margin-top: 14px;
+}
+.summaryError {
+  color: #8b5218;
+}
+.trendHistory {
+  margin-top: 10px;
+}
+.trendHistory summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--green);
+  width: fit-content;
+}
+.trendTable th,
+.trendTable td {
+  white-space: nowrap;
+}
+.trendTable th:first-child {
+  white-space: normal;
+  min-width: 140px;
+}
+.weeklyHero > div {
+  min-width: 0;
+}
+.weeklyHero .value {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.calendarScroll {
+  position: relative;
+}

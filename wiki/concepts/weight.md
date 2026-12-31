@@ -21,4 +21,6 @@ The [SQLite implementation](../../openhealth/packages/core/weight/sqlite.blood) 
 
 **Verification:** [Domain tests](../../openhealth/packages/core/weight/weight_tests.blood) cover validation, pagination, correction cursors, foreign keys, storage errors and transaction poisoning; [weight tool tests](../../openhealth/packages/tools/weight_tests.blood) and [MCP tests](../../openhealth/apps/mcp/server_tests.blood) cover adapters.
 
+Weekly review: [Weekly health review](weekly-health-review.md).
+
 [Wiki index](../index.md)

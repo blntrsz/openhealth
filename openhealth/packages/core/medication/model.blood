@@ -229,3 +229,70 @@ pub struct Medication.Adherence {
     pub last_intake: Option<Medication.LastIntake>
     pub courses: Vec<Medication.CourseView>
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.WeeklyDay {
+    pub date: str
+    pub expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub upcoming: u64
+    pub upcoming_taken: u64
+    pub upcoming_skipped: u64
+    pub upcoming_unlogged: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.WeeklyRegimen {
+    pub id: str
+    pub revision: i64
+    pub name: str
+    pub category: Medication.Category
+    @std.Json(omit_empty)
+    pub strength: Option<str>
+    pub source: Medication.Source
+    pub dose: Medication.Dose
+    pub schedule: Medication.Schedule
+    pub starts_on: str
+    @std.Json(omit_empty)
+    pub ends_on: Option<str>
+    pub time_zone: str
+    pub status: str
+    pub expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub upcoming: u64
+    pub upcoming_taken: u64
+    pub upcoming_skipped: u64
+    pub upcoming_unlogged: u64
+    pub adherence: Option<f64>
+    pub adherence_percent: Option<str>
+    pub progress: Medication.CourseProgress
+    pub started_this_week: bool
+    pub completed_this_week: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Medication.Weekly {
+    pub from: str
+    pub to: str
+    pub expected: u64
+    pub taken: u64
+    pub skipped: u64
+    pub unlogged: u64
+    pub upcoming: u64
+    pub upcoming_taken: u64
+    pub upcoming_skipped: u64
+    pub upcoming_unlogged: u64
+    pub adherence: Option<f64>
+    pub adherence_percent: Option<str>
+    pub courses_started: Vec<str>
+    pub courses_completed: Vec<str>
+    pub regimens: Vec<Medication.WeeklyRegimen>
+    pub daily: Vec<Medication.WeeklyDay>
+}

@@ -91,4 +91,6 @@ Only the checks above are recorded as passing; the other linked domain, tool, MC
 - The core `Workout.get` operation exists for internal/service use but has no MCP tool.
 - Workout IDs are numeric strings allocated within each profile; IDs may coincide for different profiles, and lookups remain profile-scoped.
 
+Weekly review: [Weekly health review](weekly-health-review.md).
+
 [Wiki index](../index.md)

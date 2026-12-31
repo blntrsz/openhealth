@@ -1,0 +1,338 @@
+namespace core
+
+priv struct MealWeekScope {
+    person: str
+    start: str
+    end: str
+}
+
+// One keyset page of active latest meal revisions whose recorded offset day
+// falls in [start, end), ordered chronologically for deterministic frequency
+// and reference output. Sixteen rows keep every SQL reply well below 24 MiB;
+// the weekly reader loops to completion while bounding output references.
+priv fn meal_week_page(scope: MealWeekScope,
+    after_day: str, after_ns: i64, after_seq: i64)
+    -> (Vec<Meal.Record>, str, i64, i64) needs { Sql } fails { Meal.Error } {
+    let rows = meal_rows("siis", """
+        SELECT e.day,e.sort_ns,e.seq,e.body FROM meal_events e
+        LEFT JOIN meal_events newer
+          ON newer.person=e.person AND newer.stream=e.stream
+          AND newer.entity=e.entity AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.stream='meal' AND e.removed=0 AND newer.seq IS NULL
+          AND e.day>=?2 AND e.day<?3
+          AND (e.day>?4 OR (e.day=?4 AND (e.sort_ns>?5 OR (e.sort_ns=?5 AND e.seq>?6))))
+        ORDER BY e.day ASC,e.sort_ns ASC,e.seq ASC LIMIT 16
+        """, [
+            bsqlite.OwnedVal.text(scope.person),
+            bsqlite.OwnedVal.text(scope.start),
+            bsqlite.OwnedVal.text(scope.end),
+            bsqlite.OwnedVal.text(after_day),
+            .Int(after_ns),
+            .Int(after_seq),
+        ])?
+    let records: Vec<Meal.Record> = []
+    let last_day = ""
+    let last_ns = 0i64
+    let last_seq = 0i64
+    for row in rows.rows {
+        let .Some(day) = row.vals[0].as_str() else { fail .Storage }
+        let .Some(sort_ns) = row.vals[1].as_i64() else { fail .Storage }
+        let .Some(seq) = row.vals[2].as_i64() else { fail .Storage }
+        let record = read_record(row.vals[3].clone())?
+        last_day = day.clone()
+        last_ns = sort_ns
+        last_seq = seq
+        records.push(move record)
+    }
+    (records, last_day, last_ns, last_seq)
+}
+
+priv fn meal_stream_text(stream: Meal.Stream) -> str {
+    match stream {
+        .Ingredient => "ingredient"
+        .Recipe => "recipe"
+        .Diary => "meal"
+    }
+}
+
+// Frequent items sort by meal count descending, then recorded label, stream,
+// item id and revision so ties are deterministic before the top-ten cut.
+priv fn meal_frequency_order(a: Meal.ItemFrequency, b: Meal.ItemFrequency) -> Ordering {
+    if a.meals > b.meals { return .Less }
+    if a.meals < b.meals { return .Greater }
+    let by_name = std.text.cmp(a.name, b.name)
+    if by_name is .Equal {
+        let by_stream = std.text.cmp(meal_stream_text(a.stream), meal_stream_text(b.stream))
+        if by_stream is .Equal {
+            let by_id = std.text.cmp(a.id, b.id)
+            if by_id is .Equal {
+                if a.revision > b.revision { return .Less }
+                if a.revision < b.revision { return .Greater }
+                return .Equal
+            }
+            return by_id
+        }
+        return by_stream
+    }
+    by_name
+}
+
+priv struct MealWeekDayState {
+    meals: u64
+    total: Option<Meal.Total>
+}
+
+// Weekly nutrition over the elapsed local-date range [start, start + elapsed).
+// Meal dates are the recorded offset date prefix, never re-zoned. Only active
+// latest revisions contribute; totals use the stored unrounded values and are
+// rounded once for display. Unlogged days remain unknown (null), not zero.
+priv fn meal_weekly(person: str, window: WeeklyWindow)
+    -> Meal.Weekly needs { Sql } fails { Meal.Error } {
+    meal_key(person)?
+    let start_date = std.time.parse_date(window.start) catch { _ => fail .InvalidTime }
+    let end_date = std.time.parse_date(window.end) catch { _ => fail .InvalidTime }
+    let start_days = std.time.days_from_civil(start_date)
+    let end_days = std.time.days_from_civil(end_date)
+    if end_days < start_days { fail .InvalidTime }
+    let elapsed = if window.elapsed > 7u64 { 7u64 } else { window.elapsed }
+    let elapsed_end_days = start_days + elapsed.to_i64()
+    let elapsed_end = std.time.format_date(std.time.civil_from_days(elapsed_end_days))
+
+    let meals: u64 = 0u64
+    let days: u64 = 0u64
+    let total: Option<Meal.Total> = .None
+    let day_states: Map<str, MealWeekDayState> = Map.new()
+    let frequencies: Vec<Meal.ItemFrequency> = []
+    let frequency_index: Map<str, u64> = Map.new()
+    let frequency_last_day: Map<str, str> = Map.new()
+    let refs: Vec<Meal.WeeklyRef> = []
+    let refs_truncated = false
+
+    let after_day = ""
+    let after_ns = 0i64
+    let after_seq = 0i64
+    if elapsed > 0u64 {
+        let scope = MealWeekScope {
+            person: person.clone(),
+            start: window.start.clone(),
+            end: elapsed_end.clone(),
+        }
+        while true {
+            let (records, last_day, last_ns, last_seq) = meal_week_page(
+                scope, after_day, after_ns, after_seq)?
+            let fetched = records.len()
+            for record in records {
+                let .Logged { id, revision, meal, lines, total: record_total } = record else {
+                    fail .Storage
+                }
+                let date = meal.eaten_at[0..10].clone()
+                after_day = last_day.clone()
+                after_ns = last_ns
+                after_seq = last_seq
+                meals += 1u64
+                match day_states.get_cloned(date) {
+                    .None => {
+                        days += 1u64
+                        day_states.insert(date.clone(), MealWeekDayState {
+                            meals: 1u64,
+                            total: .Some(record_total.clone()),
+                        })
+                    }
+                    .Some(state) => {
+                        let .Some(prior_total) = state.total else { fail .Storage }
+                        let updated = MealWeekDayState {
+                            meals: state.meals + 1u64,
+                            total: .Some(add_totals(prior_total, record_total.clone())?),
+                        }
+                        day_states.insert(date.clone(), updated)
+                    }
+                }
+                match total {
+                    .None => { total = .Some(record_total.clone()) }
+                    .Some(sum) => { total = .Some(add_totals(sum, record_total.clone())?) }
+                }
+                if refs.len() < 100u64 {
+                    refs.push(Meal.WeeklyRef {
+                        id: id.clone(),
+                        revision,
+                        date: date.clone(),
+                        kind: meal.kind,
+                        eaten_at: meal.eaten_at.clone(),
+                    })
+                } else {
+                    refs_truncated = true
+                }
+                if lines.len() != meal.items.len() { fail .Storage }
+                let seen: std.BTreeSet<str> = std.BTreeSet.new()
+                let i: u64 = 0u64
+                while i < meal.items.len() {
+                    let label = lines[i].name.clone()
+                    if !label.trim().is_empty() {
+                        let stream: Meal.Stream = .Ingredient
+                        let item_id = ""
+                        let item_revision = 0i64
+                        match meal.items[i].clone() {
+                            .Ingredient { ingredient_id, revision, .. } => {
+                                stream = .Ingredient
+                                item_id = ingredient_id
+                                item_revision = revision ?? 0i64
+                            }
+                            .Recipe { recipe_id, revision, .. } => {
+                                stream = .Recipe
+                                item_id = recipe_id
+                                item_revision = revision ?? 0i64
+                            }
+                        }
+                        let stream_key = meal_stream_text(stream)
+                        let key = "${stream_key}:${item_id}:${item_revision}"
+                        if seen.insert(key.clone()) {
+                            match frequency_index.get_cloned(key.clone()) {
+                                .Some(index) => {
+                                    frequencies[index].meals += 1u64
+                                    let new_day = match frequency_last_day.get_view(key.clone()) {
+                                        .None => true
+                                        .Some(previous) => previous != date
+                                    }
+                                    if new_day {
+                                        frequencies[index].days += 1u64
+                                        frequency_last_day.insert(key.clone(), date.clone())
+                                    }
+                                }
+                                .None => {
+                                    let index = frequencies.len()
+                                    frequency_index.insert(key.clone(), index)
+                                    frequency_last_day.insert(key.clone(), date.clone())
+                                    frequencies.push(Meal.ItemFrequency {
+                                        name: label.clone(),
+                                        stream: stream,
+                                        id: item_id.clone(),
+                                        revision: item_revision,
+                                        meals: 1u64,
+                                        days: 1u64,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    i += 1u64
+                }
+            }
+            if fetched < 16u64 { break }
+            after_day = last_day
+            after_ns = last_ns
+            after_seq = last_seq
+        }
+    }
+
+    let total_output: Option<Meal.Total> = .None
+    let estimated = false
+    let average_kcal: Option<f64> = .None
+    let average_protein: Option<f64> = .None
+    let average_carbs: Option<f64> = .None
+    let average_fat: Option<f64> = .None
+    let calendar_average_kcal: Option<f64> = .None
+    let calendar_average_protein: Option<f64> = .None
+    let calendar_average_carbs: Option<f64> = .None
+    let calendar_average_fat: Option<f64> = .None
+    let macros: Option<Meal.WeeklyMacros> = .None
+    if total is .Some(raw) {
+        total_output = .Some(display_total(raw.clone()))
+        estimated = raw.estimated
+        let kcal = decimal.Decimal.to_f64(raw.nutrition.kcal)
+        let protein = decimal.Decimal.to_f64(raw.nutrition.protein)
+        let carbs = decimal.Decimal.to_f64(raw.nutrition.carbs)
+        let fat = decimal.Decimal.to_f64(raw.nutrition.fat)
+        if days > 0u64 {
+            let denom = days.to_f64()
+            average_kcal = .Some(kcal / denom)
+            average_protein = .Some(protein / denom)
+            average_carbs = .Some(carbs / denom)
+            average_fat = .Some(fat / denom)
+        }
+        if elapsed > 0u64 && days == elapsed {
+            let denom = elapsed.to_f64()
+            calendar_average_kcal = .Some(kcal / denom)
+            calendar_average_protein = .Some(protein / denom)
+            calendar_average_carbs = .Some(carbs / denom)
+            calendar_average_fat = .Some(fat / denom)
+        }
+        let protein_kcal = protein * 4.0
+        let carbs_kcal = carbs * 4.0
+        let fat_kcal = fat * 9.0
+        let macro_sum = protein_kcal + carbs_kcal + fat_kcal
+        if macro_sum > 0.0 {
+            macros = .Some(Meal.WeeklyMacros {
+                protein_percent: protein_kcal / macro_sum * 100.0,
+                carbs_percent: carbs_kcal / macro_sum * 100.0,
+                fat_percent: fat_kcal / macro_sum * 100.0,
+                approximate: true,
+            })
+        }
+    }
+
+    let daily: Vec<Meal.WeeklyDay> = []
+    let day_cursor = start_days
+    let full_end_days = start_days + 7i64
+    while day_cursor < full_end_days {
+        let date = std.time.format_date(std.time.civil_from_days(day_cursor))
+        let day = Meal.WeeklyDay {
+            date: date.clone(),
+            meals: 0u64,
+            total: .None,
+            kcal: .None,
+            protein: .None,
+            carbs: .None,
+            fat: .None,
+            estimated: false,
+        }
+        match day_states.get_cloned(date) {
+            .Some(state) => {
+                day.meals = state.meals
+                match state.total {
+                    .Some(raw) => {
+                        day.total = .Some(display_total(raw.clone()))
+                        day.kcal = .Some(decimal.Decimal.to_f64(raw.nutrition.kcal))
+                        day.protein = .Some(decimal.Decimal.to_f64(raw.nutrition.protein))
+                        day.carbs = .Some(decimal.Decimal.to_f64(raw.nutrition.carbs))
+                        day.fat = .Some(decimal.Decimal.to_f64(raw.nutrition.fat))
+                        day.estimated = raw.estimated
+                    }
+                    .None => ()
+                }
+            }
+            .None => ()
+        }
+        daily.push(move day)
+        day_cursor += 1i64
+    }
+
+    frequencies.sort_by { a, b => meal_frequency_order(a, b) }
+    let top: Vec<Meal.ItemFrequency> = []
+    let take = if frequencies.len() > 10u64 { 10u64 } else { frequencies.len() }
+    let fi: u64 = 0u64
+    while fi < take {
+        top.push(frequencies[fi].clone())
+        fi += 1u64
+    }
+
+    Meal.Weekly {
+        meals,
+        days,
+        elapsed_days: elapsed,
+        total: total_output,
+        estimated,
+        average_kcal,
+        average_protein,
+        average_carbs,
+        average_fat,
+        calendar_average_kcal,
+        calendar_average_protein,
+        calendar_average_carbs,
+        calendar_average_fat,
+        macros,
+        frequencies: top,
+        daily,
+        refs,
+        refs_truncated,
+    }
+}

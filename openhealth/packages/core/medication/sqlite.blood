@@ -746,6 +746,13 @@ pub layer Medication.Events: Medication needs { Sql } {
         let now = Sql.now_ns()
         Medication.compute_adherence(snapshots, active, from, to, regimen_id, now)?
     }
+
+    fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } {
+        Medication.validate_person(person)?
+        let snapshots = load_all_snapshots(person)?
+        let active = load_active_records(person)?
+        Medication.compute_weekly(snapshots, active, window)?
+    }
 }
 
 priv fn open_medications(path: str) -> std.sync.Mutex<bsqlite.Database>
@@ -887,6 +894,15 @@ pub layer Medication.Sqlite(path: str): Medication needs { std.sys.Fs, std.sys.C
             provide { NativeSql(db), Medication.Events } {
                 med_begin(db, mut poisoned, false)?
                 med_finish(db, mut poisoned, try Medication.adherence(person, from, to, regimen_id), false)?
+            }
+        }
+    }
+
+    fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(db), Medication.Events } {
+                med_begin(db, mut poisoned, false)?
+                med_finish(db, mut poisoned, try Medication.weekly(person, window), false)?
             }
         }
     }

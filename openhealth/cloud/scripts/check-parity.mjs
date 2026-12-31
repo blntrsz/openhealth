@@ -270,6 +270,99 @@ const calls = [
     requestId: "workout-err-extra",
     workout: { ...workoutSimple, extra: true },
   }, { looseError: true }],
+  ["ingredient.create", {
+    requestId: "weekly-food",
+    ingredient: {
+      name: "Weekly Oats",
+      nutrition: { kcal: "380", protein: "13", carbs: "66", fat: "7", fiber: "10" },
+      source: { type: "product_label" },
+    },
+  }],
+  ["meal.log", {
+    requestId: "weekly-meal-1",
+    meal: {
+      type: "breakfast",
+      eatenAt: "2026-03-24T08:00:00+01:00",
+      items: [{ type: "ingredient", ingredientId: "2", quantity: { type: "grams", amount: "100" } }],
+    },
+  }],
+  ["meal.log", {
+    requestId: "weekly-meal-2",
+    meal: {
+      type: "snack",
+      eatenAt: "2026-03-25T16:30:00+01:00",
+      items: [{ type: "ingredient", ingredientId: "2", quantity: { type: "grams", amount: "50" } }],
+    },
+  }],
+  ["lab.log", {
+    report: {
+      laboratory: "Weekly Synthetic Lab",
+      externalId: "W",
+      collectedAt: "2026-03-26T09:00:00+01:00",
+      documentRef: "weekly-doc",
+      observations: [{
+        id: "weekly-marker",
+        biomarker: "weekly-marker",
+        source: { label: "Weekly marker", value: "5.4" },
+        value: { type: "quantity", amount: "5.4", unit: "mmol/L" },
+        interpretation: "high",
+      }],
+    },
+  }],
+  ["record_workout", {
+    requestId: "weekly-workout-1",
+    workout: {
+      day: "2026-03-23",
+      time: "07:30",
+      kind: "strength",
+      measurements: { durationSeconds: 1800 },
+      efforts: [{
+        type: "strength",
+        name: "Weekly Squat",
+        sets: [{ reps: 5, load: { type: "external", kg: 60 } }],
+      }],
+    },
+  }],
+  ["record_workout", {
+    requestId: "weekly-workout-2",
+    workout: {
+      day: "2026-03-25",
+      kind: "cardio",
+      efforts: [{
+        type: "cardio",
+        name: "Weekly Run",
+        measurements: { durationSeconds: 1200, distanceM: 4000 },
+      }],
+    },
+  }],
+  ["medication_set_regimen", {
+    requestId: "weekly-med",
+    regimen: {
+      name: "Weekly Med",
+      category: "medicine",
+      source: "prescribed",
+      dose: { amount: "1", unit: "tablet" },
+      schedule: { type: "daily", times: ["08:00"] },
+      startsOn: "2026-03-23",
+      endsOn: "2026-03-29",
+      timeZone: "UTC",
+    },
+  }],
+  ["medication_record_intake", {
+    requestId: "weekly-med-intake",
+    occurrenceId: "2:2026-03-24:08:00",
+    occurredAt: "2026-03-24T08:05:00Z",
+  }],
+  ["weekly_review", { date: "2026-03-25", timeZone: "UTC", comparison: "previous_week" }],
+  ["weekly_review", { date: "2026-03-23", timeZone: "Europe/Budapest", comparison: "previous_four_weeks" }],
+  ["weekly_review", {
+    date: "2026-03-25", timeZone: "UTC", comparison: "selected_week", comparisonDate: "2026-03-16",
+  }],
+  ["weekly_review", { date: "2007-01-01", timeZone: "UTC", comparison: "previous_week" }],
+  ["weekly_review", { date: "2090-01-04", timeZone: "UTC" }],
+  ["weekly_review", { date: "2099-12-28", timeZone: "UTC" }],
+  ["weekly_review", { date: "2026-03-25", timeZone: "Invalid/Zone" }],
+  ["weekly_review", { date: "2026-03-25", comparison: "selected_week" }],
 ];
 const scheduleIndex = calls.findIndex(([name, args]) =>
   name === "medication_schedule" && args.from === "2026-01-01" && args.to === "2026-01-08",

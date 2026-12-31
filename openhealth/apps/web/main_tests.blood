@@ -207,6 +207,7 @@ test "invalid configured person preserves preexisting status mappings" {
         assert post(r#"{"view":"labs"}"#).status == 400
         assert post(r#"{"view":"medications"}"#).status == 400
         assert post(r#"{"view":"workouts","start":"2026-12-27"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-03-23"}"#).status == 503
     }
 }
 
@@ -254,6 +255,12 @@ test "domain error variants map to stable HTTP statuses" {
     assert medication_status(.NotFound) == 404
     assert medication_status(.Conflict) == 409
     assert medication_status(.Storage) == 503
+
+    assert weekly_status(.InvalidDate) == 400
+    assert weekly_status(.InvalidComparison) == 400
+    assert weekly_status(.InvalidTimeZone) == 400
+    assert weekly_status(.InvalidPerson) == 503
+    assert weekly_status(.Storage) == 503
 
     assert workout_status(.InvalidInput) == 400
     assert workout_status(.InvalidDay) == 400
@@ -504,5 +511,87 @@ test "language is shared by native apps for one user and only writable from the 
             return
         }
         assert std.json.decode<Language>(value)?.language == "hu"
+    }
+}
+
+test "weekly view serves the configured person's review with request clock and isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/weekly-web.db"), core.Meal.Sqlite("/weekly-web.db"),
+        core.Lab.Sqlite("/weekly-web.db"), core.Medication.Sqlite("/weekly-web.db"), core.Workout.Sqlite("/weekly-web.db"),
+        Profile("a"), Dashboard("/", "/prefs") } {
+        std.sys.Clock.Test.advance(std.time.seconds(1774353600))
+        let _ = core.weight.Weight.log("a", 70.0)?
+        let _ = core.weight.Weight.log("b", 99.0)?
+        let response = post(r#"{"view":"weekly","date":"2026-03-24","timeZone":"UTC","comparison":"previous_week"}"#)
+        assert response.status == 200
+        let .Text(body) = response.body else {
+            assert false
+            return
+        }
+        let report = std.json.decode<core.Weekly.Report>(body)?
+        assert report.period.week_start == "2026-03-23"
+        assert report.period.week_end_inclusive == "2026-03-29"
+        assert report.period.week_end_exclusive == "2026-03-30"
+        assert report.period.time_zone == "UTC"
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 2
+        assert report.comparison == "previous_week"
+        let .Some(weight) = report.weight else {
+            assert false
+            return
+        }
+        assert weight.average_kg == .Some(70.0)
+        assert weight.count == 1
+
+        let .Text(default_body) = post(r#"{"view":"weekly"}"#).body else {
+            assert false
+            return
+        }
+        let default_report = std.json.decode<core.Weekly.Report>(default_body)?
+        assert default_report.period.week_start == "2026-03-23"
+        assert default_report.period.time_zone == "UTC"
+        assert default_report.period.status == "in_progress"
+        assert default_report.comparison == "previous_week"
+
+        let .Text(other_body) = post(r#"{"view":"weekly","date":"2026-03-24"}"#).body else {
+            assert false
+            return
+        }
+        let other_report = std.json.decode<core.Weekly.Report>(other_body)?
+        let .Some(other_weight) = other_report.weight else {
+            assert false
+            return
+        }
+        assert other_weight.average_kg == .Some(70.0)
+        assert other_weight.count == 1
+
+        assert post(r#"{"view":"weekly","personId":"b"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-02-30"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-03-24","timeZone":"Invalid/Zone"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-03-24","comparison":"last_year"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-03-24","comparison":"selected_week"}"#).status == 400
+        assert post(r#"{"view":"weekly","date":"2026-03-24","comparison":"selected_week","comparisonDate":"2026-03-10"}"#).status == 200
+    }
+}
+
+test "weekly view is isolated and accepts an empty person" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/weekly-empty.db"), core.Meal.Sqlite("/weekly-empty.db"),
+        core.Lab.Sqlite("/weekly-empty.db"), core.Medication.Sqlite("/weekly-empty.db"), core.Workout.Sqlite("/weekly-empty.db"),
+        Profile("nobody"), Dashboard("/", "/prefs") } {
+        std.sys.Clock.Test.advance(std.time.seconds(1774353600))
+        let _ = core.weight.Weight.log("a", 70.0)?
+        let response = post(r#"{"view":"weekly","date":"2026-03-24","timeZone":"UTC"}"#)
+        assert response.status == 200
+        let .Text(body) = response.body else {
+            assert false
+            return
+        }
+        let report = std.json.decode<core.Weekly.Report>(body)?
+        assert report.period.week_start == "2026-03-23"
+        let .Some(weight) = report.weight else {
+            assert false
+            return
+        }
+        assert weight.count == 0
+        assert weight.average_kg.is_none()
     }
 }

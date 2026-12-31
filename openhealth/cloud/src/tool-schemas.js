@@ -4337,5 +4337,38 @@ export const toolSchemas = [
         }
       }
     }
+  },
+  {
+    "name": "weekly_review",
+    "description": "Read a weekly health review for one person with optional date, reporting time zone, comparison mode and comparison date. Returns a structured report without recalculating metrics.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Any local date in YYYY-MM-DD format inside the reviewed week. Defaults to today in the reporting time zone."
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "Explicit supported IANA time zone identifier. Defaults to UTC."
+        },
+        "comparison": {
+          "type": "string",
+          "enum": [
+            "previous_week",
+            "previous_four_weeks",
+            "selected_week"
+          ],
+          "description": "Comparison mode: previous_week, previous_four_weeks or selected_week. Defaults to previous_week."
+        },
+        "comparisonDate": {
+          "type": "string",
+          "format": "date",
+          "description": "Any local date in the comparison week in YYYY-MM-DD format. Required for selected_week."
+        }
+      }
+    }
   }
 ];

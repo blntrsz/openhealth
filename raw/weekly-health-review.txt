@@ -1,0 +1,355 @@
+Implement a Weekly Health Review feature in OpenHealth that aggregates
+existing health records into a useful, trustworthy and visually polished
+weekly report.
+
+Inspect the latest main branch, existing domain implementations, MCP
+tools, dashboard, native and cloud architecture, and relevant wiki
+pages before implementing.
+
+Follow AGENTS.md, the Blood skill and existing project conventions.
+
+OBJECTIVE
+
+Give users a single place to understand their recorded health activity
+over a week, compare it with previous weeks and identify meaningful
+changes in their habits and measurements.
+
+The weekly review should work entirely from existing OpenHealth data.
+
+It must remain useful without an external AI service, additional manual
+logging or a new goals system.
+
+1. NAVIGATION
+
+Add a Weekly Review view accessible from the dashboard overview.
+
+Include a compact weekly summary on the main dashboard with a link
+to the complete review.
+
+Support:
+
+- Current week.
+- Previous completed week.
+- Navigation between historical weeks.
+- Direct selection of a week.
+- Return to the current week.
+
+Use Monday through Sunday as the proposed default calendar week,
+subject to existing date conventions.
+
+Clearly distinguish a week in progress from a completed week.
+
+Display the exact date range being reviewed.
+
+2. WEEKLY OVERVIEW
+
+Create a concise overview containing key metrics from every supported
+domain.
+
+Each metric should show:
+
+- Current value.
+- Previous comparable period's value.
+- Absolute change.
+- Relative change where meaningful.
+- Data coverage or measurement count.
+- A link to the relevant detailed section.
+
+Do not display misleading comparisons when there is insufficient data.
+
+For partial weeks, compare equivalent elapsed periods by default,
+rather than comparing an incomplete week against seven full days.
+
+3. WEIGHT
+
+Include:
+
+- Average recorded daily weight.
+- First and last recorded measurements.
+- Change between first and last measurements.
+- Difference in average weight versus the previous week.
+- Lowest and highest recorded measurements.
+- Number of days with measurements.
+- Daily weight chart.
+- Longer-term weekly average trend.
+
+Define and document how multiple measurements on one day contribute
+to the weekly calculation so that frequently measured days do not
+unintentionally dominate the average.
+
+Avoid claiming fat loss or muscle gain from weight measurements alone.
+
+4. NUTRITION
+
+Include:
+
+- Average recorded daily calories.
+- Average protein, carbohydrates and fat.
+- Weekly recorded nutrient totals.
+- Macronutrient distribution.
+- Daily calorie chart.
+- Daily protein chart.
+- Number of meals recorded.
+- Number of days containing meal records.
+- Most frequently recorded foods and meals, where supported.
+- Comparison with the previous equivalent period.
+
+Reuse the existing meal and nutrition calculation rules.
+
+Clearly distinguish averages across recorded days from averages
+across the entire calendar week.
+
+Do not treat an unlogged day as zero calories.
+
+Do not assume that a day containing one recorded meal represents a
+complete day of eating.
+
+Preserve unknown or unavailable nutrient values.
+
+Allow users to select a day and inspect its existing meal diary.
+
+5. WORKOUTS
+
+Use the existing Workout Diary domain.
+
+Include:
+
+- Number of completed workout sessions.
+- Number of distinct workout days.
+- Total known training duration.
+- Average known session duration.
+- Strength and cardio activity breakdown where supported.
+- Total recorded sets and repetitions where meaningful.
+- Recorded cardio distance where units are comparable.
+- Most frequently performed exercises.
+- Comparison with the previous equivalent period.
+- A day-by-day workout timeline.
+
+Respect the existing workout domain's distinctions between load kinds,
+bodyweight, assisted movements and external resistance.
+
+Do not combine incompatible training measures.
+
+Do not treat missing duration as zero or infer that a day without a
+recorded workout was necessarily a rest day.
+
+Only show personal records when exercises and measurements can be
+reliably compared. Otherwise defer personal-record detection.
+
+6. MEDICATIONS AND SUPPLEMENTS
+
+Include:
+
+- Scheduled doses.
+- Recorded taken doses.
+- Explicitly skipped doses.
+- Scheduled doses without a recorded outcome.
+- Recorded adherence percentage.
+- Per-regimen breakdown.
+- Courses started or completed during the week.
+- Relevant course progress.
+
+Reuse the existing medication scheduling and adherence services.
+
+Follow the documented medication rules exactly, including regimen
+time zones, eligibility, course boundaries and recorded outcomes.
+
+Never classify an unrecorded dose as a confirmed missed dose.
+Never count a future scheduled dose as overdue.
+
+Avoid medical advice or recommendations to change medication.
+
+7. LABORATORY ACTIVITY
+
+Include a small laboratory section when relevant:
+
+- Reports collected during the week.
+- Number of observations.
+- Laboratory-provided flags.
+- Latest comparable changes where supported.
+- Links to the original reports and biomarker trends if available.
+
+Do not invent clinical interpretations or automatically diagnose
+conditions.
+
+Keep this section compact when no laboratory activity occurred.
+
+8. WEEKLY ACTIVITY CALENDAR
+
+Create a compact seven-column visualization showing Monday through
+Sunday, with rows for:
+
+- Weight measurements.
+- Meal records.
+- Workouts.
+- Medication outcomes.
+- Laboratory reports.
+
+Use accessible symbols and labels to distinguish recorded activity,
+partial information, unknown data, scheduled activity and future days.
+
+Make each relevant day interactive so users can open the corresponding
+daily diary.
+
+Treat this as a record of available data, not a judgment of whether
+the user had a healthy day.
+
+9. HIGHLIGHTS AND INSIGHTS
+
+Generate a concise list of deterministic, evidence-backed observations.
+
+Examples:
+
+- Average recorded weight was 0.4 kg lower than last week.
+- You recorded four workouts, compared with three last week.
+- Average recorded protein increased by 12 g per logged day.
+- You recorded medication intake for 13 of 14 eligible scheduled doses.
+- Meal records were available on five of seven days.
+
+Prioritize useful changes and avoid repetitive observations.
+
+Each highlight must be traceable to its underlying calculations
+and records.
+
+Use factual, neutral and supportive language.
+
+Do not:
+
+- Invent goals or nutritional targets.
+- Assign an arbitrary overall health score.
+- Infer causation from correlations.
+- Treat missing records as unhealthy behavior.
+- Generate diagnoses or unsolicited medical recommendations.
+- Require an LLM to calculate or generate the dashboard.
+
+Return structured highlights that can be rendered consistently in
+English and Hungarian.
+
+10. HISTORICAL COMPARISON
+
+Allow users to compare the selected week with:
+
+- The previous equivalent week.
+- The average of the previous four completed weeks.
+- A manually selected historical week.
+
+Provide an optional compact 8–12 week trend for key metrics.
+
+Show the number of contributing weeks and relevant data coverage.
+
+Handle sparse histories, incomplete weeks and newly registered users
+gracefully.
+
+11. MCP SUPPORT
+
+Expose the weekly review through a dedicated read-only MCP tool,
+using a name consistent with existing project conventions.
+
+Support a date identifying the desired week and optional comparison
+settings.
+
+Return structured data including:
+
+- Exact reporting period.
+- Comparison period.
+- Domain-specific metrics.
+- Changes between periods.
+- Data coverage.
+- Structured highlights.
+- Relevant source references.
+- Explicit unavailable or incomplete states.
+
+An MCP client should be able to answer requests such as:
+
+- Give me my weekly health review.
+- Compare last week with my previous four weeks.
+- Summarize my nutrition and training this week.
+- What changed compared with last week?
+
+The MCP client should be able to produce a natural-language summary
+without independently recalculating the underlying metrics.
+
+12. ARCHITECTURE
+
+Implement a shared, read-only reporting service in Blood.
+
+Compose existing domain services and reuse their public calculations.
+Avoid duplicating business logic in JavaScript, the cloud Worker or
+MCP handlers.
+
+Preserve existing domain boundaries.
+
+Use efficient date-range queries and handle pagination completely.
+Avoid excessive per-day or per-record requests.
+
+Respect each domain's existing timestamp, recorded-date and timezone
+semantics.
+
+Keep native and cloud results consistent.
+
+Do not persist duplicate snapshots of health records unless a clear
+requirement justifies it. Historical reviews should reflect corrections
+and retractions.
+
+Preserve authenticated profile isolation and existing local access
+boundaries.
+
+13. DESIGN
+
+Follow the existing OpenHealth dashboard design.
+
+Create a clean, calm, compact report that can be understood in under
+a minute, with detailed breakdowns available on demand.
+
+Use:
+
+- Clear typography and visual hierarchy.
+- Compact metric summaries.
+- Restrained comparison indicators.
+- Small, readable charts.
+- Progressive disclosure.
+- Responsive mobile layouts.
+- Accessible interaction and chart alternatives.
+
+Avoid an excessive grid of disconnected cards.
+
+Do not use green and red to imply that every increase or decrease
+is automatically good or bad.
+
+Support English and Hungarian throughout.
+
+14. EDGE CASES AND TESTING
+
+Add synthetic fixtures and automated tests covering:
+
+- A complete week across all domains.
+- A week with no records.
+- An incomplete current week.
+- Missing days and incomplete nutrition records.
+- Multiple measurements on the same day.
+- Missing workout durations.
+- Regimens starting and ending midweek.
+- Future medication doses.
+- Medication timezone differences.
+- Week boundaries across months and years.
+- Daylight-saving transitions.
+- Corrections and retractions.
+- Multiple pages of records.
+- Zero denominators.
+- Unavailable comparison periods.
+- Partial domain failures.
+- Profile isolation.
+- Native and cloud parity.
+
+Verify the dashboard in a browser on desktop and mobile.
+
+Update the README, wiki, documented calculation rules and wiki log.
+Clearly identify any proposed business rules requiring owner approval.
+
+Run the required Blood, Wasm, cloud and dashboard checks.
+
+Implement the complete feature, including backend, MCP, frontend,
+localization and automated tests.
+
+Do not introduce scheduled notifications, external AI dependencies
+or a goals system as part of this initial implementation.

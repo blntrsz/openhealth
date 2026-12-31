@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { validateSchema, validateToolInput } from "../src/schema-validation.js";
 import { dispatchTool } from "../src/handlers.js";
 import { parseRpc } from "../src/parse-rpc.js";
+import { toolSchemas } from "../src/tool-schemas.js";
+import { labels } from "../src/labels.js";
 
 test("schema validation enforces the actual MCP schema subset", () => {
   const schema = {
@@ -550,6 +552,54 @@ test("workout tool schemas accept declared effort, load and measurement shapes",
   );
   assert.equal(validateToolInput("workout_history", { includeRetracted: "false" }), false);
   assert.equal(validateToolInput("record_workout", { requestId: "w1", workout: simple, extra: true }), false);
+});
+
+test("weekly_review schema validates optional arguments and omits client personId", () => {
+  const schema = toolSchemas.find((tool) => tool.name === "weekly_review");
+  assert.ok(schema, "weekly_review is in the generated tool schemas");
+  assert.equal(schema.inputSchema.additionalProperties, false);
+  assert.equal(schema.inputSchema.properties.personId, undefined);
+  assert.equal(Object.hasOwn(schema.inputSchema.properties, "comparisonDate"), true);
+  assert.equal(
+    schema.inputSchema.properties.comparisonDate.description,
+    labels.en.weekly_comparison_date,
+  );
+  const allDescriptions = [];
+  const collect = (value) => {
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item);
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        if (key === "description" && typeof child === "string") allDescriptions.push(child);
+        else collect(child);
+      }
+    }
+  };
+  collect(toolSchemas);
+  assert.deepEqual(
+    allDescriptions.filter((text) => /__[A-Z][A-Z0-9_]*__/.test(text)),
+    [],
+    "tool schema descriptions contain no template placeholders",
+  );
+  assert.deepEqual(schema.inputSchema.properties.comparison.enum, [
+    "previous_week", "previous_four_weeks", "selected_week",
+  ]);
+  assert.equal(validateToolInput("weekly_review", {}), true);
+  assert.equal(validateToolInput("weekly_review", {
+    date: "2026-03-25",
+    timeZone: "Europe/Budapest",
+    comparison: "previous_four_weeks",
+  }), true);
+  assert.equal(validateToolInput("weekly_review", {
+    comparison: "selected_week",
+    comparisonDate: "2026-03-18",
+  }), true);
+  assert.equal(validateToolInput("weekly_review", { personId: "forged" }), false);
+  assert.equal(validateToolInput("weekly_review", { extra: true }), false);
+  assert.equal(validateToolInput("weekly_review", { date: "2026-02-30" }), false);
+  assert.equal(validateToolInput("weekly_review", { date: 20260325 }), false);
+  assert.equal(validateToolInput("weekly_review", { comparison: "last_year" }), false);
+  assert.equal(validateToolInput("weekly_review", { timeZone: 1 }), false);
 });
 
 test("parseRpc preserves workout decimal tokens only in declared contexts", () => {

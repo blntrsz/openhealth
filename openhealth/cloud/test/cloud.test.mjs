@@ -353,7 +353,7 @@ test("OpenHealth cloud: auth, tenant isolation, weight, lab, meal and MCP", asyn
       assert.equal(init.json.id, "init-1");
       assert.equal(init.json.result.protocolVersion, "2025-11-25");
       const list = await c.mcp(api.token, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-      assert.equal(list.json.result.tools.length, 44);
+      assert.equal(list.json.result.tools.length, 45);
       for (const tool of list.json.result.tools) {
         assert.equal(tool.inputSchema.properties.personId, undefined, tool.name);
         assert.ok(!(tool.inputSchema.required ?? []).includes("personId"), tool.name);
@@ -618,7 +618,7 @@ test("OpenHealth cloud: medication tracking, Wasm dispatch, isolation, concurren
           recordId: overrideRecord.id,
           revision: 4,
         }),
-        /No matching/i,
+        /not found/i,
       );
 
       const activeHistory = await ok(c, med.token, "medication_history", {});
@@ -893,18 +893,18 @@ test("OpenHealth cloud: medication tracking, Wasm dispatch, isolation, concurren
       assert.equal(bobAdherence.lastIntake, null);
       assert.match(
         await err(c, bob.token, "medication_end_regimen", { requestId: "bob-end", id: "1", revision: 1 }),
-        /No matching/i,
+        /not found/i,
       );
       assert.match(
         await err(c, bob.token, "medication_correct_record", { requestId: "bob-correct", recordId: "2", revision: 1 }),
-        /No matching/i,
+        /not found/i,
       );
       assert.match(
         await err(c, bob.token, "medication_skip_dose", {
           requestId: "bob-skip",
           occurrenceId: "1:2026-01-02:08:00",
         }),
-        /No matching/i,
+        /not found/i,
       );
       const bobRegimen = await ok(c, bob.token, "medication_set_regimen", { requestId: "regimen-1", regimen });
       assert.notEqual(bobRegimen.id, created.id);

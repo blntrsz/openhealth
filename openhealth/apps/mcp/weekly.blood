@@ -1,0 +1,31 @@
+namespace openhealth.mcp
+
+priv fn weekly_schema(t: i18n.Labels) -> mcp.Schema fails { mcp.Error } {
+    let raw = r#"{"type":"object","additionalProperties":false,"required":["personId"],"properties":{"personId":{"type":"string","minLength":1,"description":"__PERSON__"},"date":{"type":"string","format":"date","description":"__DATE__"},"timeZone":{"type":"string","description":"__ZONE__"},"comparison":{"type":"string","enum":["previous_week","previous_four_weeks","selected_week"],"description":"__COMPARISON__"},"comparisonDate":{"type":"string","format":"date","description":"__COMPARISON_DATE__"}}}"#
+    let s = raw.replace("__PERSON__", json_text(t.weekly_person_id))
+    s = s.replace("__DATE__", json_text(t.weekly_date))
+    s = s.replace("__ZONE__", json_text(t.weekly_time_zone))
+    s = s.replace("__COMPARISON__", json_text(t.weekly_comparison))
+    s = s.replace("__COMPARISON_DATE__", json_text(t.weekly_comparison_date))
+    mcp.Schema.parse(s)?
+}
+
+priv fn add_weekly_tools(t: i18n.Labels, mut tools: Vec<mcp.Tool>) fails { mcp.Error } {
+    tools.push(mcp.Tool.new(
+        "weekly_review",
+        t.weekly_review.clone(),
+        weekly_schema(t)?,
+    ))
+}
+
+priv fn handle_weekly(call: mcp.Tool.Call, t: i18n.Labels) -> mcp.Tool.Result needs { core.Weekly } {
+    try { structured(tools.weekly(call.name, call.arguments_raw)?)? } catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error(t.weekly_invalid_arguments.clone())
+        mcp.Error { .. } => mcp.Tool.Result.error(t.weekly_encode_error.clone())
+        core.Weekly.Error.InvalidDate => mcp.Tool.Result.error(t.weekly_invalid_date.clone())
+        core.Weekly.Error.InvalidComparison => mcp.Tool.Result.error(t.weekly_invalid_comparison.clone())
+        core.Weekly.Error.InvalidTimeZone => mcp.Tool.Result.error(t.weekly_invalid_time_zone.clone())
+        core.Weekly.Error.InvalidPerson => mcp.Tool.Result.error(t.weekly_invalid_person.clone())
+        core.Weekly.Error.Storage => mcp.Tool.Result.error(t.weekly_storage_error.clone())
+    }
+}

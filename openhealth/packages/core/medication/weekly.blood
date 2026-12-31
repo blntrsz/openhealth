@@ -1,0 +1,362 @@
+namespace core
+
+priv const MED_WEEKLY_MAX_BYTES: u64 = 524288u64
+
+priv struct MedWeeklyBounds {
+    start: str,
+    sunday: str,
+    end_exclusive: str,
+    now_ns: i64,
+    shift_days: i64,
+    elapsed: u64,
+    partial: bool,
+}
+
+priv fn weekly_zero_day(date: str) -> Medication.WeeklyDay {
+    Medication.WeeklyDay {
+        date: date.clone(),
+        expected: 0u64,
+        taken: 0u64,
+        skipped: 0u64,
+        unlogged: 0u64,
+        upcoming: 0u64,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: 0u64,
+    }
+}
+
+priv fn weekly_bounds(window: WeeklyWindow) -> MedWeeklyBounds fails { Medication.Error } {
+    if window.shift_days < 0i64 { fail .InvalidInput }
+    if window.elapsed > 7u64 { fail .InvalidInput }
+    let _ = Medication.zone_rule(window.zone)?
+    let _ = Medication.parse_local_date(window.start)?
+    let _ = Medication.parse_local_date(window.end)?
+    let _ = Medication.parse_local_date(window.sunday)?
+    let start = window.start.clone()
+    let sunday = window.sunday.clone()
+    let end_exclusive = window.end.clone()
+    let start_days = Medication.date_days(start)?
+    let sunday_days = Medication.date_days(sunday)?
+    let end_days = Medication.date_days(end_exclusive)?
+    if sunday_days < start_days { fail .InvalidDate }
+    if sunday_days - start_days + 1i64 != 7i64 { fail .InvalidInput }
+    if end_days < start_days || end_days > sunday_days + 1i64 { fail .InvalidDate }
+    MedWeeklyBounds {
+        start,
+        sunday,
+        end_exclusive,
+        now_ns: window.now_ns,
+        shift_days: window.shift_days,
+        elapsed: window.elapsed,
+        partial: window.partial,
+    }
+}
+
+priv fn weekly_cutoff_ns(bounds: MedWeeklyBounds, zone: str) -> i64 fails { Medication.Error } {
+    if bounds.elapsed == 0u64 {
+        let midnight = Medication.resolve_local(zone, bounds.start, "00:00")?
+        return midnight.ns - 1i64
+    }
+    if !bounds.partial {
+        let next_midnight = Medication.resolve_local(zone, bounds.end_exclusive, "00:00")?
+        return next_midnight.ns - 1i64
+    }
+    if bounds.shift_days == 0i64 {
+        return bounds.now_ns
+    }
+    Medication.shift_local_instant_days(zone, bounds.now_ns, -bounds.shift_days)?
+}
+
+priv struct MedWeeklyResolved {
+    cutoff_ns: i64,
+    as_of_date: str,
+    meta: Medication.RegimenSnapshot,
+    as_of_snapshots: Vec<Medication.RegimenSnapshot>,
+    period_snapshots: Vec<Medication.RegimenSnapshot>,
+}
+
+priv fn weekly_earliest_until(snapshots: Vec<Medication.RegimenSnapshot>, date: str) -> Option<Medication.RegimenSnapshot> {
+    let best: Option<Medication.RegimenSnapshot> = .None
+    for snapshot in snapshots {
+        if std.text.cmp(snapshot.effective_from, date) is .Greater { continue }
+        let replace = if best is .Some(current) {
+            let order = std.text.cmp(snapshot.effective_from, current.effective_from)
+            order is .Less || (order is .Equal && snapshot.revision < current.revision)
+        } else {
+            true
+        }
+        if replace { best = .Some(snapshot.clone()) }
+    }
+    best
+}
+
+priv fn weekly_filter_until(snapshots: Vec<Medication.RegimenSnapshot>, date: str) -> Vec<Medication.RegimenSnapshot> {
+    let out: Vec<Medication.RegimenSnapshot> = []
+    for snapshot in snapshots {
+        if std.text.cmp(snapshot.effective_from, date) is .Greater { continue }
+        out.push(snapshot.clone())
+    }
+    out
+}
+
+// Resolve the cutoff and metadata snapshot from effective-dated revisions
+// applicable at that cutoff, never from a later snapshot inside the week.
+// Iterate the zone because a revision may change the regimen time zone and the
+// cutoff instant depends on it.
+priv fn weekly_resolve_cutoffs(snapshots: Vec<Medication.RegimenSnapshot>, bounds: MedWeeklyBounds) -> Option<MedWeeklyResolved> fails { Medication.Error } {
+    let period_snapshots = weekly_filter_until(snapshots, bounds.sunday)
+    if period_snapshots.is_empty() { return .None }
+    let period_meta_opt = Medication.applicable_revision(snapshots, bounds.sunday)
+    let .Some(period_meta) = period_meta_opt else { return .None }
+    let seed_opt = weekly_earliest_until(snapshots, bounds.sunday)
+    let .Some(seed) = seed_opt else { return .None }
+    let zone = seed.regimen.time_zone.clone()
+    let cutoff_ns = 0i64
+    let as_of_date = bounds.sunday.clone()
+    let solved = false
+    let attempt = 0u64
+    let attempts = snapshots.len() + 2u64
+    while !solved && attempt < attempts {
+        let trial_cutoff = weekly_cutoff_ns(bounds, zone)?
+        let trial_date = Medication.local_date_of_epoch_ns(zone, trial_cutoff)?
+        let next_zone = match Medication.applicable_revision(snapshots, trial_date) {
+            .Some(candidate) => candidate.regimen.time_zone.clone(),
+            .None => period_meta.regimen.time_zone.clone()
+        }
+        cutoff_ns = trial_cutoff
+        as_of_date = trial_date.clone()
+        if next_zone == zone {
+            solved = true
+        } else {
+            zone = next_zone
+        }
+        attempt += 1u64
+    }
+    if !solved {
+        let final_cutoff = weekly_cutoff_ns(bounds, zone)?
+        let final_date = Medication.local_date_of_epoch_ns(zone, final_cutoff)?
+        cutoff_ns = final_cutoff
+        as_of_date = final_date.clone()
+    }
+    let as_of_snapshots = weekly_filter_until(snapshots, as_of_date)
+    let meta = match Medication.applicable_revision(snapshots, as_of_date) {
+        .Some(value) => value,
+        .None => period_meta.clone()
+    }
+    .Some(MedWeeklyResolved {
+        cutoff_ns,
+        as_of_date: as_of_date.clone(),
+        meta,
+        as_of_snapshots,
+        period_snapshots,
+    })
+}
+
+priv fn weekly_adherence(taken: u64, expected: u64) -> (Option<f64>, Option<str>) fails { Medication.Error } {
+    if taken > expected { fail .Storage }
+    let percent = Medication.format_percent(taken, expected)
+    match percent {
+        .Some(text) => {
+            let value = std.num.parse_f64(text) catch { _ => fail .Storage }
+            (.Some(value), .Some(text))
+        }
+        .None => (.None, .None)
+    }
+}
+
+priv fn weekly_in_range(date: str, start: str, sunday: str) -> bool {
+    !(std.text.cmp(date, start) is .Less) && !(std.text.cmp(sunday, date) is .Less)
+}
+
+pub fn Medication.compute_weekly(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } {
+    let bounds = weekly_bounds(window)?
+    let groups = group_timelines(snapshots)
+    let daily: Vec<Medication.WeeklyDay> = []
+    let day_index: Map<str, u64> = Map.new()
+    for i in 0..7u64 {
+        let date = Medication.add_days(bounds.start, i.to_i64())?
+        day_index.insert(date.clone(), i)
+        daily.push(weekly_zero_day(date))
+    }
+    let regimens: Vec<Medication.WeeklyRegimen> = []
+    let courses_started: Vec<str> = []
+    let courses_completed: Vec<str> = []
+    let total_expected: u64 = 0u64
+    let total_taken: u64 = 0u64
+    let total_skipped: u64 = 0u64
+    let total_unlogged: u64 = 0u64
+    let total_upcoming: u64 = 0u64
+    let total_upcoming_taken: u64 = 0u64
+    let total_upcoming_skipped: u64 = 0u64
+    let total_upcoming_unlogged: u64 = 0u64
+    let week_remaining = occurrence_limit()
+    let progress_remaining = occurrence_limit()
+
+    for gi in 0..groups.len() {
+        let group = groups[gi]
+        let resolved_opt = weekly_resolve_cutoffs(group.snapshots, bounds)?
+        let .Some(resolved) = resolved_opt else { continue }
+        let cutoff_ns = resolved.cutoff_ns
+        let as_of_date = resolved.as_of_date.clone()
+        let meta = resolved.meta
+        let zone = meta.regimen.time_zone.clone()
+        let as_of_snapshots = resolved.as_of_snapshots
+        let period_snapshots = resolved.period_snapshots
+
+        let generated = generate_occurrences_budgeted(group.snapshots, bounds.start, bounds.sunday, week_remaining)?
+        let merged = merge_regimen_schedule_owned(move generated, active, group.id, bounds.start, bounds.sunday, cutoff_ns)?
+        if merged.len() > week_remaining { fail .TooLarge }
+        week_remaining -= merged.len()
+
+        let expected: u64 = 0u64
+        let taken: u64 = 0u64
+        let skipped: u64 = 0u64
+        let unlogged: u64 = 0u64
+        let upcoming: u64 = 0u64
+        let upcoming_taken: u64 = 0u64
+        let upcoming_skipped: u64 = 0u64
+        let upcoming_unlogged: u64 = 0u64
+
+        for occ in merged {
+            let instant = occurrence_ns(occ)?
+            let date = occ.local_date.clone()
+            let .Some(day_pos) = day_index.get_cloned(date) else { fail .Storage }
+            if instant <= cutoff_ns {
+                expected += 1u64
+                daily[day_pos].expected += 1u64
+                if occ.state == "taken" {
+                    taken += 1u64
+                    daily[day_pos].taken += 1u64
+                } else if occ.state == "skipped" {
+                    skipped += 1u64
+                    daily[day_pos].skipped += 1u64
+                } else {
+                    unlogged += 1u64
+                    daily[day_pos].unlogged += 1u64
+                }
+            } else {
+                upcoming += 1u64
+                daily[day_pos].upcoming += 1u64
+                if occ.state == "taken" {
+                    upcoming_taken += 1u64
+                    daily[day_pos].upcoming_taken += 1u64
+                } else if occ.state == "skipped" {
+                    upcoming_skipped += 1u64
+                    daily[day_pos].upcoming_skipped += 1u64
+                } else {
+                    upcoming_unlogged += 1u64
+                    daily[day_pos].upcoming_unlogged += 1u64
+                }
+            }
+        }
+
+        let starts_source = if as_of_snapshots.is_empty() {
+            period_snapshots.clone()
+        } else {
+            as_of_snapshots.clone()
+        }
+        let starts_on = match earliest_starts_on(starts_source) {
+            .Some(value) => value,
+            .None => meta.regimen.starts_on.clone()
+        }
+        let started_this_week = weekly_in_range(starts_on, bounds.start, bounds.sunday)
+            && !(std.text.cmp(as_of_date, starts_on) is .Less)
+        let completed_this_week = match meta.regimen.ends_on {
+            .Some(end_text) => weekly_in_range(end_text, bounds.start, bounds.sunday)
+                && !(std.text.cmp(as_of_date, end_text) is .Less)
+            .None => false
+        }
+        if !weekly_has_row(expected, upcoming, started_this_week, completed_this_week) { continue }
+
+        let progress_snapshots = if as_of_snapshots.is_empty() {
+            period_snapshots
+        } else {
+            as_of_snapshots
+        }
+        let progress_now: Option<Medication.CourseProgress> = .None
+        if progress_snapshots.is_empty() {
+            progress_now = .Some(Medication.CourseProgress {
+                total_expected: .None,
+                elapsed_expected: 0u64,
+                taken: 0u64,
+                skipped: 0u64,
+                unlogged: 0u64,
+                remaining: .None,
+                recorded_adherence_percent: .None,
+            })
+        } else {
+            let (progress, used) = course_progress_with_chosen_budget(progress_snapshots, active, meta, cutoff_ns, progress_remaining)?
+            progress_remaining -= used
+            progress_now = .Some(progress)
+        }
+        let progress = match progress_now { .Some(value) => value, .None => fail .Storage }
+        let (adherence, adherence_percent) = weekly_adherence(taken, expected)?
+        let status = Medication.regimen_status(meta.regimen, cutoff_ns)?
+        let starts_on_view = starts_on.clone()
+        let row = Medication.WeeklyRegimen {
+            id: group.id.clone(),
+            revision: meta.revision,
+            name: meta.regimen.name.clone(),
+            category: meta.regimen.category,
+            strength: meta.regimen.strength.clone(),
+            source: meta.regimen.source,
+            dose: meta.regimen.dose.clone(),
+            schedule: meta.regimen.schedule.clone(),
+            starts_on: starts_on_view,
+            ends_on: meta.regimen.ends_on.clone(),
+            time_zone: zone,
+            status,
+            expected,
+            taken,
+            skipped,
+            unlogged,
+            upcoming,
+            upcoming_taken,
+            upcoming_skipped,
+            upcoming_unlogged,
+            adherence,
+            adherence_percent,
+            progress,
+            started_this_week,
+            completed_this_week,
+        }
+        regimens.push(row)
+        if started_this_week { courses_started.push(group.id.clone()) }
+        if completed_this_week { courses_completed.push(group.id.clone()) }
+        total_expected += expected
+        total_taken += taken
+        total_skipped += skipped
+        total_unlogged += unlogged
+        total_upcoming += upcoming
+        total_upcoming_taken += upcoming_taken
+        total_upcoming_skipped += upcoming_skipped
+        total_upcoming_unlogged += upcoming_unlogged
+    }
+
+    let (adherence, adherence_percent) = weekly_adherence(total_taken, total_expected)?
+    let result = Medication.Weekly {
+        from: bounds.start.clone(),
+        to: bounds.sunday.clone(),
+        expected: total_expected,
+        taken: total_taken,
+        skipped: total_skipped,
+        unlogged: total_unlogged,
+        upcoming: total_upcoming,
+        upcoming_taken: total_upcoming_taken,
+        upcoming_skipped: total_upcoming_skipped,
+        upcoming_unlogged: total_upcoming_unlogged,
+        adherence,
+        adherence_percent,
+        courses_started,
+        courses_completed,
+        regimens,
+        daily,
+    }
+    if std.json.encode(result).len() > MED_WEEKLY_MAX_BYTES { fail .TooLarge }
+    result
+}
+
+priv fn weekly_has_row(expected: u64, upcoming: u64, started: bool, completed: bool) -> bool {
+    expected > 0u64 || upcoming > 0u64 || started || completed
+}

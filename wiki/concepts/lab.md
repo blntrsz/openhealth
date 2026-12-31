@@ -32,4 +32,6 @@ Latest and history use collection time, with original event ID breaking ties. Fo
 
 **Verification:** [Domain tests](../../openhealth/packages/core/lab/report_tests.blood) cover validation, compatibility replay, cursors and transaction poisoning; [tool tests](../../openhealth/packages/tools/lab_tests.blood), [Wasm tests](../../openhealth/packages/wasm/api_tests.blood), [Wasm contract tests](../../openhealth/cloud/test/wasm-contract.test.mjs) and [MCP tests](../../openhealth/apps/mcp/server_tests.blood) cover adapters.
 
+Weekly review: [Weekly health review](weekly-health-review.md).
+
 [Wiki index](../index.md)

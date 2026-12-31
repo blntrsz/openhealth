@@ -1,0 +1,512 @@
+namespace core
+
+priv fn w_dose(amount: i64) -> Medication.Dose {
+    Medication.Dose { amount: decimal.Decimal.from_i64(amount), unit: "tablet" }
+}
+
+priv fn w_regimen(id_name: str, times: Vec<str>, starts: str, ends: Option<str>, zone: str) -> Medication.Regimen {
+    Medication.Regimen {
+        name: id_name.clone(),
+        category: .Medicine,
+        strength: .Some("500 mg"),
+        source: .Prescribed,
+        dose: w_dose(1),
+        schedule: .Daily { times: times.clone() },
+        starts_on: starts.clone(),
+        ends_on: ends.clone(),
+        time_zone: zone.clone(),
+    }
+}
+
+priv fn w_snapshot(id: str, revision: i64, effective_from: str, regimen: Medication.Regimen) -> Medication.RegimenSnapshot {
+    Medication.RegimenSnapshot {
+        id: id.clone(),
+        revision,
+        effective_from: effective_from.clone(),
+        regimen: regimen.clone(),
+    }
+}
+
+priv fn w_record(seq: i64, occ: Medication.Occurrence, id: str, state: str,
+    occurred_at: Option<str>, dose: Medication.Dose) -> Medication.RecordSnapshot {
+    let rec = Medication.Record {
+        id: id.clone(),
+        revision: 1i64,
+        state: state.clone(),
+        occurrence_id: .Some(occ.occurrence_id.clone()),
+        regimen_id: .Some(occ.regimen_id.clone()),
+        name: occ.name.clone(),
+        category: occ.category,
+        strength: occ.strength.clone(),
+        source: occ.source,
+        dose: dose.clone(),
+        occurred_at: occurred_at.clone(),
+        local_date: occ.local_date.clone(),
+        scheduled_at: .Some(occ.scheduled_at.clone()),
+        retracted: false,
+        reason: .None,
+    }
+    Medication.RecordSnapshot { seq, record: rec, occurrence: .Some(occ.clone()) }
+}
+
+priv fn w_standalone(seq: i64, date: str) -> Medication.RecordSnapshot {
+    let rec = Medication.Record {
+        id: "standalone-${seq}",
+        revision: 1i64,
+        state: "taken",
+        occurrence_id: .None,
+        regimen_id: .None,
+        name: "Vitamin D",
+        category: .Supplement,
+        strength: .None,
+        source: .SelfDirected,
+        dose: w_dose(1),
+        occurred_at: .Some("${date}T09:00:00Z"),
+        local_date: date.clone(),
+        scheduled_at: .None,
+        retracted: false,
+        reason: .None,
+    }
+    Medication.RecordSnapshot { seq, record: rec, occurrence: .None }
+}
+
+priv fn w_assert_close(actual: Option<f64>, expected: f64) {
+    if actual is .Some(value) {
+        let delta = value - expected
+        assert delta < 0.0001
+        assert delta > -0.0001
+    } else {
+        assert false
+    }
+}
+
+test "weekly completed week aggregates two zones DST gap and course events" {
+    let now = Medication.resolve_local("Europe/Budapest", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-25", "Europe/Budapest", now, 0i64)?
+    assert window.start == "2026-03-23"
+    assert window.end == "2026-03-30"
+    assert window.sunday == "2026-03-29"
+    assert !window.partial
+
+    let a_reg = w_regimen("A", ["02:30"], "2026-03-22", .None, "Europe/Budapest")
+    let a_snap = w_snapshot("1", 1, "2026-03-22", a_reg)
+    let b_reg = w_regimen("B", ["20:00"], "2026-03-25", .Some("2026-03-28"), "America/New_York")
+    let b_snap = w_snapshot("2", 1, "2026-03-25", b_reg)
+
+    let a_occ = Medication.generate_occurrences([a_snap.clone()], "2026-03-23", "2026-03-29")?
+    assert a_occ.len() == 7u64
+    assert a_occ[6].scheduled_at == "2026-03-29T03:30:00+02:00"
+    assert a_occ[6].local_date == "2026-03-29"
+    let b_occ = Medication.generate_occurrences([b_snap.clone()], "2026-03-23", "2026-03-29")?
+    assert b_occ.len() == 4u64
+
+    let active: Vec<Medication.RecordSnapshot> = []
+    let seq = 1i64
+    for i in 0..6u64 {
+        active.push(w_record(seq, a_occ[i].clone(), "a${seq}", "taken",
+            .Some("${a_occ[i].local_date}T08:05:00+01:00"), w_dose(1)))
+        seq += 1i64
+    }
+    active.push(w_record(seq, b_occ[0].clone(), "b${seq}", "taken",
+        .Some("2026-03-25T20:05:00-04:00"), w_dose(1)))
+    seq += 1i64
+    active.push(w_record(seq, b_occ[1].clone(), "b${seq}", "taken",
+        .Some("2026-03-26T20:05:00-04:00"), w_dose(1)))
+    seq += 1i64
+    active.push(w_record(seq, b_occ[2].clone(), "b${seq}", "skipped", .None, w_dose(1)))
+    seq += 1i64
+    active.push(w_record(seq, b_occ[3].clone(), "b${seq}", "taken",
+        .Some("2026-03-28T20:05:00-04:00"), w_dose(1)))
+    active.push(w_standalone(99i64, "2026-03-26"))
+
+    let result = Medication.compute_weekly([a_snap, b_snap], active, window)?
+    assert result.from == "2026-03-23"
+    assert result.to == "2026-03-29"
+    assert result.expected == 11u64
+    assert result.taken == 9u64
+    assert result.skipped == 1u64
+    assert result.unlogged == 1u64
+    assert result.upcoming == 0u64
+    assert result.upcoming_taken == 0u64
+    assert result.adherence_percent == .Some("81.82")
+    w_assert_close(result.adherence, 81.82)
+    assert result.courses_started.len() == 1u64
+    assert result.courses_started[0] == "2"
+    assert result.courses_completed.len() == 1u64
+    assert result.courses_completed[0] == "2"
+    assert result.daily.len() == 7u64
+    assert result.daily[0].date == "2026-03-23"
+    assert result.daily[6].date == "2026-03-29"
+    assert result.daily[6].expected == 1u64
+    assert result.daily[6].unlogged == 1u64
+    assert result.daily[4].expected == 2u64
+    assert result.daily[4].taken == 1u64
+    assert result.daily[4].skipped == 1u64
+    assert result.daily[5].expected == 2u64
+    assert result.daily[5].taken == 2u64
+    assert result.daily[5].skipped == 0u64
+    assert result.regimens.len() == 2u64
+    let row_a = result.regimens[0]
+    assert row_a.id == "1"
+    assert row_a.expected == 7u64
+    assert row_a.taken == 6u64
+    assert row_a.skipped == 0u64
+    assert row_a.unlogged == 1u64
+    assert row_a.adherence_percent == .Some("85.71")
+    w_assert_close(row_a.adherence, 85.71)
+    assert row_a.started_this_week == false
+    assert row_a.completed_this_week == false
+    assert row_a.progress.total_expected.is_none()
+    assert row_a.progress.elapsed_expected == 8u64
+    assert row_a.progress.taken == 6u64
+    assert row_a.progress.unlogged == 2u64
+    assert row_a.progress.remaining.is_none()
+    assert row_a.progress.recorded_adherence_percent == .Some("75.00")
+    let row_b = result.regimens[1]
+    assert row_b.id == "2"
+    assert row_b.expected == 4u64
+    assert row_b.taken == 3u64
+    assert row_b.skipped == 1u64
+    assert row_b.unlogged == 0u64
+    assert row_b.adherence_percent == .Some("75.00")
+    w_assert_close(row_b.adherence, 75.0)
+    assert row_b.started_this_week
+    assert row_b.completed_this_week
+    assert row_b.status == "ended"
+    assert row_b.progress.total_expected == .Some(4u64)
+    assert row_b.progress.remaining == .Some(0u64)
+    assert row_b.starts_on == "2026-03-25"
+    assert row_b.ends_on == .Some("2026-03-28")
+
+    let encoded = std.json.encode(result)
+    assert encoded.contains("adherencePercent")
+    assert encoded.contains("startedThisWeek")
+    assert encoded.contains("recordedAdherencePercent")
+    let decoded = std.json.decode<Medication.Weekly>(encoded)?
+    assert decoded.expected == 11u64
+    assert decoded.regimens.len() == 2u64
+    assert decoded.daily.len() == 7u64
+}
+
+test "weekly early taken and skipped future doses stay upcoming and outside elapsed tallies" {
+    let now = Medication.resolve_local("Europe/Budapest", "2026-03-25", "10:00")?.ns
+    let window = Weekly.window("2026-03-25", "Europe/Budapest", now, 0i64)?
+    assert window.start == "2026-03-23"
+    assert window.end == "2026-03-26"
+    assert window.sunday == "2026-03-29"
+    assert window.elapsed == 3u64
+    assert window.partial
+
+    let reg = w_regimen("A", ["08:00"], "2026-03-23", .None, "UTC")
+    let snap = w_snapshot("1", 1, "2026-03-23", reg)
+    let occ = Medication.generate_occurrences([snap.clone()], "2026-03-23", "2026-03-29")?
+    assert occ.len() == 7u64
+    let active: Vec<Medication.RecordSnapshot> = [
+        w_record(1i64, occ[0].clone(), "r1", "taken", .Some("2026-03-23T08:05:00Z"), w_dose(1)),
+        w_record(2i64, occ[1].clone(), "r2", "skipped", .None, w_dose(1)),
+        w_record(3i64, occ[3].clone(), "r3", "taken", .Some("2026-03-25T08:30:00Z"), w_dose(1)),
+        w_record(4i64, occ[4].clone(), "r4", "skipped", .None, w_dose(1)),
+        w_standalone(5i64, "2026-03-25"),
+    ]
+    let result = Medication.compute_weekly([snap], active, window)?
+    assert result.expected == 3u64
+    assert result.taken == 1u64
+    assert result.skipped == 1u64
+    assert result.unlogged == 1u64
+    assert result.upcoming == 4u64
+    assert result.upcoming_taken == 1u64
+    assert result.upcoming_skipped == 1u64
+    assert result.upcoming_unlogged == 2u64
+    assert result.adherence_percent == .Some("33.33")
+    w_assert_close(result.adherence, 33.33)
+    assert result.daily[0].expected == 1u64
+    assert result.daily[0].taken == 1u64
+    assert result.daily[1].expected == 1u64
+    assert result.daily[1].skipped == 1u64
+    assert result.daily[2].expected == 1u64
+    assert result.daily[2].unlogged == 1u64
+    assert result.daily[3].upcoming == 1u64
+    assert result.daily[3].upcoming_taken == 1u64
+    assert result.daily[4].upcoming == 1u64
+    assert result.daily[4].upcoming_skipped == 1u64
+    assert result.daily[5].upcoming == 1u64
+    assert result.daily[5].upcoming_unlogged == 1u64
+    assert result.daily[6].upcoming == 1u64
+    assert result.daily[6].upcoming_unlogged == 1u64
+    assert result.regimens.len() == 1u64
+    let row = result.regimens[0]
+    assert row.expected == 3u64
+    assert row.taken == 1u64
+    assert row.skipped == 1u64
+    assert row.unlogged == 1u64
+    assert row.upcoming == 4u64
+    assert row.upcoming_taken == 1u64
+    assert row.upcoming_skipped == 1u64
+    assert row.progress.elapsed_expected == 3u64
+    assert row.progress.taken == 1u64
+    assert row.progress.skipped == 1u64
+    assert row.progress.unlogged == 1u64
+}
+
+test "weekly equivalent partial comparison uses local wall clock cutoff across DST" {
+    let now = Medication.resolve_local("Europe/Budapest", "2026-04-01", "10:00")?.ns
+    let selected = Weekly.window("2026-04-01", "Europe/Budapest", now, 0i64)?
+    let previous = Weekly.window("2026-04-01", "Europe/Budapest", now, 7i64)?
+    assert selected.start == "2026-03-30"
+    assert selected.end == "2026-04-02"
+    assert selected.elapsed == 3u64
+    assert selected.partial
+    assert previous.start == "2026-03-23"
+    assert previous.end == "2026-03-26"
+    assert previous.sunday == "2026-03-29"
+    assert previous.shift_days == 7i64
+    assert previous.elapsed == 3u64
+    assert previous.partial
+
+    let reg = w_regimen("DST", ["09:30"], "2026-03-23", .None, "Europe/Budapest")
+    let snap = w_snapshot("1", 1, "2026-03-23", reg)
+    let occ = Medication.generate_occurrences([snap.clone()], "2026-03-23", "2026-04-02")?
+    let active: Vec<Medication.RecordSnapshot> = []
+    let seq = 1i64
+    for item in occ {
+        if item.local_date == "2026-03-23" || item.local_date == "2026-03-24"
+            || item.local_date == "2026-03-25" || item.local_date == "2026-03-30"
+            || item.local_date == "2026-03-31" || item.local_date == "2026-04-01" {
+            active.push(w_record(seq, item, "s${seq}", "taken", .None, w_dose(1)))
+            seq += 1i64
+        }
+    }
+    let prev_result = Medication.compute_weekly([snap.clone()], active, previous)?
+    assert prev_result.expected == 3u64
+    assert prev_result.taken == 3u64
+    assert prev_result.unlogged == 0u64
+    assert prev_result.adherence_percent == .Some("100.00")
+    assert prev_result.upcoming == 4u64
+    let cur_result = Medication.compute_weekly([snap], active, selected)?
+    assert cur_result.expected == 3u64
+    assert cur_result.taken == 3u64
+    assert cur_result.upcoming == 4u64
+}
+
+test "weekly uses effective dated snapshots as of the report cutoff" {
+    let now = Medication.resolve_local("UTC", "2026-03-01", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    assert window.start == "2026-01-05"
+    assert window.end == "2026-01-12"
+    assert window.sunday == "2026-01-11"
+    assert window.elapsed == 7u64
+
+    let rev1_reg = w_regimen("Original", ["08:00"], "2026-01-08", .None, "UTC")
+    let rev2_reg = w_regimen("Ended", ["08:00"], "2026-01-08", .Some("2026-01-09"), "UTC")
+    let rev3_reg = w_regimen("Later", ["09:00"], "2026-01-08", .Some("2026-01-09"), "UTC")
+    let s1 = w_snapshot("1", 1, "2026-01-08", rev1_reg)
+    let s2 = w_snapshot("1", 2, "2026-01-10", rev2_reg)
+    let s3 = w_snapshot("1", 3, "2026-01-12", rev3_reg)
+
+    let occ = Medication.generate_occurrences([s1.clone(), s2.clone(), s3.clone()], "2026-01-05", "2026-01-11")?
+    assert occ.len() == 2u64
+    assert occ[0].local_date == "2026-01-08"
+    assert occ[1].local_date == "2026-01-09"
+    let active: Vec<Medication.RecordSnapshot> = [
+        w_record(1i64, occ[0].clone(), "r1", "taken", .Some("2026-01-08T08:05:00Z"), w_dose(1)),
+        w_record(2i64, occ[1].clone(), "r2", "skipped", .None, w_dose(1)),
+    ]
+    let result = Medication.compute_weekly([s1.clone(), s2.clone(), s3.clone()], active, window)?
+    assert result.expected == 2u64
+    assert result.taken == 1u64
+    assert result.skipped == 1u64
+    assert result.adherence_percent == .Some("50.00")
+    assert result.courses_started.len() == 1u64
+    assert result.courses_started[0] == "1"
+    assert result.courses_completed.len() == 1u64
+    assert result.courses_completed[0] == "1"
+    assert result.regimens.len() == 1u64
+    let row = result.regimens[0]
+    assert row.revision == 2i64
+    assert row.name == "Ended"
+    assert row.starts_on == "2026-01-08"
+    assert row.ends_on == .Some("2026-01-09")
+    assert row.status == "ended"
+    assert row.started_this_week
+    assert row.completed_this_week
+    assert row.progress.total_expected == .Some(2u64)
+    assert row.progress.elapsed_expected == 2u64
+    assert row.progress.taken == 1u64
+    assert row.progress.skipped == 1u64
+    assert row.progress.remaining == .Some(0u64)
+    assert row.progress.recorded_adherence_percent == .Some("50.00")
+
+    let open1 = w_snapshot("2", 1, "2026-01-01", w_regimen("Open Old", ["08:00"], "2026-01-01", .None, "UTC"))
+    let open2 = w_snapshot("2", 2, "2026-02-01", w_regimen("Open New", ["09:00"], "2026-01-01", .None, "UTC"))
+    let open_occ = Medication.generate_occurrences([open1.clone(), open2.clone()], "2026-01-05", "2026-01-11")?
+    assert open_occ.len() == 7u64
+    let open_result = Medication.compute_weekly([open1.clone(), open2.clone()], [], window)?
+    assert open_result.regimens.len() == 1u64
+    let open_row = open_result.regimens[0]
+    assert open_row.id == "2"
+    assert open_row.revision == 1i64
+    assert open_row.name == "Open Old"
+    assert open_row.progress.total_expected.is_none()
+    assert open_row.progress.elapsed_expected == 11u64
+    assert open_row.progress.remaining.is_none()
+}
+
+test "weekly zero expectations and invalid percent invariants stay unavailable" {
+    let now = Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    let result = Medication.compute_weekly([], [], window)?
+    assert result.expected == 0u64
+    assert result.taken == 0u64
+    assert result.skipped == 0u64
+    assert result.unlogged == 0u64
+    assert result.upcoming == 0u64
+    assert result.adherence.is_none()
+    assert result.adherence_percent.is_none()
+    assert result.regimens.is_empty()
+    assert result.daily.len() == 7u64
+    assert result.daily[0].date == "2026-01-05"
+    assert result.daily[6].date == "2026-01-11"
+    assert Medication.format_percent(0u64, 0u64).is_none()
+    assert Medication.format_percent(0u64, 3u64) == .Some("0.00")
+    assert Medication.format_percent(4u64, 3u64).is_none()
+    assert (try weekly_adherence(4u64, 3u64)) is .Err(.Storage)
+}
+
+test "weekly rejects occurrence and course progress budgets above 2000" {
+    let now = Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    let times: Vec<str> = ["01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"]
+    let snaps: Vec<Medication.RegimenSnapshot> = []
+    for i in 0..36i64 {
+        let id = "${i + 1i64}"
+        snaps.push(w_snapshot(id, 1, "2026-01-01", w_regimen("Many ${id}", times, "2026-01-01", .None, "UTC")))
+    }
+    assert (try Medication.compute_weekly(snaps, [], window)) is .Err(.TooLarge)
+
+    let long_now = Medication.resolve_local("UTC", "2025-01-06", "12:00")?.ns
+    let long_window = Weekly.window("2025-01-01", "UTC", long_now, 0i64)?
+    assert long_window.start == "2024-12-30"
+    assert long_window.sunday == "2025-01-05"
+    let long = w_snapshot("1", 1, "2020-01-01",
+        w_regimen("Long", ["08:00", "20:00"], "2020-01-01", .Some("2025-01-05"), "UTC"))
+    assert (try Medication.compute_weekly([long], [], long_window)) is .Err(.TooLarge)
+}
+
+test "weekly partial cutoff ignores future zone revision" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "23:30")?.ns
+    let window = Weekly.window("2026-03-25", "UTC", now, 0i64)?
+    assert window.start == "2026-03-23"
+    assert window.elapsed == 3u64
+    assert window.partial
+    let base_reg = w_regimen("Base", ["08:00"], "2026-03-23", .None, "UTC")
+    let future_reg = w_regimen("Future", ["20:00"], "2026-03-23", .None, "Asia/Tokyo")
+    let s1 = w_snapshot("1", 1, "2026-03-23", base_reg)
+    let s2 = w_snapshot("1", 2, "2026-03-26", future_reg)
+    let result = Medication.compute_weekly([s1.clone(), s2.clone()], [], window)?
+    assert result.expected == 3u64
+    assert result.upcoming == 4u64
+    assert result.regimens.len() == 1u64
+    let row = result.regimens[0]
+    assert row.revision == 1i64
+    assert row.name == "Base"
+    assert row.time_zone == "UTC"
+    assert row.expected == 3u64
+    assert row.upcoming == 4u64
+    assert row.progress.total_expected.is_none()
+    assert row.progress.elapsed_expected == 3u64
+    assert row.progress.unlogged == 3u64
+    assert row.starts_on == "2026-03-23"
+}
+
+test "weekly metadata matches applicable revision ordering" {
+    let now = Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    assert window.elapsed == 7u64
+    let s1 = w_snapshot("1", 1, "2026-01-01", w_regimen("Base", ["07:00"], "2026-01-05", .None, "UTC"))
+    let s2 = w_snapshot("1", 2, "2026-01-10", w_regimen("Applicable", ["08:00"], "2026-01-05", .None, "UTC"))
+    let s3 = w_snapshot("1", 3, "2026-01-05", w_regimen("Higher Revision", ["09:00"], "2026-01-05", .None, "UTC"))
+    let result = Medication.compute_weekly([s1, s2, s3], [], window)?
+    assert result.expected == 7u64
+    assert result.regimens.len() == 1u64
+    let row = result.regimens[0]
+    assert row.revision == 2i64
+    assert row.name == "Applicable"
+    assert row.starts_on == "2026-01-05"
+    assert row.progress.total_expected.is_none()
+    assert row.progress.elapsed_expected == 7u64
+}
+
+test "weekly encoded size above 524288 fails TooLarge" {
+    let now = Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    let times: Vec<str> = ["08:00"]
+    let snaps: Vec<Medication.RegimenSnapshot> = []
+    for i in 0..1000i64 {
+        let id = "${i + 1i64}"
+        let reg = Medication.Regimen {
+            name: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx${id}",
+            category: .Medicine,
+            strength: .Some("ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"),
+            source: .Prescribed,
+            dose: w_dose(1),
+            schedule: .Daily { times: times.clone() },
+            starts_on: "2026-01-05",
+            ends_on: .Some("2026-01-05"),
+            time_zone: "UTC",
+        }
+        snaps.push(w_snapshot(id, 1, "2026-01-05", reg))
+    }
+    assert (try Medication.compute_weekly(snaps, [], window)) is .Err(.TooLarge)
+}
+
+test "sqlite weekly service reports early outcomes corrections isolation and retries" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/weekly.db") } {
+        let now_text = "2026-03-25T09:00:00Z"
+        let now_ns = Medication.validate_time(now_text)?
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.nanos(now_ns.to_u64()))
+        let regimen = w_regimen("A", ["08:00"], "2026-03-23", .None, "UTC")
+        let _ = Medication.set_regimen("p", "create", .None, .None, regimen)?
+        let mon = Medication.record_intake("p", "mon", .Some("1:2026-03-23:08:00"), .None,
+            "2026-03-23T08:05:00Z", .None)?
+        let _ = Medication.skip_dose("p", "tue", "1:2026-03-24:08:00")?
+        let early = Medication.record_intake("p", "early", .Some("1:2026-03-26:08:00"), .None,
+            "2026-03-25T08:30:00Z", .None)?
+        let _ = Medication.record_intake("p", "stand", .None, .None, now_text,
+            .Some(Medication.StandaloneIntake {
+                name: "Vitamin D",
+                category: .Supplement,
+                strength: .None,
+                source: .SelfDirected,
+                dose: w_dose(1),
+            }))?
+        let window = Weekly.window("2026-03-25", "Europe/Budapest", now_ns, 0i64)?
+        let result = Medication.weekly("p", window)?
+        assert result.expected == 3u64
+        assert result.taken == 1u64
+        assert result.skipped == 1u64
+        assert result.unlogged == 1u64
+        assert result.upcoming == 4u64
+        assert result.upcoming_taken == 1u64
+        assert result.upcoming_skipped == 0u64
+        assert result.upcoming_unlogged == 3u64
+        assert result.adherence_percent == .Some("33.33")
+        let other = Medication.weekly("q", window)?
+        assert other.expected == 0u64
+        assert other.regimens.is_empty()
+        assert other.adherence.is_none()
+        assert Medication.history("p", .None, .None, .None, false, .None, 100)?.items.len() == 4u64
+        let retried = Medication.record_intake("p", "early", .Some("1:2026-03-26:08:00"), .None,
+            "2026-03-25T08:30:00Z", .None)?
+        assert retried.id == early.id
+        let retracted = Medication.correct_record("p", "retract-mon", mon.id, 1i64, .Some("synthetic correction"), .None)?
+        assert retracted.retracted
+        let after = Medication.weekly("p", window)?
+        assert after.expected == 3u64
+        assert after.taken == 0u64
+        assert after.skipped == 1u64
+        assert after.unlogged == 2u64
+        assert after.upcoming_taken == 1u64
+        assert after.adherence_percent == .Some("0.00")
+    }
+}
