@@ -269,6 +269,22 @@ test "MCP logs, corrects and reads one person's weight" {
     }
 }
 
+test "MCP weight tool replays request ids and reports conflicts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weight-request.db"), core.Lab.Sqlite("/weight-request.db"), core.Meal.Sqlite("/weight-request.db"), core.Medication.Sqlite("/weight-request.db"), core.Workout.Sqlite("/weight-request.db") } {
+        let session = session_en()?
+        let logged = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5,"requestId":"weight-log"}"#)?
+        assert invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.5,"requestId":"weight-log"}"#)? == logged
+        let conflict = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":71.5,"requestId":"weight-log"}"#)?
+        assert error_text(conflict)? == "Conflicting weight write or reused requestId. Review current measurements before retrying."
+        let adjusted = invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":71.5,"requestId":"weight-adjust"}"#)?
+        assert invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":71.5,"requestId":"weight-adjust"}"#)? == adjusted
+        let adjust_conflict = invoke(mut session, "weight.adjust", r#"{"personId":"demo","id":1,"kg":72.5,"requestId":"weight-adjust"}"#)?
+        assert error_text(adjust_conflict)? == "Conflicting weight write or reused requestId. Review current measurements before retrying."
+        let invalid = invoke(mut session, "weight.log", r#"{"personId":"demo","kg":70.0,"requestId":" "}"#)?
+        assert error_text(invalid)? == "Invalid weight input. Check identifiers, requestId and numeric fields."
+    }
+}
+
 @derive(std.Json)
 priv struct LabReply {
     priv result: LabPayload

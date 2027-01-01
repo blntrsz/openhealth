@@ -1,5 +1,8 @@
 namespace core
 
+// Bounds each SQL response so summaries and scans never ship unbounded event bodies.
+const MEAL_SCAN_BATCH: u64 = 16u64
+
 priv fn meal_match(record: Meal.Record, query: str, kind: Option<Meal.Kind>) -> bool {
     match record {
         .Ingredient { ingredient, .. } => {
@@ -15,8 +18,13 @@ priv fn meal_match(record: Meal.Record, query: str, kind: Option<Meal.Kind>) -> 
     }
 }
 
-priv fn day_param(date: Option<str>) -> bsqlite.OwnedVal {
-    match date { .Some(s) => bsqlite.OwnedVal.text(s), .None => .Null }
+priv fn meal_kind_text(kind: Meal.Kind) -> str {
+    match kind {
+        .Breakfast => "breakfast"
+        .Lunch => "lunch"
+        .Dinner => "dinner"
+        .Snack => "snack"
+    }
 }
 
 priv fn meal_page(person: str, filter: Meal.Filter, cursor: Option<str>, limit: u64)
@@ -28,49 +36,94 @@ priv fn meal_page(person: str, filter: Meal.Filter, cursor: Option<str>, limit: 
         .Recipes(_) => "recipe"
         .Diary { .. } => "meal"
     }
-    let query = ""
-    let lower: bsqlite.OwnedVal = .Null
-    let upper: bsqlite.OwnedVal = .Null
+    let clauses: Vec<str> = [
+        "e.person=?",
+        "e.stream=?",
+        "e.removed=0",
+        "newer.seq IS NULL",
+    ]
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(stream),
+    ]
+    let needle = ""
     let selected: Option<Meal.Kind> = .None
     match filter {
-        .Ingredients(q) => query = std.text.lower(q.trim())
-        .Recipes(q) => query = std.text.lower(q.trim())
+        .Ingredients(q) => needle = std.text.lower(q.trim())
+        .Recipes(q) => needle = std.text.lower(q.trim())
         .Diary { start, end, kind } => {
             meal_window(start, end)?
-            lower = day_param(start)
-            upper = day_param(end)
+            match start {
+                .Some(day) => {
+                    clauses.push("e.day>=?")
+                    params.push(bsqlite.OwnedVal.text(day))
+                }
+                .None => ()
+            }
+            match end {
+                .Some(day) => {
+                    clauses.push("e.day<?")
+                    params.push(bsqlite.OwnedVal.text(day))
+                }
+                .None => ()
+            }
             selected = kind
+            if kind is .Some(value) {
+                clauses.push("json_extract(e.body,'$.meal.type')=?")
+                params.push(bsqlite.OwnedVal.text(meal_kind_text(value)))
+            }
         }
     }
-    let before: bsqlite.OwnedVal = .Null
-    let tie: bsqlite.OwnedVal = .Null
+    let scan_sort: bsqlite.OwnedVal = .Null
+    let scan_tie: i64 = 0
+    let has_scan = false
     if cursor is .Some(key) {
         let n = std.num.parse_i64(key) catch { _ => fail .InvalidCursor }
         if n < 1 || "$n" != key { fail .InvalidCursor }
         let edge = meal_rows("i", "SELECT sort_ns FROM meal_events WHERE person=? AND stream=? AND seq=?",
             [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(stream), .Int(n)])?
         if edge.is_empty() { fail .InvalidCursor }
-        before = edge.rows[0].vals[0].clone()
-        tie = .Int(n)
+        scan_sort = edge.rows[0].vals[0].clone()
+        scan_tie = n
+        has_scan = true
     }
     let items: Vec<Meal.Record> = []
     let last: Option<str> = .None
     let bytes: u64 = 0
     while true {
-        let rows = meal_rows("iis", """
-            SELECT e.seq,e.sort_ns,e.body FROM meal_events e LEFT JOIN meal_events newer
-            ON newer.person=e.person AND newer.stream=e.stream AND newer.entity=e.entity AND newer.revision>e.revision
-            WHERE e.person=?1 AND e.stream=?2 AND e.removed=0 AND newer.seq IS NULL
-            AND (?3 IS NULL OR e.sort_ns < ?3 OR (e.sort_ns=?3 AND e.seq < ?4))
-            AND (?5 IS NULL OR e.day>=?5) AND (?6 IS NULL OR e.day<?6)
-            ORDER BY e.sort_ns DESC,e.seq DESC LIMIT 16
-            """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(stream), before.clone(), tie.clone(), lower.clone(), upper.clone()])?
+        let wanted: u64 = if items.len() < limit {
+            limit - items.len() + 1u64
+        } else if needle.is_empty() {
+            1u64
+        } else {
+            MEAL_SCAN_BATCH
+        }
+        let batch_size = if wanted > MEAL_SCAN_BATCH { MEAL_SCAN_BATCH } else { wanted }
+        let batch_clauses = clauses.clone()
+        let batch_params = params.clone()
+        if has_scan {
+            batch_clauses.push("(e.sort_ns < ? OR (e.sort_ns = ? AND e.seq < ?))")
+            batch_params.push(scan_sort.clone())
+            batch_params.push(scan_sort.clone())
+            batch_params.push(.Int(scan_tie))
+        }
+        let sql_parts: Vec<str> = [
+            "SELECT e.seq,e.sort_ns,e.body FROM meal_events e LEFT JOIN meal_events newer",
+            "ON newer.person=e.person AND newer.stream=e.stream AND newer.entity=e.entity AND newer.revision>e.revision",
+            "WHERE",
+        ]
+        sql_parts.push(std.text.join(batch_clauses, " AND "))
+        sql_parts.push("ORDER BY e.sort_ns DESC,e.seq DESC LIMIT ?")
+        let sql = std.text.join(sql_parts, " ")
+        batch_params.push(.Int(batch_size.to_i64()))
+        let rows = meal_rows("iis", sql, batch_params)?
         for row in rows.rows {
             let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
-            before = row.vals[1].clone()
-            tie = .Int(seq)
+            scan_sort = row.vals[1].clone()
+            scan_tie = seq
+            has_scan = true
             let record = read_record(row.vals[2])?
-            if !meal_match(record, query, selected) { continue }
+            if !meal_match(record, needle, selected) { continue }
             bytes += std.json.encode(record).len()
             if items.len() == limit || (!items.is_empty() && bytes > 524288) {
                 return Meal.Page { items, next_cursor: last }
@@ -78,21 +131,59 @@ priv fn meal_page(person: str, filter: Meal.Filter, cursor: Option<str>, limit: 
             last = .Some("$seq")
             items.push(move record)
         }
-        if rows.len() < 16 { break }
+        if rows.len() < batch_size { break }
     }
     Meal.Page { items, next_cursor: .None }
 }
 
 priv fn meal_summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>)
     -> Meal.Summary needs { Sql } fails { Meal.Error } {
-    let filter = Meal.Filter.Diary { start: .Some(start.clone()), end: .Some(end.clone()), kind: .None }
-    let cursor: Option<str> = .None
+    meal_key(person)?
+    meal_window(.Some(start.clone()), .Some(end.clone()))?
+    let clauses: Vec<str> = [
+        "e.person=?",
+        "e.stream='meal'",
+        "e.removed=0",
+        "newer.seq IS NULL",
+        "e.day>=?",
+        "e.day<?",
+    ]
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(start),
+        bsqlite.OwnedVal.text(end),
+    ]
+    let scan_sort: bsqlite.OwnedVal = .Null
+    let scan_tie: i64 = 0
+    let has_scan = false
     let result = Meal.Summary { meal_count: 0, total: .None, groups: [] }
     let index: Map<str, u64> = Map.new()
     while true {
-        let page = meal_page(person, filter, cursor, 100)?
-        for item in page.items {
-            let .Logged { meal, total, .. } = item else { fail .Storage }
+        let batch_clauses = clauses.clone()
+        let batch_params = params.clone()
+        if has_scan {
+            batch_clauses.push("(e.sort_ns < ? OR (e.sort_ns = ? AND e.seq < ?))")
+            batch_params.push(scan_sort.clone())
+            batch_params.push(scan_sort.clone())
+            batch_params.push(.Int(scan_tie))
+        }
+        let sql_parts: Vec<str> = [
+            "SELECT e.seq,e.sort_ns,e.body FROM meal_events e LEFT JOIN meal_events newer",
+            "ON newer.person=e.person AND newer.stream=e.stream AND newer.entity=e.entity AND newer.revision>e.revision",
+            "WHERE",
+        ]
+        sql_parts.push(std.text.join(batch_clauses, " AND "))
+        sql_parts.push("ORDER BY e.sort_ns DESC,e.seq DESC LIMIT ?")
+        let sql = std.text.join(sql_parts, " ")
+        batch_params.push(.Int(MEAL_SCAN_BATCH.to_i64()))
+        let rows = meal_rows("iis", sql, batch_params)?
+        for row in rows.rows {
+            let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+            scan_sort = row.vals[1].clone()
+            scan_tie = seq
+            has_scan = true
+            let record = read_record(row.vals[2])?
+            let .Logged { meal, total, .. } = record else { fail .Storage }
             result.meal_count += 1
             result.total = match result.total {
                 .None => .Some(total.clone())
@@ -117,8 +208,7 @@ priv fn meal_summary(person: str, start: str, end: str, group: Option<Meal.Group
                 result.groups.push(Meal.Group { key, meal_count: 1, total: total.clone() })
             }
         }
-        cursor = page.next_cursor
-        if cursor.is_none() { break }
+        if rows.len() < MEAL_SCAN_BATCH { break }
     }
     if result.total is .Some(t) { result.total = .Some(display_total(t)) }
     for g in mut result.groups { g.total = display_total(g.total) }

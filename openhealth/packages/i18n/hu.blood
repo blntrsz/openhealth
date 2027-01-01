@@ -908,6 +908,8 @@ pub layer Text.Hu: Text {
             weight_encode_error: "A testsúlyeredmény nem kódolható.",
             weight_invalid_person: "Adj meg egy nem üres personId értéket, amelynek sem az elején, sem a végén nincs térközkarakter.",
             weight_invalid_weight: "A kg értékének pozitív, véges számnak kell lennie.",
+            weight_invalid_input: "Érvénytelen testsúlybemenet. Ellenőrizd az azonosítókat, a requestId-t és a numerikus mezőket.",
+            weight_conflict: "Ütköző testsúlymódosítás vagy újrahasznált requestId. Újrapróbálkozás előtt ellenőrizd az aktuális méréseket.",
             weight_not_found: "Nem található mérés ehhez a személyhez.",
             weight_invalid_cursor: "Érvénytelen cursor ehhez a személyhez.",
             weight_storage_error: "A testsúlyadatbázis-művelet sikertelen.",

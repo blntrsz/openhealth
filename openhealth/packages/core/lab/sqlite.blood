@@ -12,10 +12,10 @@ priv const LAB_WEEKLY_MAX_BYTES: u64 = 524288u64
 pub fn lab_schema() -> str {
     """
         CREATE TABLE IF NOT EXISTS lab_events (
-            id INTEGER PRIMARY KEY,
-            person TEXT NOT NULL,
-            laboratory TEXT NOT NULL,
-            external_id TEXT NOT NULL,
+            id INTEGER PRIMARY KEY CHECK (id > 0),
+            person TEXT NOT NULL CHECK (length(trim(person)) > 0),
+            laboratory TEXT NOT NULL CHECK (length(trim(laboratory)) > 0),
+            external_id TEXT NOT NULL CHECK (length(trim(external_id)) > 0),
             revision INTEGER NOT NULL CHECK (revision > 0),
             collected_ns INTEGER NOT NULL,
             recorded_ns INTEGER NOT NULL,
@@ -23,9 +23,15 @@ pub fn lab_schema() -> str {
             reason TEXT,
             body TEXT,
             UNIQUE (person, laboratory, external_id, revision),
-            CHECK ((kind = 'retracted') = (body IS NULL))
+            CHECK ((revision = 1) = (kind = 'recorded')),
+            CHECK (CASE WHEN kind = 'retracted' THEN body IS NULL
+                WHEN json_valid(body) THEN json_type(body) = 'object'
+                    AND json_extract(body,'$.laboratory') IS laboratory
+                    AND json_extract(body,'$.externalId') IS external_id
+                ELSE 0 END)
         );
         CREATE INDEX IF NOT EXISTS lab_timeline ON lab_events(person, revision, collected_ns, id);
+        CREATE INDEX IF NOT EXISTS lab_events_by_id ON lab_events(person, revision, id);
         CREATE TABLE IF NOT EXISTS lab_observations (
             person TEXT NOT NULL,
             report_id INTEGER NOT NULL,
@@ -77,7 +83,7 @@ pub fn lab_schema() -> str {
 priv fn open_labs(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Lab.Error } {
     let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(lab_schema()) catch { _ => fail .Storage }
+    let _ = core.internal.migrate(mut db, "lab_events", lab_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -137,9 +143,10 @@ priv fn lab_append(person: str, report: Lab.Report, revision: i64,
     let previous_meta = lab_projection_meta(person)?
     let previous_max = lab_projection_max_event(person)?
     let write = Sql.execute("""
-        INSERT OR IGNORE INTO lab_events
+        INSERT INTO lab_events
         (person,laboratory,external_id,revision,collected_ns,recorded_ns,kind,reason,body)
         VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(person,laboratory,external_id,revision) DO NOTHING
         """, params) catch { _ => fail .Storage }
     if write.changed == 0 && revision != 1 { fail .Conflict }
     let rows = lab_rows("is", """
@@ -205,15 +212,22 @@ priv fn lab_page(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u6
     let items: Vec<Lab.Entry> = []
     let size: u64 = 0
     while true {
-        let rows = lab_rows("iiis", """
+        let sql_parts: Vec<str> = []
+        sql_parts.push("""
             SELECT r.id,r.collected_ns,e.revision,e.body FROM lab_events r JOIN lab_events e
             ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id
             LEFT JOIN lab_events newer ON newer.person=e.person AND newer.laboratory=e.laboratory
                 AND newer.external_id=e.external_id AND newer.revision>e.revision
-            WHERE r.person=?1 AND r.revision=1 AND e.body IS NOT NULL AND newer.id IS NULL
-            AND (?2 IS NULL OR r.collected_ns < ?2 OR (r.collected_ns = ?2 AND r.id < ?3))
-            ORDER BY r.collected_ns DESC,r.id DESC LIMIT 16
-            """, [bsqlite.OwnedVal.text(person), before.clone(), tie.clone()])?
+            WHERE r.person=? AND r.revision=1 AND e.body IS NOT NULL AND newer.id IS NULL
+            """)
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+        if !before.is_null() {
+            sql_parts.push("AND (r.collected_ns, r.id) < (?, ?)")
+            params.push(before.clone())
+            params.push(tie.clone())
+        }
+        sql_parts.push("ORDER BY r.collected_ns DESC,r.id DESC LIMIT 16")
+        let rows = lab_rows("iiis", std.text.join(sql_parts, " "), params)?
         for row in rows.rows {
             let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
             let .Some(revision) = row.vals[2].as_i64() else { fail .Storage }
@@ -225,14 +239,18 @@ priv fn lab_page(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u6
                 if lab_matches(item, filter, needle) { observations.push(item.clone()) }
             }
             if !(filter is .Reports) && observations.is_empty() { continue }
+            if items.len() == limit {
+                return Lab.Page { next_cursor: .Some(items[items.len() - 1].report_id.clone()), items }
+            }
             let entry = Lab.Entry {
                 report_id: "$id", revision, laboratory: report.laboratory.clone(),
                 collected_at: report.collected_at.clone(), count: report.observations.len(), observations,
             }
-            size += std.json.encode(entry).len()
-            if items.len() == limit || (!items.is_empty() && size > 524288) {
+            let entry_size = std.json.encode(entry).len()
+            if !items.is_empty() && size + entry_size > 524288u64 {
                 return Lab.Page { next_cursor: .Some(items[items.len() - 1].report_id.clone()), items }
             }
+            size += entry_size
             items.push(move entry)
         }
         if rows.len() < 16 { break }

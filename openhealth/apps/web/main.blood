@@ -50,8 +50,9 @@ priv fn weight_status(error: core.weight.Error) -> u16 {
     match error {
         // Invalid configured OPENHEALTH_PERSON reached the preexisting 503 fallback.
         .InvalidPerson => 503
-        .InvalidWeight | .InvalidCursor => 400
+        .InvalidWeight | .InvalidInput | .InvalidCursor => 400
         .NotFound => 404
+        .Conflict => 409
         .Storage => 503
     }
 }

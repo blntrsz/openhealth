@@ -71,7 +71,9 @@ priv fn weekly_weight_error(error: weight.Error) -> str {
     match error {
         .InvalidPerson => "weight.InvalidPerson"
         .InvalidWeight => "weight.InvalidWeight"
+        .InvalidInput => "weight.InvalidInput"
         .NotFound => "weight.NotFound"
+        .Conflict => "weight.Conflict"
         .InvalidCursor => "weight.InvalidCursor"
         .Storage => "weight.Storage"
     }

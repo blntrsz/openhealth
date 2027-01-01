@@ -16,7 +16,7 @@ priv layer TestSqlHost: core.SqlHost {
     fn request(payload: str) -> str fails { core.SqlError } {
         if payload.contains("INSERT INTO weight_events") {
             r#"["1","1"]"#
-        } else if payload.contains("DELETE FROM lab_favorites") || payload.contains("INSERT OR IGNORE INTO lab_favorites") {
+        } else if payload.contains("DELETE FROM lab_favorites") || payload.contains("INSERT INTO lab_favorites") {
             r#"["1","0"]"#
         } else if payload.contains("SELECT command,body FROM workout_events") {
             "[]"

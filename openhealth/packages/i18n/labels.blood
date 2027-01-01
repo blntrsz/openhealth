@@ -910,6 +910,8 @@ pub struct Labels {
     pub weight_encode_error: str
     pub weight_invalid_person: str
     pub weight_invalid_weight: str
+    pub weight_invalid_input: str
+    pub weight_conflict: str
     pub weight_not_found: str
     pub weight_invalid_cursor: str
     pub weight_storage_error: str

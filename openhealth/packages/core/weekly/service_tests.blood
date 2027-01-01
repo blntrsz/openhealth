@@ -61,8 +61,8 @@ priv layer WeeklyTooLargeMedication: Medication {
 }
 
 priv layer TrendFailingWeight: weight.Weight {
-    fn log(person: str, kg: f64) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
-    fn adjust(person: str, id: i64, kg: f64) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
+    fn log(person: str, kg: f64, request: Option<str>) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
+    fn adjust(person: str, id: i64, kg: f64, request: Option<str>) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
     fn getLatest(person: str) -> Option<weight.Measurement> fails { weight.Error } { fail .Storage }
     fn list(person: str, cursor: Option<i64>) -> weight.Page fails { weight.Error } { fail .Storage }
     fn weekly(person: str, window: WeeklyWindow) -> weight.Weekly fails { weight.Error } {

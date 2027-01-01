@@ -25,6 +25,21 @@ priv fn entry_name(entry: Workout.Entry) -> str {
     }
 }
 
+priv fn workout_test_exec_ok(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn workout_test_exec_rejected(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) {
+        .Ok(_) => false,
+        .Err(.Constraint) => true,
+        .Err(_) => false,
+    }
+}
+
 test "workout JSON preserves facts, submitted effort order and distinct loads" {
     let mixed = decode_entry(r#"{
         "day":"2026-12-29","time":"18:30","kind":"mixed","notes":"Synthetic session",
@@ -405,6 +420,10 @@ test "workout profiles, cursors and paginated history stay isolated" {
         assert (try Workout.get("b", "4")) is .Err(.NotFound)
         assert (try Workout.history("b", .Some("4"), true, .None, 100)) is .Err(.NotFound)
         assert (try Workout.write("b", "cross", .Retract { id: "4", revision: 1i64, reason: .None })) is .Err(.NotFound)
+        assert (try Workout.write("b", "cross-correct", .Correct {
+            id: "4", revision: 1i64,
+            workout: simple_entry("2026-12-29", .None, "Cross profile"), reason: .None,
+        })) is .Err(.NotFound)
         assert Workout.review("a", "2026-12-29", .None, 100)?.items.len() == 3u64
 
         // History pagination is newest first, optional id scoped, and filters tombstones.
@@ -434,6 +453,91 @@ test "workout profiles, cursors and paginated history stay isolated" {
         let page_after_retract = Workout.review("a", "2026-12-29", .None, 100)?
         assert page_after_retract.items.len() == 2u64
         assert page_after_retract.items[0].id == "1" && page_after_retract.items[1].id == "2"
+    }
+}
+
+test "legacy workout event tables upgrade without changing event columns" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let legacy = core.internal.open_database("/legacy-workout.db") catch { _ => { assert false; return } }
+        let _ = legacy.exec(r#"
+            CREATE TABLE workout_events (
+                seq INTEGER PRIMARY KEY,
+                person TEXT NOT NULL,
+                person_seq INTEGER NOT NULL CHECK (person_seq > 0),
+                request TEXT NOT NULL,
+                command TEXT NOT NULL,
+                entity TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK (revision > 0),
+                recorded_ns INTEGER NOT NULL,
+                day TEXT,
+                retracted INTEGER NOT NULL DEFAULT 0,
+                body TEXT NOT NULL,
+                UNIQUE(person, person_seq),
+                UNIQUE(person, request),
+                UNIQUE(person, entity, revision),
+                CHECK (retracted = 1 OR day IS NOT NULL)
+            );
+            INSERT INTO workout_events VALUES (
+                1,'a',1,'legacy-r1',
+                '{"type":"log","workout":{"day":"2026-12-29","kind":"simple","efforts":[{"type":"simple","name":"Walk"}]}}',
+                '1',1,1,'2026-12-29',0,
+                '{"id":"1","revision":1,"retracted":false,"workout":{"day":"2026-12-29","kind":"simple","efforts":[{"type":"simple","name":"Walk"}]}}'
+            );
+            "#) catch { _ => { assert false; return } }
+        bsqlite.Database.close(move legacy)
+        provide { Workout.Sqlite("/legacy-workout.db") } {
+            let record = Workout.get("a", "1", .None)?
+            assert record.revision == 1i64 && !record.retracted
+            assert Workout.review("a", "2026-12-29", .None, 100)?.items.len() == 1
+            let next = Workout.write("a", "after-upgrade", .Log {
+                workout: simple_entry("2026-12-30", .None, "Next"),
+            })?
+            assert next.id == "2"
+        }
+    }
+}
+
+test "workout schema enforces canonical ids, days, flags and JSON bodies" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = core.internal.open_database("/workout-schema.db") catch { _ => { assert false; return } }
+        let _ = db.exec(workout_schema()) catch { _ => { assert false; return } }
+        let insert = "INSERT INTO workout_events (person,person_seq,request,command,entity,revision,recorded_ns,day,retracted,body) VALUES "
+        let good_parts: Vec<str> = [
+            insert.clone(),
+            r#"('a',1,'r1','{"type":"log"}','1',1,1,'2026-12-29',0,'{"id":"1","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+        ]
+        let good_sql = std.text.join(good_parts, "")
+        assert workout_test_exec_ok(mut db, good_sql)
+        let bad_cases: Vec<str> = [
+            r#"('a',2,'r2','{}','2',1,1,'2026-12-29',0,'{"id":"2","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',3,'r3','{"type":"log"}','3',1,1,'2026-12-29',0,'{}')"#,
+            r#"('a',4,'r4','{"type":"log"}','4',1,1,'2026-12-29',0,'[]')"#,
+            r#"('a',5,'r5','{"type":"log"}','5',1,1,'2026-12-29',0,'not-json')"#,
+            r#"('a',6,'r6','{"type":"log"}','6',1,1,'2026-12-29',0,'{"id":"7","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',7,'r7','{"type":"log"}','8',1,1,'2026-12-29',0,'{"id":"8","revision":1,"retracted":false,"workout":{"day":"2026-12-30"}}')"#,
+            r#"('a',8,'r8','{"type":"log"}','11',1,1,'2026-12-29',2,'{"id":"11","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',9,'r9','{"type":"log"}','12',1,1,'2026-12-29',-1,'{"id":"12","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',10,'r10','{"type":"log"}','13',1,1,NULL,0,'{"id":"13","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',11,'r11','{"type":"retract","id":"14","revision":0}','14',1,1,'2026-12-29',1,'{"id":"14","revision":1,"retracted":true}')"#,
+            r#"('a',12,'r12','{"type":"log"}','abc',1,1,'2026-12-29',0,'{"id":"abc","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',13,'r13','{"type":"log"}','01',1,1,'2026-12-29',0,'{"id":"01","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+            r#"('a',14,'r14','{"type":"log"}','15',1,1,'2026-02-30',0,'{"id":"15","revision":1,"retracted":false,"workout":{"day":"2026-02-30"}}')"#,
+            r#"('a',15,'r15','{"type":"log"}','16',1,1,'2026-13-01',0,'{"id":"16","revision":1,"retracted":false,"workout":{"day":"2026-13-01"}}')"#,
+            r#"('a',16,'r16','{"type":"log"}','17',1,1,'2026-2-9',0,'{"id":"17","revision":1,"retracted":false,"workout":{"day":"2026-2-9"}}')"#,
+            r#"('   ',18,'r18','{"type":"log"}','19',1,1,'2026-12-29',0,'{"id":"19","revision":1,"retracted":false,"workout":{"day":"2026-12-29"}}')"#,
+        ]
+        for bad in bad_cases {
+            let parts: Vec<str> = [insert.clone(), bad.clone()]
+            let sql = std.text.join(parts, "")
+            assert workout_test_exec_rejected(mut db, sql)
+        }
+        let retract_parts: Vec<str> = [
+            insert.clone(),
+            r#"('a',19,'r19','{"type":"retract","id":"1","revision":1}','1',2,1,NULL,1,'{"id":"1","revision":2,"retracted":true}')"#,
+        ]
+        let retract_sql = std.text.join(retract_parts, "")
+        assert workout_test_exec_ok(mut db, retract_sql)
+        bsqlite.Database.close(move db)
     }
 }
 

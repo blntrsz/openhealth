@@ -5,12 +5,39 @@ pub fn weight_schema() -> str {
         CREATE TABLE IF NOT EXISTS weight_events (
             id INTEGER PRIMARY KEY,
             person TEXT NOT NULL,
-            target INTEGER REFERENCES weight_events(id),
-            kg REAL NOT NULL CHECK (kg > 0),
-            occurred_ms INTEGER NOT NULL
+            target INTEGER,
+            kg REAL NOT NULL CHECK (kg > 0 AND kg <= 1.7976931348623157e308),
+            occurred_ms INTEGER NOT NULL,
+            UNIQUE (person, id),
+            FOREIGN KEY (person, target) REFERENCES weight_events(person, id)
         );
         CREATE INDEX IF NOT EXISTS weight_stream ON weight_events(person, target, id);
         CREATE INDEX IF NOT EXISTS weight_time ON weight_events(person, occurred_ms, id);
+        CREATE TABLE IF NOT EXISTS weight_requests (
+            person TEXT NOT NULL,
+            request TEXT NOT NULL,
+            command TEXT NOT NULL CHECK (command IN ('log', 'adjust')),
+            target_id INTEGER NOT NULL CHECK (target_id >= 0),
+            kg REAL NOT NULL CHECK (kg > 0 AND kg <= 1.7976931348623157e308),
+            measurement_id INTEGER NOT NULL,
+            occurred_ms INTEGER NOT NULL,
+            PRIMARY KEY (person, request),
+            CHECK ((command = 'log' AND target_id = 0) OR (command = 'adjust' AND target_id > 0))
+        );
+        CREATE TRIGGER IF NOT EXISTS weight_target_original BEFORE INSERT ON weight_events
+        WHEN NEW.target IS NOT NULL
+        BEGIN
+            SELECT RAISE(ABORT, 'weight target must be an original log for the same person')
+            WHERE NOT EXISTS (
+                SELECT 1 FROM weight_events
+                WHERE person = NEW.person AND id = NEW.target AND target IS NULL
+            );
+        END;
+        CREATE TRIGGER IF NOT EXISTS weight_kg_finite BEFORE INSERT ON weight_events
+        WHEN NEW.kg <= 0 OR NEW.kg > 1.7976931348623157e308
+        BEGIN
+            SELECT RAISE(ABORT, 'weight kg must be positive and finite');
+        END;
         """
 }
 
@@ -20,7 +47,7 @@ pub fn weight_schema() -> str {
 priv fn open_weights(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(weight_schema()) catch { _ => fail .Storage }
+    let _ = core.internal.migrate(mut db, "weight_events", weight_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -54,19 +81,33 @@ priv fn log_time(person: str, id: i64) -> Option<i64>
 }
 
 // Rebuild each value from the most recent correction, falling back to the log.
-priv fn read(person: str, before: i64, count: i64) -> Vec<Measurement>
+priv fn read(person: str, cursor: Option<i64>, count: i64) -> Vec<Measurement>
     needs { core.Sql } fails { Error } {
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), .Int(before), .Int(count)]
-    let rows = core.Sql.query("""
-        SELECT l.id, l.occurred_ms, COALESCE((
-            SELECT a.kg FROM weight_events a
-            WHERE a.person = l.person AND a.target = l.id
-            ORDER BY a.id DESC LIMIT 1
-        ), l.kg)
-        FROM weight_events l
-        WHERE l.person = ?1 AND l.target IS NULL AND (?2 = 0 OR l.id < ?2)
-        ORDER BY l.id DESC LIMIT ?3
-        """, params, "iif") catch { _ => fail .Storage }
+    let rows = if cursor is .Some(before) {
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), .Int(before), .Int(count)]
+        core.Sql.query("""
+            SELECT l.id, l.occurred_ms, COALESCE((
+                SELECT a.kg FROM weight_events a
+                WHERE a.person = l.person AND a.target = l.id
+                ORDER BY a.id DESC LIMIT 1
+            ), l.kg)
+            FROM weight_events l
+            WHERE l.person = ?1 AND l.target IS NULL AND l.id < ?2
+            ORDER BY l.id DESC LIMIT ?3
+            """, params, "iif") catch { _ => fail .Storage }
+    } else {
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), .Int(count)]
+        core.Sql.query("""
+            SELECT l.id, l.occurred_ms, COALESCE((
+                SELECT a.kg FROM weight_events a
+                WHERE a.person = l.person AND a.target = l.id
+                ORDER BY a.id DESC LIMIT 1
+            ), l.kg)
+            FROM weight_events l
+            WHERE l.person = ?1 AND l.target IS NULL
+            ORDER BY l.id DESC LIMIT ?2
+            """, params, "iif") catch { _ => fail .Storage }
+    }
     let items: Vec<Measurement> = []
     for row in rows.rows {
         let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
@@ -225,9 +266,48 @@ priv fn weekly_result(person: str, window: core.WeeklyWindow) -> Weekly
     }
 }
 
+priv fn replay_request(person: str, request: str, command: str, target_id: i64, kg: f64)
+    -> Option<Measurement> needs { core.Sql } fails { Error } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request)]
+    let rows = core.Sql.query("""
+        SELECT command, target_id, kg, measurement_id, occurred_ms
+        FROM weight_requests WHERE person = ? AND request = ?
+        """, params, "sifii") catch { _ => fail .Storage }
+    if rows.is_empty() { return .None }
+    let row = rows.rows[0]
+    let .Some(prior_command) = row.vals[0].as_str() else { fail .Storage }
+    let .Some(prior_target) = row.vals[1].as_i64() else { fail .Storage }
+    let .Some(prior_kg) = row.vals[2].as_f64() else { fail .Storage }
+    let .Some(id) = row.vals[3].as_i64() else { fail .Storage }
+    let .Some(time) = row.vals[4].as_i64() else { fail .Storage }
+    if prior_command != command || prior_target != target_id || prior_kg != kg { fail .Conflict }
+    .Some(Measurement { id, kg: prior_kg, logged_at_ms: time })
+}
+
+priv fn save_request(person: str, request: str, command: str, target_id: i64, kg: f64,
+    measurement: Measurement) -> () needs { core.Sql } fails { Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request),
+        bsqlite.OwnedVal.text(command), .Int(target_id), .Real(kg),
+        .Int(measurement.id), .Int(measurement.logged_at_ms),
+    ]
+    let _ = core.Sql.execute("""
+        INSERT INTO weight_requests
+        (person, request, command, target_id, kg, measurement_id, occurred_ms)
+        VALUES(?, ?, ?, ?, ?, ?, ?)
+        """, params) catch { _ => fail .Storage }
+}
+
 pub fn validate_person(person: str) fails { Error } {
     if person.trim().is_empty() || person.trim() != person || person.contains("\0") {
         fail .InvalidPerson
+    }
+}
+
+pub fn validate_request(request: str) fails { Error } {
+    if request.is_empty() || request.trim() != request || request.trim().is_empty()
+        || request.len() > 256u64 || request.contains("\0") {
+        fail .InvalidInput
     }
 }
 
@@ -237,26 +317,49 @@ pub fn validate_weight(kg: f64) fails { Error } {
 
 pub layer Events: Weight needs { core.Sql } {
     /// Append a measurement taken now. The log event ID is the stable measurement ID.
-    fn log(person: str, kg: f64) -> Measurement fails { Error } {
+    fn log(person: str, kg: f64, request: Option<str>) -> Measurement fails { Error } {
         validate_person(person)?
+        let command = "log"
+        let target_id: i64 = 0
+        if request is .Some(key) {
+            validate_request(key)?
+            if replay_request(person, key, command, target_id, kg)? is .Some(prior) {
+                return prior
+            }
+        }
         validate_weight(kg)?
         let now = core.Sql.now_ns() / 1_000_000
         let id = append(person, 0, kg, now)?
-        Measurement { id, kg, logged_at_ms: now }
+        let measurement = Measurement { id, kg, logged_at_ms: now }
+        if request is .Some(key) {
+            save_request(person, key, command, target_id, kg, measurement)?
+        }
+        measurement
     }
 
     /// Replace the effective value without changing the original measurement time.
-    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error } {
+    fn adjust(person: str, id: i64, kg: f64, request: Option<str>) -> Measurement fails { Error } {
         validate_person(person)?
+        let command = "adjust"
+        if request is .Some(key) {
+            validate_request(key)?
+            if replay_request(person, key, command, id, kg)? is .Some(prior) {
+                return prior
+            }
+        }
         validate_weight(kg)?
         let .Some(time) = log_time(person, id)? else { fail .NotFound }
         let _ = append(person, id, kg, core.Sql.now_ns() / 1_000_000)?
-        Measurement { id, kg, logged_at_ms: time }
+        let measurement = Measurement { id, kg, logged_at_ms: time }
+        if request is .Some(key) {
+            save_request(person, key, command, id, kg, measurement)?
+        }
+        measurement
     }
 
     fn getLatest(person: str) -> Option<Measurement> fails { Error } {
         validate_person(person)?
-        let rows = read(person, 0, 1)?
+        let rows = read(person, .None, 1)?
         rows.try_pop()
     }
 
@@ -266,7 +369,7 @@ pub layer Events: Weight needs { core.Sql } {
         if cursor is .Some(id) {
             if log_time(person, id)?.is_none() { fail .InvalidCursor }
         }
-        let items = read(person, cursor ?? 0, 101)?
+        let items = read(person, cursor, 101)?
         let next_cursor: Option<i64> = if items.len() > 100 {
             let _ = items.try_pop()
             .Some(items[99].id)
@@ -325,19 +428,19 @@ pub layer Sqlite(path: str): Weight needs { std.sys.Fs, std.sys.Clock } fails { 
     let session: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     defer close_weights(move connection)
 
-    fn log(person: str, kg: f64) -> Measurement fails { Error } {
+    fn log(person: str, kg: f64, request: Option<str>) -> Measurement fails { Error } {
         session.with { mut poisoned =>
             provide { core.NativeSql(connection), Events } {
                 weight_begin(connection, mut poisoned, true)?
-                weight_finish(connection, mut poisoned, try Weight.log(person, kg), true)?
+                weight_finish(connection, mut poisoned, try Weight.log(person, kg, request), true)?
             }
         }
     }
-    fn adjust(person: str, id: i64, kg: f64) -> Measurement fails { Error } {
+    fn adjust(person: str, id: i64, kg: f64, request: Option<str>) -> Measurement fails { Error } {
         session.with { mut poisoned =>
             provide { core.NativeSql(connection), Events } {
                 weight_begin(connection, mut poisoned, true)?
-                weight_finish(connection, mut poisoned, try Weight.adjust(person, id, kg), true)?
+                weight_finish(connection, mut poisoned, try Weight.adjust(person, id, kg, request), true)?
             }
         }
     }

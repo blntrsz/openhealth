@@ -34,6 +34,58 @@ See [local configuration](../../README.md#language), [cloud storage](../../openh
 
 See [authorization details](../../openhealth/cloud/README.md#opencode-client-for-the-first-party-issuer), [OAuth endpoints](../../openhealth/cloud/src/oauth.js), [grant storage](../../openhealth/cloud/src/grants.js), [lifetime tests](../../openhealth/cloud/test/mcp-lifetime.test.mjs) and [first-party tests](../../openhealth/cloud/test/first-party.test.mjs). The lifetime tests cover non-expiring grants and refresh tokens across long inactivity, 15-minute access expiry, 60-second code expiry, rotation, replay, revocation and preservation of the legacy 24-hour cap through rotation and expiry; first-party tests cover browser consent and OAuth flows.
 
+## Registry integrity and retention (2027-01-01)
+
+[Migration 0007](../../openhealth/cloud/migrations/0007_d1_integrity.sql) is additive and immutable. It does not rebuild populated tables or fire delete cascades during the migration. Triggers enforce the missing invariants on inserts and updates while existing rows, existing triggers, grant rows and session rows remain in place. [D1 integrity tests](../../openhealth/cloud/test/d1-integrity.test.mjs) cover a populated 0001–0006 registry upgrade, row/trigger/index preservation, foreign-key checks, cascades and retention.
+
+- **Primary keys:** `tenants.id` and `persons.id` reject NULL on insert and update. SQLite rowid tables otherwise allow NULL in a `TEXT PRIMARY KEY`, which weakened the tenant/person keys.
+- **Normalized emails:** new and updated emails in `memberships`, `registrations`, `auth_invites`, `auth_sessions`, `auth_challenges`, `auth_send_events`, `oauth_families` and `language_preferences` must be non-empty, lowercase and free of surrounding ASCII whitespace. Existing legacy rows are preserved rather than rewritten.
+- **Indexes:** migration 0007 drops `memberships_email` (duplicated by the memberships primary key prefix) and `oauth_families_expiry` (covered by the issuer/expiry composite), and adds `oauth_families_issuer_expires_at` and `oauth_credentials_kind_expires_at` for OAuth cleanup predicates.
+
+### Legacy registration tombstones and Unicode limits
+
+Migration 0007 keeps every legacy row and adds canonical `registrations` tombstones for preserved legacy ASCII mixed/space-case rows using targeted `ON CONFLICT (email) DO NOTHING`. This blocks re-enrollment through the normalized account lookup without deleting or altering original emails, identities or memberships, and without auto-merging accounts. Blank/whitespace-only and non-ASCII rows are not canonicalized: SQLite `lower()` folds ASCII only and `trim()` uses the explicit ASCII whitespace set, so database constraints and this migration cannot reproduce JavaScript Unicode `.trim().toLowerCase()`. Application writes normalize in JavaScript; legacy or direct non-ASCII rows require explicit operator review. Audit preserved legacy and non-ASCII rows with:
+
+```sql
+SELECT 'registrations' AS source, email
+FROM registrations
+WHERE email <> lower(trim(email, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)))
+   OR length(trim(email, char(32) || char(9) || char(10) || char(11) || char(12) || char(13))) = 0
+   OR email GLOB '*[^ -~]*'
+UNION ALL
+SELECT 'memberships', email
+FROM memberships
+WHERE email <> lower(trim(email, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)))
+   OR length(trim(email, char(32) || char(9) || char(10) || char(11) || char(12) || char(13))) = 0
+   OR email GLOB '*[^ -~]*'
+ORDER BY source, email;
+```
+
+The [D1 integrity tests](../../openhealth/cloud/test/d1-integrity.test.mjs) cover legacy mixed/space-case tombstone creation, preserved rows, no identity merging, the audit query and the Unicode limitation.
+
+### Existing retention and deletion behavior
+
+| Data | Current deletion behavior | Retention boundary |
+| --- | --- | --- |
+| `memberships` | Insert, update or delete revokes OAuth families for the old/new email through existing triggers. | No automatic deletion of tenants, persons, browser sessions, registrations or language preferences when a membership is removed. |
+| `registrations` | Never deleted by membership removal or invitation withdrawal. | Retains the normalized account marker so a revoked account cannot self-register again ([BR-002](#br-002-invited-browser-accounts)). |
+| `auth_invites` | Deleting an invite cascades `auth_sessions`, `oauth_families` and their credentials, and its trigger deletes `auth_challenges`. | Leaves memberships, registrations, language preferences, send events, tenants and persons in place. |
+| `auth_sessions` | Deleted on logout, on expiry cleanup during `POST /auth/email`, or by invite deletion cascade. | Independent of memberships: removing only a membership leaves the session row until expiry/logout/invite withdrawal, while data routes reject the missing membership. Browser sessions last up to 24 hours; logging out does not revoke MCP grants. |
+| `auth_challenges` | One row per email; replaced on a new send, deleted on expiry cleanup, consumed on successful verification or removed with its invite. | 10-minute expiry and five-attempt limit; rows remaining after verification failure stay until replacement, expiry or invite deletion. |
+| `auth_send_events` | Pruned after the 15-minute send-rate window during `POST /auth/email`. | No foreign key; invite or membership deletion does not remove historical send events until the next cleanup. Email quotas key on the normalized address and are shared across deployments using the same D1; IP quotas key on a digest salted with `AUTH_SECRET`, so preview secrets produce separate IP quota buckets. |
+| `oauth_families`, `oauth_credentials` | Invite deletion, membership changes, replay and explicit revocation delete families and cascade credentials. | Follows [BR-006](#br-006-non-expiring-mcp-authorizations): new families and refresh tokens use `expires_at = -1` and never expire; access tokens last up to 15 minutes and codes 60 seconds. Only issuance cleanup removes expired unspent codes for the issuer, expired access tokens, expired legacy finite families and empty unexchanged permanent families. Redemption cleanup is limited to expired access tokens and an expired finite family for the redeemed credential's family; it does not sweep expired unspent codes or empty families. Spent codes and refresh tokens are retained for replay detection, so spent refresh-token history can grow for an active non-expiring family until revoked. |
+| `language_preferences` | No foreign key or automatic cleanup. | Persists by verified account across profile or membership changes and after membership removal or invite deletion. Only an active member can read or change it via the dashboard. |
+| `tenants`, `persons` | Implicit `NO ACTION` relationships; no deletion is triggered by membership or invite removal. | Tenant health records live in the per-tenant Durable Object, not in D1. There is no automated account/workspace or Durable Object deletion path; deleting registry rows does not delete health data. |
+
+### Operational and trust boundaries
+
+- **Private Durable Object binding:** only the trusted Worker has the `TENANT` namespace binding. The Worker authenticates the session or OAuth caller, rechecks the D1 invite/membership on every request, selects tenant and person, and injects the person into the tool call. Each Durable Object trusts that host-supplied person argument and does not recheck D1 membership itself. The object ID is not an authorization secret; keep the namespace private, never expose the object directly, and treat a compromised Worker/router as able to reach every tenant.
+- **Local trust:** the native dashboard and stdio MCP have no remote authentication beyond the caller-supplied `personId`. Keep them loopback/stdio-only; they are not a trust boundary for untrusted networks. Cloud sign-in and membership checks are separate.
+- **Non-expiring grants:** under [BR-006](#br-006-non-expiring-mcp-authorizations), an active MCP grant and its refresh token have no idle TTL; only access tokens expire quickly. Legacy finite grants keep their original cap and are not extended by migration 0007 or refresh rotation. Cleanup is opportunistic during OAuth requests, not a scheduled job: only code issuance removes expired unspent codes and empty permanent families, while redemption cleanup is limited to the redeemed family, so expired access tokens, spent credential rows and stale empty families can remain until issuance cleanup or revocation.
+- **Migration and deployment operations:** CI builds and tests but does not apply D1 migrations ([deployment config](../../openhealth/cloud/README.md#live-deployment)); main and trusted previews share production D1 and the EU Durable Object namespace, and preview writes persist. Each preview uses a different `AUTH_SECRET`, so hashed IP rate-limit buckets differ between deployments even though per-email quotas and cooldowns are shared; preview traffic can therefore exceed another deployment's per-IP send cap. Apply ordered, compatible migrations separately during low-write activity and check Wrangler migration status before deploying code that relies on them. Index creation in migration 0007 takes schema/write locks on a populated registry. Local Miniflare verifies migration SQL, cascades and foreign keys, but deployed D1 enforcement and remote applied-migration state remain operational checks; only `language_preferences` reads tolerate a missing 0006 table.
+
+- **Storage error surfaces:** thrown/pre-dispatch transient storage failures on HTTP view/API and auth routes become HTTP `503` `{"error":"Storage"}` with `Retry-After: 1`; auth configuration unavailability or JWKS fetch timeouts become HTTP `503` `{"error":"AuthUnavailable"}` with `Retry-After: 1`; unexpected exceptions remain HTTP `500` `{"error":"Internal"}` without `Retry-After` ([index.js](../../openhealth/cloud/src/index.js), [resilience.test.mjs](../../openhealth/cloud/test/resilience.test.mjs)). `/api/view` also maps a tool envelope `Storage` failure to HTTP `503`. This HTTP status behavior does not apply to `/mcp` `tools/call` tool results: once JSON-RPC dispatch runs, validation/domain errors, `Storage` envelope failures and caught tool exceptions return HTTP `200` with a JSON-RPC `result` carrying `isError: true` and localized text—not a JSON-RPC `error` object and not `Retry-After` ([mcp.js](../../openhealth/cloud/src/mcp.js), [handlers.js](../../openhealth/cloud/src/handlers.js), [mcp-language.test.mjs](../../openhealth/cloud/test/mcp-language.test.mjs)). Auth, membership/language lookup or other failures before JSON-RPC processing still use the outer HTTP error path. Preserve JSON-RPC behavior: distinguish protocol `error` from tool `result.isError`, and see [Database operations](database.md#db-003-contention-and-interruption-are-bounded-by-adapters-not-guaranteed) for retry rules.
+
 ## Cloudflare design
 
 - The Worker checks the session or OAuth grant and invitation, then resolves the email against D1 on each request. Owner and member grants both allow reads and writes for the assigned person.

@@ -70,7 +70,7 @@ test "biomarker projection backfills legacy events after migration" {
         }
         let db = core.internal.open_database("/legacy-projection.db") catch { _ => { assert false; return } }
         let _ = db.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"6.0"', '"amount":"77.7"') WHERE person='a' AND biomarker='glucose'"#) catch { _ => { assert false; return } }
-        let _ = db.exec("DROP TABLE lab_observations; DROP TABLE lab_projection_meta; DROP TABLE lab_projection_keys;") catch { _ => { assert false; return } }
+        let _ = db.exec("DROP TABLE schema_meta; DROP TABLE lab_observations; DROP TABLE lab_projection_meta; DROP TABLE lab_projection_keys;") catch { _ => { assert false; return } }
         bsqlite.Database.close(move db)
         provide { Lab.Sqlite("/legacy-projection.db") } {
             let page = Lab.biomarkers("a", .None, 100)?
@@ -319,7 +319,7 @@ test "summary cache materializes on demand, overlays favorites and invalidates r
         }
         let raw2 = core.internal.open_database("/cache-projection.db") catch { _ => { assert false; return } }
         let _ = raw2.exec(r#"UPDATE lab_summary_cache SET summary = REPLACE(summary, '"amount":"6.2"', '"amount":"88.8"') WHERE person='a' AND biomarker='hba1c'"#) catch { _ => { assert false; return } }
-        let _ = raw2.exec("DROP TABLE lab_projection_meta") catch { _ => { assert false; return } }
+        let _ = raw2.exec("DROP TABLE schema_meta; DROP TABLE lab_projection_meta") catch { _ => { assert false; return } }
         bsqlite.Database.close(move raw2)
         provide { Lab.Sqlite("/cache-projection.db") } {
             let backfilled = Lab.trend("a", "hba1c", .None, 100)?

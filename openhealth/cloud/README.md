@@ -52,6 +52,7 @@ sh cloud/scripts/build-wasm.sh       # writes cloud/src/openhealth.wasm (ignored
 cd cloud
 npm ci
 npm test                             # Miniflare: D1 + DO + wasm + Access JWT
+npm run test:migrations              # real local Wrangler D1 migrations + FK/cascade/trigger smoke
 npx playwright-core install chromium --only-shell  # once, or set CHROME_BIN
 npm run test:dashboard               # synthetic browser tests, no live API
 ```
@@ -60,7 +61,7 @@ To refresh the cloud schemas after changing native MCP tools, run `blood build o
 
 To compare native and cloud tool results, build the native server as above and run `node scripts/check-parity.mjs ../mcp` from `openhealth/cloud`. It creates isolated synthetic stores and compares a synthetic operation suite (including the weekly review cases), cursor boundaries, workout day/history pagination, corrections, retractions, replay conflicts, adjustments, exact decimals, medication schedules, records, retractions and adherence, and retries after catalog changes. Only wall-clock measurement timestamps are excluded; tool error outcomes are compared too.
 
-The test harness uses the Miniflare 4 API. Its transitive `sharp`, `undici` and `ws` versions are pinned to patched releases. Wrangler uses its own Miniflare version.
+The test harness uses the Miniflare 4 API. Its transitive `sharp`, `undici` and `ws` versions are pinned to patched releases. Wrangler uses its own Miniflare version. `npm run test:migrations` uses the pinned Wrangler CLI's real local D1 migration runner in a temporary persistence directory, then checks applied names, idempotent reapply, `PRAGMA foreign_keys`, `PRAGMA foreign_key_check`, foreign-key rejection and cascades, membership/invite triggers, and the migration gate's pass/fail-closed behavior. It makes no remote Cloudflare calls and never writes repository state.
 
 `npm run sync:web` copies `../apps/web/public` into the ignored `cloud/public` directory for Workers Static Assets. `npm run build:wasm` runs the same build script. Its linker wrapper permits only `host_sql` as an unresolved symbol, keeping Wasm-specific flags out of native builds. Wrangler is pinned to the exact compatible version in `package.json` and `package-lock.json`.
 
@@ -140,9 +141,32 @@ The authorization request needs `state`, `response_type=code`, the callback, a P
 
 [GitHub Actions](../../.github/workflows/deploy.yml) builds and tests pushes to main and owner-authored PRs from this repository. Production uses https://useopenhealth.com. Cloudflare manages the apex custom domain on the openhealth-cloud Worker and redirects HTTP to HTTPS. CI disables the production workers.dev endpoint. PR 42 would run at https://42-openhealth-pr.orosz-balint-97.workers.dev until closed. Both use OpenHealth with distinct origins and secrets. Browser sessions and MCP tokens are origin-bound. Only the latest email challenge per address is valid across deployments; delivery limits are shared. Forks are excluded.
 
-**Preview writes affect production.** The [deployment config](scripts/deployment.mjs) binds the existing D1 registry and uses the production Worker’s EU TenantStore namespace. PRs exercise their dashboard and HTTP code against main’s tenant implementation. Test changes to TenantStore and Wasm locally. Review and apply compatible database migrations separately; CI never initializes storage. Closing a PR removes only its Worker. Keep repository write access restricted to trusted administrators.
+**Opening a PR never deploys live.** PR events run verification only. Production deploys on pushes to main; a trusted preview deploys only when the repository owner explicitly adds the `deploy-preview` label (subsequent updates and reopen events keep the preview in sync while the label remains). Closing a PR removes only its Worker. Keep repository write access restricted to trusted administrators.
 
-GitHub Actions uses OPENHEALTH_ACCOUNT and OPENHEALTH_REGISTRY variables, the OPENHEALTH_WORKERS_TOKEN secret (Workers Scripts Write) and the OPENHEALTH_AUTH_SECRET production secret. PR deployments generate a fresh secret each time. The checked-in wrangler.toml is an alternative Access installation template.
+**Preview writes affect production.** The [deployment config](scripts/deployment.mjs) binds the existing D1 registry and uses the production Worker’s EU TenantStore namespace. PRs exercise their dashboard and HTTP code against main’s tenant implementation. Test changes to TenantStore and Wasm locally. Review and apply compatible database migrations separately; CI never initializes or migrates storage.
+
+GitHub Actions uses OPENHEALTH_ACCOUNT and OPENHEALTH_REGISTRY variables, the OPENHEALTH_WORKERS_TOKEN secret (Workers Scripts Write) and the OPENHEALTH_AUTH_SECRET production secret. PR deployments generate a fresh secret each time. The read-only migration gate uses `OPENHEALTH_D1_READ_TOKEN` when configured, otherwise `OPENHEALTH_WORKERS_TOKEN`; the token must have D1 Read permission. The checked-in wrangler.toml is an alternative Access installation template.
+
+### Database migrations, upgrades and staging
+
+Migrations are ordered, immutable, four-digit SQL files in [migrations](migrations). Never edit a migration that may already be applied; add the next numbered file and review all pending SQL locally. CI never runs `wrangler d1 migrations apply --remote`.
+
+Every deploy job (production and labeled preview) runs the read-only gate before the Worker deploy:
+
+```sh
+node scripts/check-migrations.mjs --config .wrangler/deploy.json --database REGISTRY --migrations migrations
+```
+
+The gate uses only `wrangler d1 execute REGISTRY --remote --json --command "SELECT name FROM d1_migrations ORDER BY id"` (plus local mode for tests). It never calls `wrangler d1 migrations list`, because that command creates `d1_migrations`. It fails closed when authentication/configuration/query fails, the migration table is absent, local files are missing or non-sequential, or remote applied migrations are pending, unexpected, duplicated or in a different order. It never applies migrations or prints credentials. Because main and previews share the production registry, both require the same exact applied state.
+
+Low-write upgrade and staging guidance:
+
+1. Keep migrations additive and idempotent where possible. Avoid index/constraint builds on populated tables during traffic; use batched backfills or an explicit low-write window. Do not rewrite applied files.
+2. Run `npm test` and `npm run test:migrations` locally before review. The latter exercises the real local Wrangler migration runner and foreign-key/cascade/trigger smoke checks.
+3. Before touching production, use an isolated staging installation when available: a separate D1 registry database, a separate EU Durable Object namespace and separate Worker/secrets. Never point staging at the production registry ID or `TENANT` namespace, and do not treat previews as staging because they share production storage. Apply migrations, run the gate and smoke-test with synthetic data on staging first.
+4. Take a D1 backup/export or record the pre-migration Time Travel bookmark, announce a low-write window, and pause preview deployments and known write traffic. SQLite DDL still takes schema/write locks even without an index rebuild.
+5. Apply reviewed migrations to the shared production registry separately from the Worker deploy, with operator credentials and approval, using the pinned local Wrangler from `openhealth/cloud`: `npm exec -- wrangler d1 migrations apply openhealth-registry --remote`. Check the applied list afterward before opening the deploy workflow. Wrangler rolls back a failing migration; for a committed change use a forward migration or the documented restore plan rather than editing an applied file. Never run this command from an unreviewed PR.
+6. Confirm the read-only gate passes (the deploy workflow runs it again), then deploy the compatible Worker. If a preview is needed, add the `deploy-preview` label only after the shared registry is ready.
 
 ### Invite-only browser registration
 

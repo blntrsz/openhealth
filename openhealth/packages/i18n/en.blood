@@ -908,6 +908,8 @@ pub layer Text.En: Text {
             weight_encode_error: "Cannot encode weight result.",
             weight_invalid_person: "Provide a nonblank personId without surrounding whitespace.",
             weight_invalid_weight: "kg must be positive and finite.",
+            weight_invalid_input: "Invalid weight input. Check identifiers, requestId and numeric fields.",
+            weight_conflict: "Conflicting weight write or reused requestId. Review current measurements before retrying.",
             weight_not_found: "Measurement not found for this person.",
             weight_invalid_cursor: "Invalid cursor for this person.",
             weight_storage_error: "Weight database operation failed.",
