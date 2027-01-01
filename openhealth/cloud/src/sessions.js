@@ -7,8 +7,10 @@ const SESSION_COOKIE = "__Host-oh-session";
 const CHALLENGE_COOKIE = "__Host-oh-challenge";
 const OTP_TTL_MS = 10 * 60 * 1000;
 const CHALLENGE_MAX_AGE_SECONDS = OTP_TTL_MS / 1000;
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const SESSION_MAX_AGE_SECONDS = SESSION_TTL_MS / 1000;
+// expires_at is a non-null epoch-millisecond timestamp. -1 marks a browser
+// session that does not expire server-side, matching the OAuth grant convention.
+const NO_EXPIRY = -1;
+const SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const SEND_WINDOW_MS = 15 * 60 * 1000;
 const MAX_EMAIL_SENDS = 5;
@@ -152,7 +154,9 @@ async function requestCode(request, env, ctx) {
       .bind(email, challengeDigest, expiresAt, now, sendId),
     db.prepare("DELETE FROM auth_send_events WHERE created_at <= ?1").bind(now - SEND_WINDOW_MS),
     db.prepare("DELETE FROM auth_challenges WHERE expires_at <= ?1").bind(now),
-    db.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?1").bind(now),
+    db
+      .prepare("DELETE FROM auth_sessions WHERE expires_at != ?1 AND expires_at <= ?2")
+      .bind(NO_EXPIRY, now),
   ]);
   const allowed = results?.[0]?.meta?.changes === 1;
   if (!allowed) return json({ ok: true }, 202);
@@ -221,7 +225,7 @@ async function verifyCode(request, env) {
       SELECT ?1, c.email, ?2, ?3 FROM auth_challenges c JOIN auth_invites USING(email)
       WHERE c.email = ?4 AND c.challenge_digest = ?5 AND c.expires_at > ?3`,
       )
-      .bind(tokenDigest, now + SESSION_TTL_MS, now, email, challengeDigest),
+      .bind(tokenDigest, NO_EXPIRY, now, email, challengeDigest),
     db
       .prepare("DELETE FROM auth_challenges WHERE email = ? AND challenge_digest = ?")
       .bind(email, challengeDigest),
@@ -249,16 +253,43 @@ async function logout(request, env) {
   });
 }
 
-export async function sessionEmail(request, env) {
+export async function sessionForRequest(request, env) {
   const token = cookieValue(request, SESSION_COOKIE);
   if (!token || !TOKEN_PATTERN.test(token)) return null;
   const row = await env.REGISTRY.prepare(
-    `SELECT email FROM auth_sessions
-    JOIN auth_invites USING(email) WHERE token_digest = ? AND expires_at > ?`,
+    `SELECT email, expires_at FROM auth_sessions
+    JOIN auth_invites USING(email)
+    WHERE token_digest = ? AND (expires_at = ? OR expires_at > ?)`,
   )
-    .bind(await digest(env.AUTH_ORIGIN + "\0" + token), Date.now())
+    .bind(await digest(env.AUTH_ORIGIN + "\0" + token), NO_EXPIRY, Date.now())
     .first();
-  return row?.email ?? null;
+  if (!row?.email) return null;
+  return { email: row.email, token, persistent: row.expires_at === NO_EXPIRY };
+}
+
+export async function sessionEmail(request, env) {
+  return (await sessionForRequest(request, env))?.email ?? null;
+}
+
+// Refresh the browser cookie only for non-expiring sessions on successful
+// same-origin API responses. Legacy finite sessions keep their original
+// server deadline and cookie behavior.
+export function refreshSessionResponse(response, session) {
+  if (!session?.persistent) return response;
+  if (response.status < 200 || response.status >= 300 || response.status === 204) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set(
+    "Set-Cookie",
+    serializeCookie(SESSION_COOKIE, session.token, SESSION_MAX_AGE_SECONDS),
+  );
+  headers.set("Cache-Control", "no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export async function handleSession(request, env, ctx) {

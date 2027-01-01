@@ -77,6 +77,50 @@ test("cloud OAuth grants: non-expiring authorizations and legacy caps", async (t
       assert.equal((await credential(again.refresh_token, "refresh")).family_expires_at, -1);
     });
 
+    await t.test("browser logout leaves MCP refresh usable after 24 hours and MCP revocation still ends it", async () => {
+      await resetGrants();
+      now = Date.parse("2027-01-02T00:00:00Z");
+      const tokens = await fresh();
+
+      const sessionToken = token();
+      const sessionDigest = await digest(origin + "\0" + sessionToken);
+      await d1
+        .prepare(
+          "INSERT INTO auth_sessions (token_digest, email, expires_at, created_at) VALUES (?, ?, -1, ?)",
+        )
+        .bind(sessionDigest, email, now)
+        .run();
+      const logout = await c.mf.dispatchFetch(origin + "/auth/logout", {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          "X-OpenHealth": "auth",
+          Cookie: `__Host-oh-session=${sessionToken}`,
+        },
+      });
+      assert.equal(logout.status, 204, await logout.text());
+      assert.match(logout.headers.get("set-cookie") ?? "", /__Host-oh-session=;.*Max-Age=0/);
+      assert.equal(
+        (
+          await d1
+            .prepare("SELECT count(*) AS n FROM auth_sessions WHERE token_digest = ?")
+            .bind(sessionDigest)
+            .first()
+        ).n,
+        0,
+      );
+
+      now += DAY + 60_000;
+      assert.equal(await bearerEmail(env, tokens.access_token), null);
+      const refreshed = await rotate(env, tokens.refresh_token);
+      assert.ok(refreshed);
+      assert.equal(await bearerEmail(env, refreshed.access_token), email);
+
+      await revoke(env, refreshed.refresh_token);
+      assert.equal(await bearerEmail(env, refreshed.access_token), null);
+      assert.equal(await rotate(env, refreshed.refresh_token), null);
+    });
+
     await t.test("authorization codes expire after 60 seconds, spent codes are retained and cleanup drops expired unspent codes", async () => {
       await resetGrants();
       now = Date.parse("2027-02-01T00:00:00Z");
