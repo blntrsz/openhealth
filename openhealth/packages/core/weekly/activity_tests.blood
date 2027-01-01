@@ -1,0 +1,520 @@
+namespace core
+
+priv fn activity_test_weight_day(date: str, count: u64, refs: Vec<i64>) -> weight.DailyWeight {
+    weight.DailyWeight {
+        date: date.clone(),
+        average_kg: 70.0,
+        count,
+        refs: refs.clone(),
+        refs_truncated: false,
+    }
+}
+
+priv fn activity_test_weight(daily: Vec<weight.DailyWeight>) -> weight.Weekly {
+    let count = 0u64
+    for i in 0..daily.len() { count += daily[i].count }
+    weight.Weekly {
+        count,
+        days: daily.len(),
+        average_kg: .Some(70.0),
+        daily: daily.clone(),
+        first: .None,
+        last: .None,
+        change_kg: .None,
+        lowest: .None,
+        highest: .None,
+        refs: [],
+        refs_truncated: false,
+    }
+}
+
+priv fn activity_test_meal_day(date: str, meals: u64) -> Meal.WeeklyDay {
+    Meal.WeeklyDay {
+        date: date.clone(),
+        meals,
+        total: .None,
+        kcal: .None,
+        protein: .None,
+        carbs: .None,
+        fat: .None,
+        estimated: false,
+    }
+}
+
+priv fn activity_test_meal_ref(id: str, revision: i64, date: str) -> Meal.WeeklyRef {
+    Meal.WeeklyRef {
+        id: id.clone(),
+        revision,
+        date: date.clone(),
+        kind: .Breakfast,
+        eaten_at: "${date}T08:00:00Z",
+    }
+}
+
+priv fn activity_test_meal(daily: Vec<Meal.WeeklyDay>, refs: Vec<Meal.WeeklyRef>) -> Meal.Weekly {
+    Meal.Weekly {
+        meals: 0u64,
+        days: 0u64,
+        elapsed_days: 7u64,
+        total: .None,
+        estimated: false,
+        average_kcal: .None,
+        average_protein: .None,
+        average_carbs: .None,
+        average_fat: .None,
+        calendar_average_kcal: .None,
+        calendar_average_protein: .None,
+        calendar_average_carbs: .None,
+        calendar_average_fat: .None,
+        macros: .None,
+        frequencies: [],
+        daily: daily.clone(),
+        refs: refs.clone(),
+        refs_truncated: false,
+    }
+}
+
+priv fn activity_test_workout_day(date: str, sessions: u64, known_durations: u64) -> Workout.DaySummary {
+    Workout.DaySummary {
+        date: date.clone(),
+        sessions,
+        duration_seconds: .None,
+        known_durations,
+        distance_m: .None,
+        known_distances: 0u64,
+        sets: 0u64,
+        sets_with_reps: 0u64,
+        reps: 0u64,
+    }
+}
+
+priv fn activity_test_workout_weekly(daily: Vec<Workout.DaySummary>, refs: Vec<Workout.SourceRef>) -> Workout.Weekly {
+    let sessions = if daily.len() > 0u64 { 1u64 } else { 0u64 }
+    Workout.Weekly {
+        sessions,
+        days: 0u64,
+        duration_seconds: .None,
+        known_durations: 0u64,
+        average_duration_seconds: .None,
+        distance_m: .None,
+        known_distances: 0u64,
+        kinds: Workout.KindCounts { simple: 0u64, strength: 0u64, cardio: 0u64, mixed: 0u64 },
+        efforts: Workout.EffortCounts { simple: 0u64, strength: 0u64, cardio: 0u64 },
+        sets: 0u64,
+        sets_with_reps: 0u64,
+        reps: 0u64,
+        loads: Workout.LoadCounts { bodyweight: 0u64, external: 0u64, added: 0u64, assisted: 0u64 },
+        frequencies: [],
+        daily: daily.clone(),
+        timeline: [],
+        refs: refs.clone(),
+    }
+}
+
+priv fn activity_test_med_day(date: str, expected: u64, taken: u64, skipped: u64,
+    unlogged: u64, upcoming: u64) -> Medication.WeeklyDay {
+    Medication.WeeklyDay {
+        date: date.clone(),
+        expected,
+        taken,
+        skipped,
+        unlogged,
+        upcoming,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: upcoming,
+    }
+}
+
+priv fn activity_test_med_regimen() -> Medication.WeeklyRegimen {
+    Medication.WeeklyRegimen {
+        id: "1",
+        revision: 2i64,
+        name: "Synthetic Med",
+        category: .Medicine,
+        strength: .None,
+        source: .Prescribed,
+        dose: Medication.Dose { amount: decimal.Decimal.from_i64(1), unit: "tablet" },
+        schedule: .Daily { times: ["08:00"] },
+        starts_on: "2026-03-23",
+        ends_on: .None,
+        time_zone: "UTC",
+        status: "active",
+        expected: 1u64,
+        taken: 1u64,
+        skipped: 0u64,
+        unlogged: 0u64,
+        upcoming: 1u64,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: 1u64,
+        adherence: .None,
+        adherence_percent: .None,
+        progress: Medication.CourseProgress {
+            total_expected: .None,
+            elapsed_expected: 1u64,
+            taken: 1u64,
+            skipped: 0u64,
+            unlogged: 0u64,
+            remaining: .None,
+            recorded_adherence_percent: .None,
+        },
+        started_this_week: true,
+        completed_this_week: false,
+    }
+}
+
+priv fn activity_test_meds(daily: Vec<Medication.WeeklyDay>, regimens: Vec<Medication.WeeklyRegimen>) -> Medication.Weekly {
+    Medication.Weekly {
+        from: "2026-03-23",
+        to: "2026-03-29",
+        expected: 0u64,
+        taken: 0u64,
+        skipped: 0u64,
+        unlogged: 0u64,
+        upcoming: 0u64,
+        upcoming_taken: 0u64,
+        upcoming_skipped: 0u64,
+        upcoming_unlogged: 0u64,
+        adherence: .None,
+        adherence_percent: .None,
+        courses_started: [],
+        courses_completed: [],
+        regimens: regimens.clone(),
+        daily: daily.clone(),
+    }
+}
+
+priv fn activity_test_lab_report(date: str) -> Lab.WeeklyReport {
+    Lab.WeeklyReport {
+        report_id: "lab-1",
+        revision: 3i64,
+        laboratory: "Synthetic Lab",
+        collected_at: "${date}T09:00:00Z",
+        date: date.clone(),
+        document_ref: .Some("doc-1"),
+        count: 1u64,
+        flagged: 0u64,
+        observations: [],
+    }
+}
+
+priv fn activity_test_labs(reports: Vec<Lab.WeeklyReport>) -> Lab.Weekly {
+    Lab.Weekly {
+        count: reports.len(),
+        observations: 0u64,
+        flagged: 0u64,
+        reports: reports.clone(),
+        changes: [],
+    }
+}
+
+priv fn activity_test_empty_data() -> Weekly.Data {
+    Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .None,
+        labs: .None,
+        errors: [],
+    }
+}
+
+test "activity reports recorded partial scheduled unlogged and none cells with bounded refs" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    let days = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let many_refs: Vec<i64> = []
+    for i in 0..14i64 { many_refs.push(i + 1i64) }
+    let weight_data = activity_test_weight([
+        activity_test_weight_day(days[0], 2u64, many_refs),
+        activity_test_weight_day(days[2], 1u64, [20i64]),
+    ])
+    let meal_daily: Vec<Meal.WeeklyDay> = []
+    for i in 0..7u64 {
+        let meals = if i == 0u64 { 2u64 } else if i == 1u64 { 1u64 } else { 0u64 }
+        meal_daily.push(activity_test_meal_day(days[i], meals))
+    }
+    let meal_data = activity_test_meal(meal_daily, [
+        activity_test_meal_ref("meal-a", 1i64, days[0]),
+        activity_test_meal_ref("meal-b", 2i64, days[0]),
+        activity_test_meal_ref("meal-c", 1i64, days[1]),
+    ])
+    let workout_daily: Vec<Workout.DaySummary> = []
+    for i in 0..7u64 {
+        let sessions = if i == 0u64 || i == 2u64 { 1u64 } else { 0u64 }
+        let known = if i == 0u64 { 1u64 } else { 0u64 }
+        workout_daily.push(activity_test_workout_day(days[i], sessions, known))
+    }
+    let workout_data = activity_test_workout_weekly(workout_daily, [
+        Workout.SourceRef { id: "workout-1", revision: 1i64, day: days[0].clone() },
+        Workout.SourceRef { id: "workout-2", revision: 2i64, day: days[2].clone() },
+    ])
+    let medication_daily: Vec<Medication.WeeklyDay> = [
+        activity_test_med_day(days[0], 1u64, 1u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(days[1], 1u64, 0u64, 0u64, 1u64, 0u64),
+        activity_test_med_day(days[2], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(days[3], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(days[4], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(days[5], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(days[6], 1u64, 1u64, 0u64, 0u64, 0u64),
+    ]
+    let medication_data = activity_test_meds(medication_daily, [activity_test_med_regimen()])
+    let lab_data = activity_test_labs([activity_test_lab_report(days[3])])
+    let data = Weekly.Data {
+        weight: .Some(weight_data),
+        nutrition: .Some(meal_data),
+        workouts: .Some(workout_data),
+        medications: .Some(medication_data),
+        labs: .Some(lab_data),
+        errors: [],
+    }
+    let days_out = Weekly.activity(window, data)
+    assert days_out.len() == 7u64
+    assert days_out[0].date == "2026-03-23"
+    assert days_out[0].weight == "recorded"
+    assert days_out[0].nutrition == "recorded"
+    assert days_out[0].workouts == "recorded"
+    assert days_out[0].medications == "recorded"
+    assert days_out[0].labs == "none"
+    assert days_out[0].weight_refs.len() == 12u64
+    assert days_out[0].weight_refs[0].domain == "weight"
+    assert days_out[0].weight_refs[0].id == "1"
+    assert days_out[0].weight_refs[0].pointer == "/weight/daily/0/refs/0"
+    assert days_out[0].nutrition_refs.len() == 2u64
+    assert days_out[0].nutrition_refs[0].id == "meal-a"
+    assert days_out[0].nutrition_refs[0].revision == .Some(1i64)
+    assert days_out[0].nutrition_refs[0].pointer == "/nutrition/refs/0"
+    assert days_out[0].workouts_refs.len() == 1u64
+    assert days_out[0].workouts_refs[0].id == "workout-1"
+    assert days_out[0].workouts_refs[0].pointer == "/workouts/refs/0"
+    assert days_out[0].medications_refs.len() == 1u64
+    assert days_out[0].medications_refs[0].id == "1"
+    assert days_out[0].medications_refs[0].pointer == "/medications/regimens/0"
+
+    assert days_out[1].weight == "none"
+    assert days_out[1].nutrition == "partial"
+    assert days_out[1].medications == "unlogged"
+    assert days_out[2].workouts == "partial"
+    assert days_out[2].medications == "scheduled"
+    assert days_out[3].medications == "none"
+    assert days_out[3].labs == "recorded"
+    assert days_out[3].labs_refs.len() == 1u64
+    assert days_out[3].labs_refs[0].id == "lab-1"
+    assert days_out[3].labs_refs[0].revision == .Some(3i64)
+    assert days_out[3].labs_refs[0].pointer == "/labs/reports/0"
+    assert days_out[6].medications == "recorded"
+    let encoded = std.json.encode(days_out[0])
+    assert encoded.contains("\"weightRefs\"")
+    assert encoded.contains("\"nutritionRefs\"")
+    assert encoded.contains("\"workoutsRefs\"")
+    assert encoded.contains("\"medicationsRefs\"")
+    assert encoded.contains("\"labsRefs\"")
+    assert !encoded.contains("weight_refs")
+}
+
+test "activity marks future days and keeps scheduled medication visible" {
+    let now = Medication.resolve_local("Europe/Budapest", "2025-12-31", "10:00")?.ns
+    let window = Weekly.window("2025-12-31", "Europe/Budapest", now, 0i64)?
+    assert window.elapsed == 3u64
+    assert window.partial
+    let dates = ["2025-12-29", "2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"]
+    let med_daily: Vec<Medication.WeeklyDay> = []
+    for i in 0..7u64 {
+        let upcoming = if i == 3u64 { 1u64 } else { 0u64 }
+        med_daily.push(activity_test_med_day(dates[i], 0u64, 0u64, 0u64, 0u64, upcoming))
+    }
+    let data = Weekly.Data {
+        weight: .Some(activity_test_weight([])),
+        nutrition: .Some(activity_test_meal([], [])),
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: ["workout.Storage", "lab.Storage"],
+    }
+    let days_out = Weekly.activity(window, data)
+    assert days_out[0].weight == "none"
+    assert days_out[0].workouts == "unavailable"
+    assert days_out[0].labs == "unavailable"
+    assert days_out[2].medications == "none"
+    assert days_out[3].weight == "future"
+    assert days_out[3].nutrition == "future"
+    assert days_out[3].workouts == "future"
+    assert days_out[3].medications == "scheduled"
+    assert days_out[3].labs == "future"
+    assert days_out[3].medications_refs.is_empty()
+    assert days_out[4].weight == "future"
+    assert days_out[4].medications == "future"
+
+    let future_now = Medication.resolve_local("UTC", "2025-12-28", "12:00")?.ns
+    let future_window = Weekly.window("2025-12-29", "UTC", future_now, 0i64)?
+    let future_days = Weekly.activity(future_window, activity_test_empty_data())
+    assert future_days.len() == 7u64
+    for day in future_days {
+        assert day.weight == "future"
+        assert day.nutrition == "future"
+        assert day.workouts == "future"
+        assert day.medications == "future"
+        assert day.labs == "future"
+    }
+}
+
+test "states report available empty incomplete unavailable and future with reasons" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = []
+    for day in dates { med_daily.push(activity_test_med_day(day, 0u64, 0u64, 0u64, 0u64, 0u64)) }
+    let workout_daily: Vec<Workout.DaySummary> = []
+    for day in dates { workout_daily.push(activity_test_workout_day(day, 1u64, 1u64)) }
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .Some(activity_test_workout_weekly(workout_daily, [])),
+        medications: .None,
+        labs: .Some(activity_test_labs([])),
+        errors: ["weight.Storage", "meal.Storage", "medication.TooLarge"],
+    }
+    let states = Weekly.states(window, data)
+    assert states.len() == 5u64
+    assert states[0].domain == "weight"
+    assert states[0].status == "unavailable"
+    assert states[0].reason == .Some("Storage")
+    assert states[1].domain == "nutrition"
+    assert states[1].status == "unavailable"
+    assert states[1].reason == .Some("Storage")
+    assert states[2].domain == "workouts"
+    assert states[2].status == "available"
+    assert states[2].reason.is_none()
+    assert states[3].domain == "medications"
+    assert states[3].status == "incomplete"
+    assert states[3].reason == .Some("TooLarge")
+    assert states[4].domain == "labs"
+    assert states[4].status == "empty"
+    assert states[4].reason.is_none()
+
+    let future_now = Medication.resolve_local("UTC", "2026-03-29", "12:00")?.ns
+    let future_window = Weekly.window("2026-03-30", "UTC", future_now, 0i64)?
+    let future_states = Weekly.states(future_window, activity_test_empty_data())
+    assert future_states.len() == 5u64
+    for state in future_states {
+        assert state.status == "future"
+        assert state.reason.is_none()
+    }
+
+    let missing = Weekly.Data {
+        weight: .None,
+        nutrition: .Some(activity_test_meal([], [])),
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: [],
+    }
+    let missing_states = Weekly.states(window, missing)
+    assert missing_states[0].status == "unavailable"
+    assert missing_states[0].reason == .Some("unavailable")
+    assert missing_states[1].status == "empty"
+    assert missing_states[2].status == "unavailable"
+    assert missing_states[3].status == "empty"
+    assert missing_states[4].status == "unavailable"
+
+    let encoded = std.json.encode(states)
+    assert encoded.contains("\"domain\":\"medications\"")
+    assert encoded.contains("\"status\":\"incomplete\"")
+    assert encoded.contains("\"reason\":\"TooLarge\"")
+    assert !encoded.contains("\"reason\":\"unavailable\"")
+}
+test "activity shows partial for mixed medication outcomes and keeps pure unlogged distinct" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = [
+        activity_test_med_day(dates[0], 2u64, 1u64, 0u64, 1u64, 0u64),
+        activity_test_med_day(dates[1], 2u64, 0u64, 1u64, 1u64, 0u64),
+        activity_test_med_day(dates[2], 2u64, 2u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[3], 2u64, 0u64, 0u64, 2u64, 0u64),
+        activity_test_med_day(dates[4], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[5], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[6], 1u64, 0u64, 1u64, 0u64, 0u64),
+    ]
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: [],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[0].medications == "partial"
+    assert days[1].medications == "partial"
+    assert days[2].medications == "recorded"
+    assert days[3].medications == "unlogged"
+    assert days[4].medications == "scheduled"
+    assert days[5].medications == "none"
+    assert days[6].medications == "recorded"
+}
+
+test "activity keeps upcoming-only medication scheduled and never overdue" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    assert window.elapsed == 3u64
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = [
+        activity_test_med_day(dates[0], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[1], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[2], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[3], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[4], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[5], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[6], 0u64, 0u64, 0u64, 0u64, 0u64),
+    ]
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: [],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[2].medications == "scheduled"
+    assert days[3].medications == "scheduled"
+    assert days[4].medications == "future"
+    let encoded = std.json.encode(days)
+    assert !encoded.contains("overdue")
+}
+
+test "activity keeps none distinct from unlogged future and unavailable" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    assert window.elapsed == 3u64
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = []
+    for i in 0..7u64 {
+        let expected = if i == 0u64 { 1u64 } else { 0u64 }
+        let unlogged = if i == 0u64 { 1u64 } else { 0u64 }
+        med_daily.push(activity_test_med_day(dates[i], expected, 0u64, 0u64, unlogged, 0u64))
+    }
+    let data = Weekly.Data {
+        weight: .Some(activity_test_weight([])),
+        nutrition: .Some(activity_test_meal([], [])),
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .Some(activity_test_labs([])),
+        errors: ["workout.Storage"],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[0].weight == "none"
+    assert days[0].nutrition == "none"
+    assert days[0].labs == "none"
+    assert days[0].medications == "unlogged"
+    assert days[0].workouts == "unavailable"
+    assert days[1].medications == "none"
+    assert days[3].weight == "future"
+    assert days[3].workouts == "future"
+    let states = Weekly.states(window, data)
+    assert states[0].status == "empty"
+    assert states[2].status == "unavailable"
+    assert states[2].reason == .Some("Storage")
+}

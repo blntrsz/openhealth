@@ -1,0 +1,465 @@
+namespace core
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Period {
+    pub week_start: str
+    pub week_end_inclusive: str
+    pub week_end_exclusive: str
+    pub time_zone: str
+    pub status: str
+    pub elapsed_days: u64
+    pub through: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Report {
+    pub period: Weekly.Period
+    pub comparison: str
+    pub comparison_periods: Vec<Weekly.Period>
+    pub weight: Option<weight.Weekly>
+    pub nutrition: Option<Meal.Weekly>
+    pub workouts: Option<Workout.Weekly>
+    pub medications: Option<Medication.Weekly>
+    pub labs: Option<Lab.Weekly>
+    pub errors: Vec<str>
+    pub trend_errors: Vec<str>
+    pub metrics: Vec<Weekly.Metric>
+    pub highlights: Vec<Weekly.Highlight>
+    pub trend: Vec<Weekly.Trend>
+    pub calendar: Vec<Weekly.ActivityDay>
+    pub domains: Vec<Weekly.DomainState>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly.Data {
+    pub weight: Option<weight.Weekly>
+    pub nutrition: Option<Meal.Weekly>
+    pub workouts: Option<Workout.Weekly>
+    pub medications: Option<Medication.Weekly>
+    pub labs: Option<Lab.Weekly>
+    pub errors: Vec<str>
+}
+
+/// Read-only weekly composition over the five existing health domains.
+/// Empty date, timeZone and comparison default to today, UTC and previous_week.
+pub service Weekly {
+    fn review(person: str, date: str, time_zone: str, comparison: str, comparison_date: str) -> Weekly.Report fails { Weekly.Error }
+}
+
+priv fn weekly_person(person: str) fails { Weekly.Error } {
+    if person.trim().is_empty() || person.trim() != person || person.contains("\0") {
+        fail .InvalidPerson
+    }
+}
+
+priv fn weekly_zone(time_zone: str) -> str {
+    if time_zone.is_empty() { "UTC" } else { time_zone.clone() }
+}
+
+priv fn weekly_comparison(comparison: str) -> str fails { Weekly.Error } {
+    let kind = if comparison.is_empty() { "previous_week" } else { comparison.clone() }
+    if kind != "previous_week" && kind != "previous_four_weeks" && kind != "selected_week" {
+        fail .InvalidComparison
+    }
+    kind
+}
+
+priv fn weekly_weight_error(error: weight.Error) -> str {
+    match error {
+        .InvalidPerson => "weight.InvalidPerson"
+        .InvalidWeight => "weight.InvalidWeight"
+        .InvalidInput => "weight.InvalidInput"
+        .NotFound => "weight.NotFound"
+        .Conflict => "weight.Conflict"
+        .InvalidCursor => "weight.InvalidCursor"
+        .Storage => "weight.Storage"
+    }
+}
+
+priv fn weekly_meal_error(error: Meal.Error) -> str {
+    match error {
+        .InvalidInput => "meal.InvalidInput"
+        .InvalidTime => "meal.InvalidTime"
+        .InvalidNutrition => "meal.InvalidNutrition"
+        .InvalidQuantity => "meal.InvalidQuantity"
+        .MissingDensity => "meal.MissingDensity"
+        .MissingYield => "meal.MissingYield"
+        .UnknownPortion => "meal.UnknownPortion"
+        .Overflow => "meal.Overflow"
+        .NotFound => "meal.NotFound"
+        .Conflict => "meal.Conflict"
+        .InvalidCursor => "meal.InvalidCursor"
+        .Storage => "meal.Storage"
+    }
+}
+
+priv fn weekly_workout_error(error: Workout.Error) -> str {
+    match error {
+        .InvalidInput => "workout.InvalidInput"
+        .InvalidDay => "workout.InvalidDay"
+        .InvalidTime => "workout.InvalidTime"
+        .InvalidMeasurement => "workout.InvalidMeasurement"
+        .InvalidEffort => "workout.InvalidEffort"
+        .InvalidLoad => "workout.InvalidLoad"
+        .InvalidCursor => "workout.InvalidCursor"
+        .TooLarge => "workout.TooLarge"
+        .NotFound => "workout.NotFound"
+        .Conflict => "workout.Conflict"
+        .Storage => "workout.Storage"
+    }
+}
+
+priv fn weekly_medication_error(error: Medication.Error) -> str {
+    match error {
+        .InvalidInput => "medication.InvalidInput"
+        .InvalidTime => "medication.InvalidTime"
+        .InvalidDate => "medication.InvalidDate"
+        .InvalidTimeZone => "medication.InvalidTimeZone"
+        .InvalidDose => "medication.InvalidDose"
+        .InvalidSchedule => "medication.InvalidSchedule"
+        .InvalidOccurrence => "medication.InvalidOccurrence"
+        .InvalidCursor => "medication.InvalidCursor"
+        .TooLarge => "medication.TooLarge"
+        .NotFound => "medication.NotFound"
+        .Conflict => "medication.Conflict"
+        .Storage => "medication.Storage"
+    }
+}
+
+priv fn weekly_lab_error(error: Lab.Error) -> str {
+    match error {
+        .InvalidInput => "lab.InvalidInput"
+        .InvalidTime => "lab.InvalidTime"
+        .InvalidDecimal => "lab.InvalidDecimal"
+        .InvalidRange => "lab.InvalidRange"
+        .InvalidObservation => "lab.InvalidObservation"
+        .InvalidLink => "lab.InvalidLink"
+        .InvalidCursor => "lab.InvalidCursor"
+        .TooLarge => "lab.TooLarge"
+        .NotFound => "lab.NotFound"
+        .Conflict => "lab.Conflict"
+        .Storage => "lab.Storage"
+    }
+}
+
+priv fn weekly_period(window: WeeklyWindow) -> Weekly.Period fails { Weekly.Error } {
+    let status = if window.now_ns < window.start_ns {
+        "future"
+    } else if window.now_ns < window.end_ns {
+        "in_progress"
+    } else {
+        "completed"
+    }
+    let through = if window.elapsed == 0u64 {
+        window.start.clone()
+    } else {
+        Weekly.shift(window.start, window.elapsed.to_i64() - 1i64)?
+    }
+    let week_end_exclusive = Weekly.shift(window.sunday, 1i64)?
+    Weekly.Period {
+        week_start: window.start.clone(),
+        week_end_inclusive: window.sunday.clone(),
+        week_end_exclusive,
+        time_zone: window.zone.clone(),
+        status,
+        elapsed_days: window.elapsed,
+        through,
+    }
+}
+
+priv fn weekly_comparison_windows(selected: WeeklyWindow, kind: str, comparison_date: str)
+    -> Vec<WeeklyWindow> fails { Weekly.Error } {
+    let windows: Vec<WeeklyWindow> = []
+    if kind == "previous_week" {
+        let previous = try Weekly.window(selected.start, selected.zone, selected.now_ns, 7i64)
+        if previous is .Ok(value) {
+            windows.push(value.clone())
+        } else if previous is .Err(error) {
+            match error {
+                .InvalidComparison => ()
+                _ => fail error
+            }
+        }
+        return windows
+    }
+    if kind == "previous_four_weeks" {
+        let week: i64 = 1i64
+        while week <= 4i64 {
+            let previous = try Weekly.window(selected.start, selected.zone, selected.now_ns, week * 7i64)
+            if previous is .Ok(value) {
+                windows.push(value.clone())
+            } else if previous is .Err(error) {
+                match error {
+                    .InvalidComparison => ()
+                    _ => fail error
+                }
+            }
+            week += 1i64
+        }
+        return windows
+    }
+    if kind == "selected_week" {
+        if comparison_date.is_empty() { fail .InvalidComparison }
+        let candidate = Weekly.window(comparison_date, selected.zone, selected.now_ns, 0i64)?
+        let days_back = Weekly.days_between(candidate.start, selected.start)?
+        if days_back <= 0i64 || days_back % 7i64 != 0i64 { fail .InvalidComparison }
+        windows.push(Weekly.window(selected.start, selected.zone, selected.now_ns, days_back)?)
+        return windows
+    }
+    fail .InvalidComparison
+}
+
+priv fn weekly_load(person: str, window: WeeklyWindow) -> Weekly.Data
+    needs { weight.Weight, Meal, Workout, Medication, Lab } {
+    let errors: Vec<str> = []
+    let weight_value: Option<weight.Weekly> = .None
+    let weight_result = try weight.Weight.weekly(person, window)
+    if weight_result is .Ok(value) {
+        weight_value = .Some(value.clone())
+    } else if weight_result is .Err(error) {
+        errors.push(weekly_weight_error(error))
+    }
+    let meal_value: Option<Meal.Weekly> = .None
+    let meal_result = try Meal.weekly(person, window)
+    if meal_result is .Ok(value) {
+        meal_value = .Some(value.clone())
+    } else if meal_result is .Err(error) {
+        errors.push(weekly_meal_error(error))
+    }
+    let workout_value: Option<Workout.Weekly> = .None
+    let workout_result = try Workout.weekly(person, window)
+    if workout_result is .Ok(value) {
+        workout_value = .Some(value.clone())
+    } else if workout_result is .Err(error) {
+        errors.push(weekly_workout_error(error))
+    }
+    let medication_value: Option<Medication.Weekly> = .None
+    let medication_result = try Medication.weekly(person, window)
+    if medication_result is .Ok(value) {
+        medication_value = .Some(value.clone())
+    } else if medication_result is .Err(error) {
+        errors.push(weekly_medication_error(error))
+    }
+    let lab_value: Option<Lab.Weekly> = .None
+    let lab_result = try Lab.weekly(person, window)
+    if lab_result is .Ok(value) {
+        lab_value = .Some(value.clone())
+    } else if lab_result is .Err(error) {
+        errors.push(weekly_lab_error(error))
+    }
+    Weekly.Data {
+        weight: weight_value,
+        nutrition: meal_value,
+        workouts: workout_value,
+        medications: medication_value,
+        labs: lab_value,
+        errors,
+    }
+}
+
+priv fn weekly_append_errors(mut target: Vec<str>, extra: Vec<str>) {
+    for error in extra {
+        if !target.contains(error) { target.push(error.clone()) }
+    }
+}
+
+priv fn weekly_append_trend_errors(mut target: Vec<str>, extra: Vec<str>) {
+    for error in extra {
+        if !error.starts_with("weight.") && !error.starts_with("meal.")
+            && !error.starts_with("workout.") { continue }
+        if !target.contains(error) { target.push(error.clone()) }
+    }
+}
+
+priv fn weekly_gap_start(selected_start: str, weeks_back: i64) -> Option<str> fails { Weekly.Error } {
+    let parsed = std.time.parse_date(selected_start) catch { _ => fail .InvalidDate }
+    let moved = std.time.add_days_checked(parsed, -(weeks_back * 7i64))
+    match moved {
+        .Some(value) => .Some(std.time.format_date(value))
+        .None => .None
+    }
+}
+
+priv fn weekly_empty_data() -> Weekly.Data {
+    Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .None,
+        labs: .None,
+        errors: [],
+    }
+}
+
+priv fn weekly_trend_baseline_index(windows: Vec<WeeklyWindow>, date: str) -> Option<u64> {
+    for i in 0..windows.len() {
+        if windows[i].start == date && windows[i].elapsed == 7u64 && !windows[i].partial {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn weekly_trend(person: str, selected: WeeklyWindow, current: Weekly.Data,
+    baseline_windows: Vec<WeeklyWindow>, baselines: Vec<Weekly.Data>) -> (Vec<Weekly.Trend>, Vec<str>)
+    needs { weight.Weight, Meal, Workout } fails { Weekly.Error } {
+    let points: Vec<Weekly.Trend> = []
+    let errors: Vec<str> = []
+    let weeks: i64 = 7i64
+    while weeks >= 1i64 {
+        let start_date: Option<str> = weekly_gap_start(selected.start, weeks)?
+        match start_date {
+            .Some(date) => {
+                match weekly_trend_baseline_index(baseline_windows, date) {
+                    .Some(index) => {
+                        let baseline = baselines[index]
+                        weekly_append_trend_errors(mut errors, baseline.errors)
+                        let data = Weekly.Data {
+                            weight: baseline.weight.clone(),
+                            nutrition: baseline.nutrition.clone(),
+                            workouts: baseline.workouts.clone(),
+                            medications: .None,
+                            labs: .None,
+                            errors: [],
+                        }
+                        points.push(Weekly.trend(date, data))
+                    }
+                    .None => {
+                        let window: Option<WeeklyWindow> = .None
+                        let opened = try Weekly.window(date, selected.zone, selected.now_ns, 0i64)
+                        if opened is .Ok(value) {
+                            window = .Some(value.clone())
+                        }
+                        match window {
+                            .Some(value) => {
+                                let weight_value: Option<weight.Weekly> = .None
+                                let weight_result = try weight.Weight.weekly(person, value)
+                                if weight_result is .Ok(weekly) {
+                                    weight_value = .Some(weekly.clone())
+                                } else if weight_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_weight_error(error)])
+                                }
+                                let nutrition_value: Option<Meal.Weekly> = .None
+                                let meal_result = try Meal.weekly(person, value)
+                                if meal_result is .Ok(weekly) {
+                                    nutrition_value = .Some(weekly.clone())
+                                } else if meal_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_meal_error(error)])
+                                }
+                                let workout_value: Option<Workout.Weekly> = .None
+                                let workout_result = try Workout.weekly(person, value)
+                                if workout_result is .Ok(weekly) {
+                                    workout_value = .Some(weekly.clone())
+                                } else if workout_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_workout_error(error)])
+                                }
+                                let data = Weekly.Data {
+                                    weight: weight_value,
+                                    nutrition: nutrition_value,
+                                    workouts: workout_value,
+                                    medications: .None,
+                                    labs: .None,
+                                    errors: [],
+                                }
+                                let point = Weekly.trend(date, data)
+                                if value.partial {
+                                    point.partial = true
+                                }
+                                points.push(point)
+                            }
+                            .None => {
+                                let data = weekly_empty_data()
+                                points.push(Weekly.trend(date, data))
+                            }
+                        }
+                    }
+                }
+            }
+            .None => ()
+        }
+        weeks -= 1i64
+    }
+    let selected_data = Weekly.Data {
+        weight: current.weight.clone(),
+        nutrition: current.nutrition.clone(),
+        workouts: current.workouts.clone(),
+        medications: .None,
+        labs: .None,
+        errors: [],
+    }
+    points.push(Weekly.trend(selected.start, selected_data))
+    (points, errors)
+}
+
+priv fn weekly_review(person: str, date: str, time_zone: str, comparison: str,
+    comparison_date: str, now_ns: i64) -> Weekly.Report
+    needs { weight.Weight, Meal, Workout, Medication, Lab } fails { Weekly.Error } {
+    weekly_person(person)?
+    let zone = weekly_zone(time_zone)
+    let kind = weekly_comparison(comparison)?
+    let selected_window = Weekly.window(date, zone, now_ns, 0i64)?
+    let selected_period = weekly_period(selected_window)?
+    let comparison_windows = weekly_comparison_windows(selected_window, kind, comparison_date)?
+    let current: Weekly.Data = if selected_period.status == "future" {
+        weekly_empty_data()
+    } else {
+        weekly_load(person, selected_window)
+    }
+    let comparison_periods: Vec<Weekly.Period> = []
+    let baselines: Vec<Weekly.Data> = []
+    let baseline_windows: Vec<WeeklyWindow> = []
+    let errors: Vec<str> = current.errors.clone()
+    if selected_period.status != "future" {
+        for window in comparison_windows {
+            baseline_windows.push(window.clone())
+            comparison_periods.push(weekly_period(window)?)
+            let baseline = weekly_load(person, window)
+            weekly_append_errors(mut errors, baseline.errors)
+            baselines.push(baseline)
+        }
+    }
+    let metrics: Vec<Weekly.Metric> = if selected_period.status == "future" {
+        []
+    } else {
+        Weekly.metrics(current, baselines)
+    }
+    let highlights: Vec<Weekly.Highlight> = if selected_period.status == "future" {
+        []
+    } else {
+        Weekly.highlights(current, metrics)
+    }
+    let (trend, trend_errors) = weekly_trend(person, selected_window, current, baseline_windows, baselines)?
+    if selected_period.status == "in_progress" && !trend.is_empty() {
+        trend[trend.len() - 1u64].partial = true
+    }
+    let calendar = Weekly.activity(selected_window, current)
+    let domains = Weekly.states(selected_window, current)
+    Weekly.Report {
+        period: selected_period,
+        comparison: kind,
+        comparison_periods,
+        weight: current.weight,
+        nutrition: current.nutrition,
+        workouts: current.workouts,
+        medications: current.medications,
+        labs: current.labs,
+        errors,
+        trend_errors,
+        metrics,
+        highlights,
+        trend,
+        calendar,
+        domains,
+    }
+}
+
+pub layer Weekly.Live(now_ns: i64): Weekly
+    needs { weight.Weight, Meal, Workout, Medication, Lab } {
+    fn review(person: str, date: str, time_zone: str, comparison: str, comparison_date: str)
+        -> Weekly.Report fails { Weekly.Error } {
+        weekly_review(person, date, time_zone, comparison, comparison_date, now_ns)?
+    }
+}

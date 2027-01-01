@@ -5,6 +5,7 @@ const SUPPORTED_LANGUAGES = new Set(["en", "hu"]);
 const WORKOUT_TOOLS = new Set([
   "record_workout", "correct_workout", "retract_workout", "list_workouts", "workout_history",
 ]);
+const MEAL_TOOL_PREFIXES = ["meal.", "ingredient.", "recipe."];
 const TOOL_ERROR_FIELDS = {
   InvalidPerson: "weight_invalid_person",
   InvalidWeight: "weight_invalid_weight",
@@ -44,6 +45,51 @@ const WORKOUT_ERROR_FIELDS = {
   Conflict: "workout_conflict",
   Storage: "workout_storage_error",
 };
+const WEIGHT_ERROR_FIELDS = {
+  InvalidPerson: "weight_invalid_person",
+  InvalidWeight: "weight_invalid_weight",
+  NotFound: "weight_not_found",
+  InvalidCursor: "weight_invalid_cursor",
+  Storage: "weight_storage_error",
+};
+const MEAL_ERROR_FIELDS = {
+  InvalidTime: "meal_invalid_time",
+  InvalidNutrition: "meal_invalid_nutrition",
+  InvalidQuantity: "meal_invalid_quantity",
+  MissingDensity: "meal_missing_density",
+  MissingYield: "meal_missing_yield",
+  UnknownPortion: "meal_unknown_portion",
+  Overflow: "meal_overflow",
+  NotFound: "meal_not_found",
+  Conflict: "meal_conflict",
+  InvalidCursor: "meal_invalid_cursor",
+  Storage: "meal_storage_error",
+};
+const LAB_ERROR_FIELDS = {
+  InvalidTime: "lab_invalid_time",
+  InvalidDecimal: "lab_invalid_decimal",
+  InvalidRange: "lab_invalid_range",
+  InvalidObservation: "lab_invalid_observation",
+  InvalidLink: "lab_invalid_link",
+  InvalidCursor: "lab_invalid_cursor",
+  TooLarge: "lab_too_large",
+  NotFound: "lab_not_found",
+  Conflict: "lab_conflict",
+  Storage: "lab_storage_error",
+};
+const MEDICATION_ERROR_FIELDS = {
+  InvalidTime: "medication_invalid_time",
+  InvalidDate: "medication_invalid_date",
+  InvalidTimeZone: "medication_invalid_time_zone",
+  InvalidDose: "medication_invalid_dose",
+  InvalidSchedule: "medication_invalid_schedule",
+  InvalidOccurrence: "medication_invalid_occurrence",
+  InvalidCursor: "medication_invalid_cursor",
+  TooLarge: "medication_too_large",
+  NotFound: "medication_not_found",
+  Conflict: "medication_conflict",
+  Storage: "medication_storage_error",
+};
 
 export function normalizeLanguage(language) {
   return typeof language === "string" && SUPPORTED_LANGUAGES.has(language)
@@ -78,6 +124,16 @@ const DESCRIPTION_HU = (() => {
   return descriptions;
 })();
 
+const WEEKLY_TOOL = "weekly_review";
+const WEEKLY_ERROR_FIELDS = {
+  InvalidInput: "weekly_invalid_arguments",
+  InvalidDate: "weekly_invalid_date",
+  InvalidComparison: "weekly_invalid_comparison",
+  InvalidTimeZone: "weekly_invalid_time_zone",
+  InvalidPerson: "weekly_invalid_person",
+  Storage: "weekly_storage_error",
+};
+
 export function translateDescription(text, language = DEFAULT_LANGUAGE) {
   if (normalizeLanguage(language) !== "hu" || typeof text !== "string") return text;
   return DESCRIPTION_HU.get(text) ?? text;
@@ -102,12 +158,23 @@ export function localizeToolSchemas(toolSchemas, language = DEFAULT_LANGUAGE) {
   return localize(toolSchemas);
 }
 
+function domainErrorFields(toolName) {
+  if (typeof toolName !== "string") return null;
+  if (toolName === WEEKLY_TOOL) return WEEKLY_ERROR_FIELDS;
+  if (WORKOUT_TOOLS.has(toolName)) return WORKOUT_ERROR_FIELDS;
+  if (toolName.startsWith("weight.")) return WEIGHT_ERROR_FIELDS;
+  if (toolName.startsWith("medication_")) return MEDICATION_ERROR_FIELDS;
+  if (MEAL_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix))) return MEAL_ERROR_FIELDS;
+  if (toolName.startsWith("lab.")) return LAB_ERROR_FIELDS;
+  return null;
+}
+
 export function toolErrorMessage(code, language = DEFAULT_LANGUAGE, toolName) {
   const lang = normalizeLanguage(language);
   if (typeof code === "string") {
-    if (typeof toolName === "string" && WORKOUT_TOOLS.has(toolName) &&
-        Object.prototype.hasOwnProperty.call(WORKOUT_ERROR_FIELDS, code)) {
-      return labelFor(lang, WORKOUT_ERROR_FIELDS[code]);
+    const fields = domainErrorFields(toolName);
+    if (fields && Object.prototype.hasOwnProperty.call(fields, code)) {
+      return labelFor(lang, fields[code]);
     }
     if (Object.prototype.hasOwnProperty.call(TOOL_ERROR_FIELDS, code)) {
       return labelFor(lang, TOOL_ERROR_FIELDS[code]);

@@ -27,6 +27,45 @@ function historyCursor(person, id, includeRetracted, value) {
   const scope = `workout|history|${person}|${id ?? ""}|${includeRetracted ? 1 : 0}`;
   return `${fnv1a64(scope)}:${value}`;
 }
+
+function addDays(date, days) {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+function mondayOf(date) {
+  const [year, month, day] = date.split("-").map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return addDays(date, -(weekday === 0 ? 6 : weekday - 1));
+}
+
+// The harness uses the real clock. Select a fixed-offset zone whose local time
+// is far from midnight so the in-progress week cannot race a date rollover.
+const currentReview = (() => {
+  const fixedZones = [
+    ["UTC", 0],
+    ["Asia/Tokyo", 9 * 60],
+    ["Asia/Shanghai", 8 * 60],
+    ["Asia/Kolkata", 5 * 60 + 30],
+    ["Asia/Dubai", 4 * 60],
+    ["Africa/Johannesburg", 2 * 60],
+    ["Pacific/Honolulu", -10 * 60],
+    ["America/Phoenix", -7 * 60],
+  ];
+  const now = Date.now();
+  const utc = new Date(now);
+  const utcMinutes = utc.getUTCHours() * 60 + utc.getUTCMinutes();
+  const selected = fixedZones.find(([, offset]) => {
+    const localMinutes = (utcMinutes + offset + 24 * 60) % (24 * 60);
+    return localMinutes >= 8 * 60 && localMinutes < 16 * 60;
+  });
+  if (!selected) throw new Error("No fixed-offset zone with a safe midday local time");
+  const [timeZone, offset] = selected;
+  const date = new Date(now + offset * 60_000).toISOString().slice(0, 10);
+  const weekStart = mondayOf(date);
+  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
+  return { timeZone, date, weekStart, elapsedDays: weekday === 0 ? 7 : weekday };
+})();
 const ingredient = {
   name: "Rice",
   nutrition: { kcal: "120.00", protein: "2.123456789012345678", carbs: "26", fat: "1" },
@@ -270,9 +309,266 @@ const calls = [
     requestId: "workout-err-extra",
     workout: { ...workoutSimple, extra: true },
   }, { looseError: true }],
+  ["ingredient.create", {
+    requestId: "weekly-food",
+    ingredient: {
+      name: "Weekly Oats",
+      nutrition: { kcal: "380", protein: "13", carbs: "66", fat: "7", fiber: "10" },
+      source: { type: "product_label" },
+    },
+  }],
+  ["meal.log", {
+    requestId: "weekly-meal-1",
+    meal: {
+      type: "breakfast",
+      eatenAt: "2026-03-24T08:00:00+01:00",
+      items: [{ type: "ingredient", ingredientId: "4", quantity: { type: "grams", amount: "100" } }],
+    },
+  }],
+  ["meal.log", {
+    requestId: "weekly-meal-2",
+    meal: {
+      type: "snack",
+      eatenAt: "2026-03-25T16:30:00+01:00",
+      items: [{ type: "ingredient", ingredientId: "4", quantity: { type: "grams", amount: "50" } }],
+    },
+  }],
+  ["lab.log", {
+    report: {
+      laboratory: "Weekly Synthetic Lab",
+      externalId: "W-P1",
+      collectedAt: "2026-03-12T09:00:00+01:00",
+      documentRef: "weekly-doc-p1",
+      observations: [
+        {
+          id: "g",
+          biomarker: "synthetic_glucose",
+          specimen: "serum",
+          method: "enzymatic",
+          source: { label: "Synthetic glucose", value: "4.50" },
+          value: { type: "quantity", amount: "4.50", comparator: "=", unit: "mmol/L" },
+          interpretation: "normal",
+        },
+        {
+          id: "d-early",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "22" },
+          value: { type: "quantity", amount: "22", unit: "ng/mL" },
+          interpretation: "low",
+        },
+        {
+          id: "d-unit",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "100" },
+          value: { type: "quantity", amount: "100", unit: "nmol/L" },
+        },
+        {
+          id: "d-specimen",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "plasma",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "28" },
+          value: { type: "quantity", amount: "28", unit: "ng/mL" },
+        },
+        {
+          id: "d-method",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "lc_ms",
+          source: { label: "Synthetic vitamin D", value: "27" },
+          value: { type: "quantity", amount: "27", unit: "ng/mL" },
+        },
+        {
+          id: "d-missing",
+          biomarker: "synthetic_vitamin_d",
+          source: { label: "Synthetic vitamin D", value: "26" },
+          value: { type: "quantity", amount: "26", unit: "ng/mL" },
+        },
+        {
+          id: "d-censored",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "<0.01" },
+          value: { type: "quantity", amount: "0.01", comparator: "<", unit: "ng/mL" },
+        },
+      ],
+    },
+  }],
+  ["lab.log", {
+    report: {
+      laboratory: "Weekly Synthetic Lab",
+      externalId: "W-P2",
+      collectedAt: "2026-03-19T09:00:00+01:00",
+      documentRef: "weekly-doc-p2",
+      observations: [
+        {
+          id: "g",
+          biomarker: "synthetic_glucose",
+          specimen: "serum",
+          method: "enzymatic",
+          source: { label: "Synthetic glucose", value: "5.00" },
+          value: { type: "quantity", amount: "5.00", unit: "mmol/L" },
+          interpretation: "normal",
+          referenceRanges: [{ kind: "reference", low: "3.9", high: "5.6" }],
+        },
+        {
+          id: "d",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "25.0" },
+          value: { type: "quantity", amount: "25.0", unit: "ng/mL" },
+          interpretation: "low",
+        },
+      ],
+    },
+  }],
+  ["lab.log", {
+    report: {
+      laboratory: "Weekly Synthetic Lab",
+      externalId: "W",
+      collectedAt: "2026-03-26T09:00:00+01:00",
+      documentRef: "weekly-doc",
+      observations: [
+        {
+          id: "weekly-marker",
+          biomarker: "weekly-marker",
+          source: { label: "Weekly marker", value: "5.4" },
+          value: { type: "quantity", amount: "5.4", unit: "mmol/L" },
+          interpretation: "high",
+        },
+        {
+          id: "g",
+          biomarker: "synthetic_glucose",
+          specimen: "serum",
+          method: "enzymatic",
+          source: { label: "Synthetic glucose", value: "5.40" },
+          value: { type: "quantity", amount: "5.40", unit: "mmol/L" },
+          interpretation: "high",
+          referenceRanges: [{ kind: "reference", low: "3.9", high: "5.6" }],
+        },
+        {
+          id: "d",
+          biomarker: "synthetic_vitamin_d",
+          specimen: "serum",
+          method: "immunoassay",
+          source: { label: "Synthetic vitamin D", value: "30.0" },
+          value: { type: "quantity", amount: "30.0", unit: "ng/mL" },
+          interpretation: "normal",
+        },
+      ],
+    },
+  }],
+  ["lab.biomarkers", {}],
+  ["lab.biomarkers", { limit: 2 }],
+  ["lab.biomarkers", { cursor: "synthetic_vitamin_d" }],
+  ["lab.trend", { biomarker: "synthetic_glucose" }],
+  ["lab.trend", { biomarker: "synthetic_vitamin_d" }],
+  ["lab.trend", { biomarker: "synthetic_vitamin_d", limit: 2 }],
+  ["record_workout", {
+    requestId: "weekly-workout-1",
+    workout: {
+      day: "2026-03-23",
+      time: "07:30",
+      kind: "strength",
+      measurements: { durationSeconds: 1800 },
+      efforts: [{
+        type: "strength",
+        name: "Weekly Squat",
+        sets: [{ reps: 5, load: { type: "external", kg: 60 } }],
+      }],
+    },
+  }],
+  ["record_workout", {
+    requestId: "weekly-workout-2",
+    workout: {
+      day: "2026-03-25",
+      kind: "cardio",
+      efforts: [{
+        type: "cardio",
+        name: "Weekly Run",
+        measurements: { durationSeconds: 1200, distanceM: 4000 },
+      }],
+    },
+  }],
+  ["medication_set_regimen", {
+    requestId: "weekly-med",
+    regimen: {
+      name: "Weekly Med",
+      category: "medicine",
+      source: "prescribed",
+      dose: { amount: "1", unit: "tablet" },
+      schedule: { type: "daily", times: ["08:00"] },
+      startsOn: "2026-03-23",
+      endsOn: "2026-03-29",
+      timeZone: "UTC",
+    },
+  }],
+  ["medication_record_intake", {
+    requestId: "weekly-med-intake",
+    occurrenceId: "11:2026-03-24:08:00",
+    occurredAt: "2026-03-24T08:05:00Z",
+  }],
+  ["weekly_review", { date: "2026-03-25", timeZone: "UTC", comparison: "previous_week" }],
+  ["weekly_review", { date: "2026-03-23", timeZone: "Europe/Budapest", comparison: "previous_four_weeks" }],
+  ["weekly_review", { date: "2026-10-25", timeZone: "Europe/Budapest", comparison: "previous_week" }],
+  ["weekly_review", { date: "2090-01-09", timeZone: "Europe/Budapest", comparison: "previous_week" }],
+  ["weekly_review", {
+    date: currentReview.date, timeZone: currentReview.timeZone, comparison: "previous_week",
+  }],
+  ["weekly_review", {
+    date: "2026-03-25", timeZone: "UTC", comparison: "selected_week", comparisonDate: "2026-03-16",
+  }],
+  ["weekly_review", { date: "2007-01-01", timeZone: "UTC", comparison: "previous_week" }],
+  ["weekly_review", { date: "2090-01-04", timeZone: "UTC" }],
+  ["weekly_review", { date: "2099-12-28", timeZone: "UTC" }],
+  ["weekly_review", { date: "2026-03-25", timeZone: "Invalid/Zone" }],
+  ["weekly_review", { date: "2026-03-25", comparison: "selected_week" }],
 ];
 const scheduleIndex = calls.findIndex(([name, args]) =>
   name === "medication_schedule" && args.from === "2026-01-01" && args.to === "2026-01-08",
+);
+const biomarkersIndex = calls.findIndex(([name, args]) =>
+  name === "lab.biomarkers" && !args.cursor && args.limit === undefined,
+);
+const biomarkersPageIndex = calls.findIndex(([name, args]) =>
+  name === "lab.biomarkers" && args.limit === 2,
+);
+const biomarkersCursorIndex = calls.findIndex(([name, args]) =>
+  name === "lab.biomarkers" && args.cursor === "synthetic_vitamin_d",
+);
+const glucoseTrendIndex = calls.findIndex(([name, args]) =>
+  name === "lab.trend" && args.biomarker === "synthetic_glucose",
+);
+const vitaminTrendIndex = calls.findIndex(([name, args]) =>
+  name === "lab.trend" && args.biomarker === "synthetic_vitamin_d" && args.limit === undefined,
+);
+const vitaminTrendPageIndex = calls.findIndex(([name, args]) =>
+  name === "lab.trend" && args.biomarker === "synthetic_vitamin_d" && args.limit === 2,
+);
+const weeklyCurrentIndex = calls.findIndex(([name, args]) =>
+  name === "weekly_review" && args.date === "2026-03-25" && args.timeZone === "UTC" &&
+  args.comparison === "previous_week",
+);
+const springDstIndex = calls.findIndex(([name, args]) =>
+  name === "weekly_review" && args.date === "2026-03-23" && args.timeZone === "Europe/Budapest" &&
+  args.comparison === "previous_four_weeks",
+);
+const autumnDstIndex = calls.findIndex(([name, args]) =>
+  name === "weekly_review" && args.date === "2026-10-25" && args.timeZone === "Europe/Budapest" &&
+  args.comparison === "previous_week",
+);
+const futureWeekIndex = calls.findIndex(([name, args]) =>
+  name === "weekly_review" && args.date === "2090-01-09" && args.timeZone === "Europe/Budapest",
+);
+const elapsedWeekIndex = calls.findIndex(([name, args]) =>
+  name === "weekly_review" && args.date === currentReview.date &&
+  args.timeZone === currentReview.timeZone && args.comparison === "previous_week",
 );
 const messages = [
   { id: 1, method: "initialize", params: {
@@ -329,6 +625,227 @@ try {
       ]);
       assert.ok(schedule.items.every((item) => !item.scheduledAt.endsWith("Z") && item.localDate <= "2026-01-07"));
       assert.equal(schedule.items.some((item) => item.localDate === "2026-01-08"), false);
+    }
+    if (i === biomarkersIndex) {
+      const overview = actual.structuredContent;
+      assert.deepEqual(overview.items.map((item) => item.biomarker), [
+        "synthetic_glucose", "synthetic_vitamin_d", "weekly-marker",
+      ]);
+      const byKey = Object.fromEntries(overview.items.map((item) => [item.biomarker, item]));
+      const glucose = byKey.synthetic_glucose;
+      assert.equal(glucose.count, 3);
+      assert.equal(glucose.latest.observation.value.amount, "5.40");
+      assert.equal(glucose.previous.observation.value.amount, "5.00");
+      assert.equal(glucose.change, "0.40");
+      assert.equal(glucose.percentChange, "8.00");
+      assert.equal(glucose.minimum, "4.50");
+      assert.equal(glucose.maximum, "5.40");
+      assert.deepEqual(glucose.sparkline.map((item) => item.observation.value.amount), [
+        "4.50", "5.00", "5.40",
+      ]);
+      const vitamin = byKey.synthetic_vitamin_d;
+      assert.equal(vitamin.count, 8);
+      assert.equal(vitamin.latest.observation.value.amount, "30.0");
+      assert.equal(vitamin.previous.observation.value.amount, "25.0");
+      assert.equal(vitamin.change, "5.00");
+      assert.equal(vitamin.percentChange, "20.00");
+      assert.equal(vitamin.minimum, "22");
+      assert.equal(vitamin.maximum, "30.0");
+      assert.deepEqual(vitamin.sparkline.map((item) => item.observation.value.amount), [
+        "22", "25.0", "30.0",
+      ]);
+      const weeklyMarker = byKey["weekly-marker"];
+      assert.equal(weeklyMarker.count, 1);
+      assert.equal(weeklyMarker.previous, null);
+      assert.equal(weeklyMarker.change, null);
+    }
+    if (i === biomarkersPageIndex) {
+      const page = actual.structuredContent;
+      assert.deepEqual(page.items.map((item) => item.biomarker), [
+        "synthetic_glucose", "synthetic_vitamin_d",
+      ]);
+      assert.equal(page.nextCursor, "synthetic_vitamin_d");
+    }
+    if (i === biomarkersCursorIndex) {
+      const page = actual.structuredContent;
+      assert.deepEqual(page.items.map((item) => item.biomarker), ["weekly-marker"]);
+      assert.equal(page.nextCursor, null);
+    }
+    if (i === glucoseTrendIndex) {
+      const trend = actual.structuredContent;
+      assert.equal(trend.summary.count, 3);
+      assert.equal(trend.summary.change, "0.40");
+      assert.equal(trend.summary.percentChange, "8.00");
+      assert.equal(trend.summary.latest.observation.value.comparator, undefined);
+      assert.equal(trend.summary.previous.observation.value.amount, "5.00");
+      assert.equal(trend.items[2].observation.value.comparator, "=");
+      assert.deepEqual(trend.items.map((item) => item.observation.value.amount), [
+        "5.40", "5.00", "4.50",
+      ]);
+    }
+    if (i === vitaminTrendIndex) {
+      const trend = actual.structuredContent;
+      assert.equal(trend.summary.count, 8);
+      assert.equal(trend.summary.change, "5.00");
+      assert.equal(trend.summary.percentChange, "20.00");
+      assert.equal(trend.summary.minimum, "22");
+      assert.equal(trend.summary.maximum, "30.0");
+      assert.deepEqual(trend.summary.sparkline.map((item) => item.observation.value.amount), [
+        "22", "25.0", "30.0",
+      ]);
+      assert.equal(trend.items.length, 8);
+      const observations = trend.items.map((item) => item.observation);
+      assert.ok(observations.some((observation) => observation.value.unit === "nmol/L"));
+      assert.ok(observations.some((observation) => observation.specimen === "plasma"));
+      assert.ok(observations.some((observation) => observation.method === "lc_ms"));
+      assert.ok(observations.some((observation) => observation.specimen === undefined && observation.method === undefined));
+      assert.ok(observations.some((observation) => observation.value.comparator === "<"));
+    }
+    if (i === vitaminTrendPageIndex) {
+      const page = actual.structuredContent;
+      assert.equal(page.items.length, 2);
+      assert.ok(page.nextCursor);
+      assert.equal(page.summary.count, 8);
+      assert.equal(page.summary.change, "5.00");
+      assert.deepEqual(page.items.map((item) => item.observation.value.amount), ["30.0", "25.0"]);
+    }
+    if (i === weeklyCurrentIndex) {
+      const weekly = actual.structuredContent;
+      assert.equal(weekly.labs.count, 1);
+      assert.equal(weekly.labs.observations, 3);
+      assert.equal(weekly.labs.flagged, 2);
+      assert.equal(weekly.labs.reports[0].count, 3);
+      assert.equal(weekly.labs.reports[0].flagged, 2);
+      const reportObservations = Object.fromEntries(
+        weekly.labs.reports[0].observations.map((item) => [item.id, item]),
+      );
+      assert.equal(reportObservations["weekly-marker"].specimen, undefined);
+      assert.equal(reportObservations["weekly-marker"].method, undefined);
+      assert.equal(reportObservations.g.specimen, "serum");
+      assert.equal(reportObservations.g.method, "enzymatic");
+      assert.equal(reportObservations.d.specimen, "serum");
+      assert.equal(reportObservations.d.method, "immunoassay");
+      assert.deepEqual(weekly.trendErrors, []);
+      assert.equal(weekly.labs.changes.length, 2);
+      const changes = Object.fromEntries(weekly.labs.changes.map((change) => [change.biomarker, change]));
+      assert.equal(changes.synthetic_glucose.currentAmount, "5.40");
+      assert.equal(changes.synthetic_glucose.previousAmount, "5.00");
+      assert.equal(changes.synthetic_glucose.difference, "0.4");
+      assert.equal(changes.synthetic_vitamin_d.currentAmount, "30.0");
+      assert.equal(changes.synthetic_vitamin_d.previousAmount, "25.0");
+      assert.equal(changes.synthetic_vitamin_d.difference, "5");
+      const metric = (key) => weekly.metrics.find((item) => item.key === key);
+      assert.equal(metric("reports").current, 1);
+      assert.equal(metric("reports").previous, 1);
+      assert.equal(metric("reports").baselineCoverage, 1);
+      assert.equal(metric("reports").baselineSampleSize, 1);
+      assert.equal(metric("labObservations").current, 3);
+      assert.equal(metric("labObservations").previous, 2);
+      assert.equal(metric("labObservations").baselineCoverage, 1);
+      assert.equal(metric("labObservations").baselineSampleSize, 2);
+      assert.equal(metric("labFlagged").current, 2);
+      assert.equal(metric("labFlagged").previous, 1);
+      assert.equal(metric("labFlagged").baselineCoverage, 2);
+      assert.equal(metric("labFlagged").baselineSampleSize, 1);
+      assert.equal(metric("labComparableChanges").current, 2);
+      assert.equal(metric("labComparableChanges").previous, 2);
+      assert.equal(metric("labComparableChanges").baselineCoverage, 2);
+      assert.equal(metric("labComparableChanges").baselineSampleSize, 2);
+    }
+    if (i === springDstIndex) {
+      const review = actual.structuredContent;
+      assert.equal(review.period.weekStart, "2026-03-23");
+      assert.equal(review.period.weekEndInclusive, "2026-03-29");
+      assert.equal(review.period.weekEndExclusive, "2026-03-30");
+      assert.equal(review.period.timeZone, "Europe/Budapest");
+      assert.equal(review.period.status, "completed");
+      assert.equal(review.period.elapsedDays, 7);
+      assert.equal(review.period.through, "2026-03-29");
+      assert.equal(review.comparisonPeriods.length, 4);
+      assert.equal(review.labs.count, 1);
+      assert.equal(review.labs.observations, 3);
+      assert.equal(review.labs.flagged, 2);
+      assert.equal(review.labs.changes.length, 2);
+      assert.deepEqual(review.trendErrors, []);
+      assert.equal(review.workouts.sessions, 2);
+      assert.equal(review.nutrition.meals, 2);
+      assert.equal(review.medications.expected, 7);
+      assert.equal(review.medications.taken, 1);
+      assert.equal(review.medications.unlogged, 6);
+      assert.deepEqual(review.calendar.map((day) => day.date), [
+        "2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29",
+      ]);
+    }
+    if (i === autumnDstIndex) {
+      const review = actual.structuredContent;
+      assert.equal(review.period.weekStart, "2026-10-19");
+      assert.equal(review.period.weekEndInclusive, "2026-10-25");
+      assert.equal(review.period.weekEndExclusive, "2026-10-26");
+      assert.equal(review.period.timeZone, "Europe/Budapest");
+      assert.equal(review.period.status, "completed");
+      assert.equal(review.period.elapsedDays, 7);
+      assert.equal(review.period.through, "2026-10-25");
+      assert.equal(review.comparisonPeriods.length, 1);
+      assert.deepEqual(review.trendErrors, []);
+      assert.equal(review.comparisonPeriods[0].weekStart, "2026-10-12");
+      assert.equal(review.comparisonPeriods[0].weekEndInclusive, "2026-10-18");
+      assert.equal(review.comparisonPeriods[0].weekEndExclusive, "2026-10-19");
+      assert.ok(review.domains.every((domain) => domain.status === "empty"));
+      assert.ok(review.calendar.every((day) =>
+        day.weight === "none" && day.nutrition === "none" && day.workouts === "none" &&
+        day.medications === "none" && day.labs === "none"));
+    }
+    if (i === futureWeekIndex) {
+      const review = actual.structuredContent;
+      assert.equal(review.period.weekStart, "2090-01-09");
+      assert.equal(review.period.weekEndInclusive, "2090-01-15");
+      assert.equal(review.period.weekEndExclusive, "2090-01-16");
+      assert.equal(review.period.timeZone, "Europe/Budapest");
+      assert.equal(review.period.status, "future");
+      assert.equal(review.period.elapsedDays, 0);
+      assert.equal(review.period.through, "2090-01-09");
+      assert.deepEqual(review.comparisonPeriods, []);
+      assert.equal(review.weight, null);
+      assert.equal(review.nutrition, null);
+      assert.equal(review.workouts, null);
+      assert.equal(review.medications, null);
+      assert.equal(review.labs, null);
+      assert.deepEqual(review.metrics, []);
+      assert.deepEqual(review.highlights, []);
+      assert.deepEqual(review.trendErrors, []);
+      assert.ok(review.calendar.every((day) =>
+        day.weight === "future" && day.nutrition === "future" && day.workouts === "future" &&
+        day.medications === "future" && day.labs === "future"));
+      assert.ok(review.domains.every((domain) => domain.status === "future"));
+    }
+    if (i === elapsedWeekIndex) {
+      const review = actual.structuredContent;
+      assert.equal(review.period.weekStart, currentReview.weekStart);
+      assert.equal(review.period.weekEndInclusive, addDays(currentReview.weekStart, 6));
+      assert.equal(review.period.weekEndExclusive, addDays(currentReview.weekStart, 7));
+      assert.equal(review.period.timeZone, currentReview.timeZone);
+      assert.equal(review.period.status, "in_progress");
+      assert.equal(review.period.elapsedDays, currentReview.elapsedDays);
+      assert.equal(review.period.through, currentReview.date);
+      assert.deepEqual(review.trendErrors, []);
+      assert.equal(review.weight.count, 101);
+      assert.equal(review.weight.days, 1);
+      assert.equal(review.weight.daily.length, 1);
+      assert.equal(review.weight.daily[0].date, currentReview.date);
+      assert.equal(review.weight.daily[0].count, 101);
+      assert.deepEqual(review.calendar.map((day) => day.date), [
+        currentReview.weekStart,
+        addDays(currentReview.weekStart, 1),
+        addDays(currentReview.weekStart, 2),
+        addDays(currentReview.weekStart, 3),
+        addDays(currentReview.weekStart, 4),
+        addDays(currentReview.weekStart, 5),
+        addDays(currentReview.weekStart, 6),
+      ]);
+      assert.equal(
+        review.calendar.find((day) => day.date === currentReview.date).weight,
+        "recorded",
+      );
     }
   }
   console.log(`${calls.length} native and cloud tool results matched`);

@@ -334,3 +334,162 @@ test "rebuild fails closed when another table with rows references the event tab
         bsqlite.Database.close(move db)
     }
 }
+
+priv fn weekly_weight_schema() -> str {
+    "${core.weight.weight_schema()}\nCREATE INDEX IF NOT EXISTS weight_time ON weight_events(person, occurred_ms, id);\n"
+}
+
+priv fn weekly_medication_schema() -> str {
+    "${core.medication_schema()}\nCREATE INDEX IF NOT EXISTS medication_snapshot_range ON medication_events(person, stream, effective_from, entity, revision);\n"
+}
+
+priv fn weekly_weight_bad_schema() -> str {
+    "CREATE INDEX IF NOT EXISTS weight_time ON weight_events(no_such_column);"
+}
+
+priv fn weekly_medication_bad_schema() -> str {
+    "CREATE INDEX IF NOT EXISTS medication_snapshot_range ON medication_events(no_such_column);"
+}
+
+priv fn seed_weight_data(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    exec_ok(mut db, """
+        INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES ('p', NULL, 70, 100);
+        INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES ('p', 1, 71, 200);
+        INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES ('p', 1, 72, 300);
+        INSERT INTO weight_requests(person, request, command, target_id, kg, measurement_id, occurred_ms)
+            VALUES ('p', 'req-1', 'log', 0, 70, 1, 100);
+        """)
+}
+
+priv fn seed_medication_data(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    exec_ok(mut db, """
+        INSERT INTO medication_events
+        (seq,person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,
+         sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+        VALUES (1,'p','req-1','{"op":"set_regimen"}','regimen','1',1,100,'2026-01-01',NULL,
+         100,NULL,'1',NULL,0,NULL,'{"id":"1","revision":1}');
+        """)
+}
+
+test "weekly index migration backfills existing v2 stores without rebuild and is idempotent" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/weekly-index-v2.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut db, "weight_events", core.weight.weight_schema())
+        assert !migrate_failed(mut db, "medication_events", core.medication_schema())
+        assert exec_ok(mut db, "DROP INDEX IF EXISTS weight_time")
+        assert exec_ok(mut db, "DROP INDEX IF EXISTS medication_snapshot_range")
+        assert exec_ok(mut db, "DELETE FROM schema_meta WHERE key LIKE 'weekly-index:%'")
+        assert seed_weight_data(mut db)
+        assert seed_medication_data(mut db)
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key LIKE 'weekly-index:%'") == 0
+
+        assert !migrate_failed(mut db, "weight_events", weekly_weight_schema())
+        assert !migrate_failed(mut db, "medication_events", weekly_medication_schema())
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time' AND tbl_name='weight_events'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range' AND tbl_name='medication_events'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:weight_events' AND value='1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:medication_events' AND value='1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM weight_events") == 3
+        assert count_value(mut db, "SELECT COUNT(*) FROM weight_requests WHERE request='req-1' AND measurement_id=1") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM medication_events WHERE seq=1 AND entity='1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='weight_events'") == 2
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__legacy_weight_events'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__legacy_medication_events'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_history_date'") == 1
+
+        // Current-version opens do no DDL: dropped indexes stay dropped.
+        assert exec_ok(mut db, "DROP INDEX weight_time")
+        assert exec_ok(mut db, "DROP INDEX medication_snapshot_range")
+        let later_weight = "${weekly_weight_schema()} CREATE TABLE should_not_exist_weight (id INTEGER);"
+        let later_medication = "${weekly_medication_schema()} CREATE TABLE should_not_exist_medication (id INTEGER);"
+        assert !migrate_failed(mut db, "weight_events", later_weight)
+        assert !migrate_failed(mut db, "medication_events", later_medication)
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='should_not_exist_weight'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='should_not_exist_medication'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:weight_events' AND value='1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:medication_events' AND value='1'") == 1
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "fresh and version 1 weekly migrations stamp index markers" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let fresh = open_database("/weekly-index-fresh.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut fresh, "weight_events", weekly_weight_schema())
+        assert !migrate_failed(mut fresh, "medication_events", weekly_medication_schema())
+        assert count_value(mut fresh, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 1
+        assert count_value(mut fresh, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 1
+        assert count_value(mut fresh, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:weight_events' AND value='1'") == 1
+        assert count_value(mut fresh, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:medication_events' AND value='1'") == 1
+        bsqlite.Database.close(move fresh)
+
+        let v1 = open_database("/weekly-index-v1.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut v1, """
+            CREATE TABLE weight_events (
+                id INTEGER PRIMARY KEY,
+                person TEXT NOT NULL,
+                target INTEGER REFERENCES weight_events(id),
+                kg REAL NOT NULL CHECK (kg > 0),
+                occurred_ms INTEGER NOT NULL
+            );
+            CREATE INDEX weight_stream ON weight_events(person, target, id);
+            INSERT INTO weight_events VALUES (1, 'p', NULL, 70, 100);
+            INSERT INTO weight_events VALUES (2, 'p', 1, 71, 200);
+            CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO schema_meta(key, value) VALUES ('version', '1');
+            """)
+        assert exec_ok(mut v1, core.medication_schema())
+        assert exec_ok(mut v1, "DROP INDEX IF EXISTS medication_snapshot_range")
+        assert seed_medication_data(mut v1)
+        assert count_value(mut v1, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 0
+        assert count_value(mut v1, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 0
+
+        assert !migrate_failed(mut v1, "weight_events", weekly_weight_schema())
+        assert !migrate_failed(mut v1, "medication_events", weekly_medication_schema())
+        assert count_value(mut v1, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 1
+        assert count_value(mut v1, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 1
+        assert count_value(mut v1, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:weight_events' AND value='1'") == 1
+        assert count_value(mut v1, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:medication_events' AND value='1'") == 1
+        assert count_value(mut v1, "SELECT COUNT(*) FROM weight_events") == 2
+        assert count_value(mut v1, "SELECT COUNT(*) FROM medication_events WHERE seq=1") == 1
+        assert count_value(mut v1, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut v1, "SELECT COUNT(*) FROM schema_meta WHERE key='table:weight_events' AND value='2'") == 1
+        assert count_value(mut v1, "SELECT COUNT(*) FROM schema_meta WHERE key='table:medication_events' AND value='2'") == 1
+        bsqlite.Database.close(move v1)
+    }
+}
+
+test "failed weekly index backfill rolls back indexes and markers" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/weekly-index-rollback.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut db, "weight_events", core.weight.weight_schema())
+        assert !migrate_failed(mut db, "medication_events", core.medication_schema())
+        assert exec_ok(mut db, "DROP INDEX IF EXISTS weight_time")
+        assert exec_ok(mut db, "DROP INDEX IF EXISTS medication_snapshot_range")
+        assert exec_ok(mut db, "DELETE FROM schema_meta WHERE key LIKE 'weekly-index:%'")
+        assert seed_weight_data(mut db)
+        assert seed_medication_data(mut db)
+
+        assert migrate_failed(mut db, "weight_events", weekly_weight_bad_schema())
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_time'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:weight_events'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM weight_events") == 3
+        assert count_value(mut db, "SELECT COUNT(*) FROM weight_requests WHERE request='req-1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='weight_stream'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='weight_events'") == 2
+
+        assert migrate_failed(mut db, "medication_events", weekly_medication_bad_schema())
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_snapshot_range'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM schema_meta WHERE key='weekly-index:medication_events'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM medication_events WHERE seq=1 AND entity='1'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='medication_history_date'") == 1
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__legacy_weight_events'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__legacy_medication_events'") == 0
+        bsqlite.Database.close(move db)
+    }
+}

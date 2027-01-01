@@ -263,6 +263,337 @@ priv fn workout_history(person: str, id: Option<str>, include_retracted: bool,
     Workout.Page { items, next_cursor: .None }
 }
 
+priv struct WorkoutDayTotals {
+    sessions: u64
+    duration: u64
+    known_durations: u64
+    distance: decimal.Decimal
+    known_distances: u64
+    sets: u64
+    sets_with_reps: u64
+    reps: u64
+}
+
+priv fn workout_empty_day() -> WorkoutDayTotals {
+    WorkoutDayTotals {
+        sessions: 0u64,
+        duration: 0u64,
+        known_durations: 0u64,
+        distance: decimal.Decimal.ZERO,
+        known_distances: 0u64,
+        sets: 0u64,
+        sets_with_reps: 0u64,
+        reps: 0u64,
+    }
+}
+
+priv fn workout_add_distance(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Workout.Error } {
+    decimal.Decimal.checked_add(a, b) catch { _ => fail .TooLarge }
+}
+
+// One keyset page of active latest revisions recorded in [start, end), ordered
+// by recorded day then first-submitted numeric entity ID. The week reader loops
+// this page function to completion; it never calls review once per day.
+priv fn workout_week_page(person: str, start: str, end: str, after_id: i64, after_day: str)
+    -> (Vec<Workout.Record>, str, i64) needs { Sql } fails { Workout.Error } {
+    let rows = workout_rows("sss", """
+        SELECT e.day,e.entity,e.body FROM workout_events e
+        LEFT JOIN workout_events newer
+          ON newer.person=e.person AND newer.entity=e.entity AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.day>=?2 AND e.day<?3 AND e.retracted=0
+          AND newer.seq IS NULL
+          AND (e.day>?4 OR (e.day=?4 AND e.entity_num>?5))
+        ORDER BY e.day ASC,e.entity_num ASC LIMIT ?6
+        """, [
+            bsqlite.OwnedVal.text(person),
+            bsqlite.OwnedVal.text(start),
+            bsqlite.OwnedVal.text(end),
+            bsqlite.OwnedVal.text(after_day),
+            .Int(after_id),
+            .Int(WORKOUT_WEEK_PAGE_ROWS.to_i64()),
+        ])?
+    let records: Vec<Workout.Record> = []
+    let last_day = ""
+    let last_id: i64 = 0i64
+    for row in rows.rows {
+        let .Some(day) = row.vals[0].as_str() else { fail .Storage }
+        let .Some(entity) = row.vals[1].as_str() else { fail .Storage }
+        let id_number = std.num.parse_i64(entity) catch { _ => fail .Storage }
+        let record = decode_workout_cell(row.vals[2].clone())?
+        last_day = day.clone()
+        last_id = id_number
+        records.push(move record)
+    }
+    (records, last_day, last_id)
+}
+
+priv fn workout_weekly(person: str, window: WeeklyWindow)
+    -> Workout.Weekly needs { Sql } fails { Workout.Error } {
+    workout_key(person)?
+    workout_day(window.start)?
+    workout_day(window.end)?
+    let start_date = std.time.parse_date(window.start) catch { _ => fail .InvalidDay }
+    let end_date = std.time.parse_date(window.end) catch { _ => fail .InvalidDay }
+    let start_days = std.time.days_from_civil(start_date)
+    let end_days = std.time.days_from_civil(end_date)
+    if end_days < start_days { fail .InvalidInput }
+
+    let sessions: u64 = 0u64
+    let distinct_days: u64 = 0u64
+    let last_session_day = ""
+    let total_duration: u64 = 0u64
+    let known_durations: u64 = 0u64
+    let total_distance = decimal.Decimal.ZERO
+    let known_distances: u64 = 0u64
+    let kind_counts = Workout.KindCounts { simple: 0u64, strength: 0u64, cardio: 0u64, mixed: 0u64 }
+    let effort_counts = Workout.EffortCounts { simple: 0u64, strength: 0u64, cardio: 0u64 }
+    let load_counts = Workout.LoadCounts { bodyweight: 0u64, external: 0u64, added: 0u64, assisted: 0u64 }
+    let total_sets: u64 = 0u64
+    let sets_with_reps: u64 = 0u64
+    let total_reps: u64 = 0u64
+    let day_totals: Map<str, WorkoutDayTotals> = Map.new()
+    let occurrences: Map<str, u64> = Map.new()
+    let frequency_days: Map<str, u64> = Map.new()
+    let frequency_last_day: Map<str, str> = Map.new()
+    let frequency_names: Vec<str> = []
+    let timeline: Vec<Workout.TimelineDay> = []
+    let refs: Vec<Workout.SourceRef> = []
+    // Lower-bound growth guard for the encoded weekly payload. References are
+    // serialized twice (timeline/session and refs); frequency names serialize at
+    // least as their first observation. A definitive encoded check runs at end.
+    let growth_bytes: u64 = 0u64
+
+    let after_day = ""
+    let after_id: i64 = 0i64
+    while true {
+        let (records, last_day, last_id) = workout_week_page(
+            person, window.start, window.end, after_id, after_day)?
+        let fetched = records.len()
+        for record in records {
+            let .Some(entry) = record.workout.clone() else { fail .Storage }
+            let day = entry.day.clone()
+            let time = entry.time.clone()
+            let kind = entry.kind
+            sessions += 1u64
+            if day != last_session_day {
+                distinct_days += 1u64
+                last_session_day = day.clone()
+            }
+            match kind {
+                .Simple => kind_counts.simple += 1u64
+                .Strength => kind_counts.strength += 1u64
+                .Cardio => kind_counts.cardio += 1u64
+                .Mixed => kind_counts.mixed += 1u64
+            }
+
+            let top_duration: Option<u64> = .None
+            let top_distance: Option<decimal.Decimal> = .None
+            if entry.measurements is .Some(metrics) {
+                top_duration = metrics.duration_seconds
+                top_distance = metrics.distance_m
+            }
+
+            let session_sets: u64 = 0u64
+            let session_sets_with_reps: u64 = 0u64
+            let session_reps: u64 = 0u64
+            let cardio_distance = decimal.Decimal.ZERO
+            let has_cardio_distance = false
+            for effort in entry.efforts {
+                let name = match effort {
+                    .Simple { name } => {
+                        effort_counts.simple += 1u64
+                        name.clone()
+                    }
+                    .Strength { name, sets } => {
+                        effort_counts.strength += 1u64
+                        for set in sets {
+                            session_sets += 1u64
+                            if set.reps is .Some(value) {
+                                session_sets_with_reps += 1u64
+                                session_reps += value
+                            }
+                            if set.load is .Some(load) {
+                                match load.kind {
+                                    .Bodyweight => load_counts.bodyweight += 1u64
+                                    .External => load_counts.external += 1u64
+                                    .Added => load_counts.added += 1u64
+                                    .Assisted => load_counts.assisted += 1u64
+                                }
+                            }
+                        }
+                        name.clone()
+                    }
+                    .Cardio { name, measurements } => {
+                        effort_counts.cardio += 1u64
+                        if measurements is .Some(metrics) {
+                            if metrics.distance_m is .Some(value) {
+                                cardio_distance = workout_add_distance(cardio_distance, value)?
+                                has_cardio_distance = true
+                            }
+                        }
+                        name.clone()
+                    }
+                }
+                let prior_count = occurrences.get_cloned(name) ?? 0u64
+                if prior_count == 0u64 {
+                    let frequency_size = std.json.encode(Workout.ExerciseFrequency {
+                        name: name.clone(), occurrences: 1u64, days: 1u64,
+                    }).len()
+                    growth_bytes += frequency_size
+                    if growth_bytes > WORKOUT_WEEKLY_MAX_BYTES { fail .TooLarge }
+                    frequency_names.push(name.clone())
+                }
+                occurrences.insert(name.clone(), prior_count + 1u64)
+                let prior_last = frequency_last_day.get_cloned(name)
+                let new_day = match prior_last {
+                    .None => true
+                    .Some(previous) => previous != day
+                }
+                if new_day {
+                    let previous_days = frequency_days.get_cloned(name) ?? 0u64
+                    frequency_days.insert(name.clone(), previous_days + 1u64)
+                    frequency_last_day.insert(name.clone(), day.clone())
+                }
+            }
+
+            let session_distance: Option<decimal.Decimal> = match top_distance {
+                .Some(value) => .Some(value)
+                .None => if has_cardio_distance { .Some(cardio_distance) } else { .None }
+            }
+            let session_duration: Option<u64> = top_duration
+            if session_duration is .Some(value) {
+                total_duration += value
+                known_durations += 1u64
+            }
+            if session_distance is .Some(value) {
+                total_distance = workout_add_distance(total_distance, value)?
+                known_distances += 1u64
+            }
+            total_sets += session_sets
+            sets_with_reps += session_sets_with_reps
+            total_reps += session_reps
+
+            let session_distance_f64: Option<f64> = match session_distance {
+                .Some(value) => .Some(decimal.Decimal.to_f64(value))
+                .None => .None
+            }
+            let session_ref = Workout.SessionRef {
+                id: record.id.clone(),
+                revision: record.revision,
+                day: day.clone(),
+                time: time,
+                kind: kind,
+                duration_seconds: session_duration,
+                distance_m: session_distance_f64,
+                sets: session_sets,
+                sets_with_reps: session_sets_with_reps,
+                reps: session_reps,
+            }
+            let source_ref = Workout.SourceRef {
+                id: record.id.clone(),
+                revision: record.revision,
+                day: day.clone(),
+            }
+            let ref_growth = std.json.encode(session_ref).len() + std.json.encode(source_ref).len()
+            growth_bytes += ref_growth
+            if growth_bytes > WORKOUT_WEEKLY_MAX_BYTES { fail .TooLarge }
+            refs.push(source_ref)
+            if timeline.len() == 0u64 || timeline[timeline.len() - 1u64].date != day {
+                timeline.push(Workout.TimelineDay { date: day.clone(), sessions: [] })
+            }
+            timeline[timeline.len() - 1u64].sessions.push(move session_ref)
+
+            let day_stats = day_totals.get_cloned(day) ?? workout_empty_day()
+            day_stats.sessions += 1u64
+            day_stats.sets += session_sets
+            day_stats.sets_with_reps += session_sets_with_reps
+            day_stats.reps += session_reps
+            if session_duration is .Some(value) {
+                day_stats.duration += value
+                day_stats.known_durations += 1u64
+            }
+            if session_distance is .Some(value) {
+                day_stats.distance = workout_add_distance(day_stats.distance, value)?
+                day_stats.known_distances += 1u64
+            }
+            day_totals.insert(day.clone(), day_stats)
+        }
+        if fetched < WORKOUT_WEEK_PAGE_ROWS { break }
+        after_day = last_day
+        after_id = last_id
+    }
+
+    let daily: Vec<Workout.DaySummary> = []
+    let day_index = start_days
+    while day_index < end_days {
+        let date = std.time.format_date(std.time.civil_from_days(day_index))
+        let stats = day_totals.get_cloned(date) ?? workout_empty_day()
+        let day_duration: Option<f64> = if stats.known_durations > 0u64 {
+            .Some(stats.duration.to_f64())
+        } else { .None }
+        let day_distance: Option<f64> = if stats.known_distances > 0u64 {
+            .Some(decimal.Decimal.to_f64(stats.distance))
+        } else { .None }
+        daily.push(Workout.DaySummary {
+            date: date.clone(),
+            sessions: stats.sessions,
+            duration_seconds: day_duration,
+            known_durations: stats.known_durations,
+            distance_m: day_distance,
+            known_distances: stats.known_distances,
+            sets: stats.sets,
+            sets_with_reps: stats.sets_with_reps,
+            reps: stats.reps,
+        })
+        day_index += 1i64
+    }
+
+    let frequencies: Vec<Workout.ExerciseFrequency> = []
+    for name in frequency_names {
+        let count = occurrences.get_cloned(name) ?? 0u64
+        let days = frequency_days.get_cloned(name) ?? 0u64
+        frequencies.push(Workout.ExerciseFrequency {
+            name: name.clone(), occurrences: count, days: days,
+        })
+    }
+    frequencies.sort_by { a, b =>
+        if a.occurrences > b.occurrences { return .Less }
+        if a.occurrences < b.occurrences { return .Greater }
+        std.text.cmp(a.name, b.name)
+    }
+
+    let duration_seconds: Option<f64> = if known_durations > 0u64 {
+        .Some(total_duration.to_f64())
+    } else { .None }
+    let average_duration_seconds: Option<f64> = if known_durations > 0u64 {
+        .Some(total_duration.to_f64() / known_durations.to_f64())
+    } else { .None }
+    let distance_m: Option<f64> = if known_distances > 0u64 {
+        .Some(decimal.Decimal.to_f64(total_distance))
+    } else { .None }
+    let weekly = Workout.Weekly {
+        sessions: sessions,
+        days: distinct_days,
+        duration_seconds: duration_seconds,
+        known_durations: known_durations,
+        average_duration_seconds: average_duration_seconds,
+        distance_m: distance_m,
+        known_distances: known_distances,
+        kinds: kind_counts,
+        efforts: effort_counts,
+        sets: total_sets,
+        sets_with_reps: sets_with_reps,
+        reps: total_reps,
+        loads: load_counts,
+        frequencies: frequencies,
+        daily: daily,
+        timeline: timeline,
+        refs: refs,
+    }
+    if std.json.encode(weekly).len() > WORKOUT_WEEKLY_MAX_BYTES { fail .TooLarge }
+    weekly
+}
+
 pub layer Workout.Events: Workout needs { Sql } {
     fn write(person: str, request: str, change: Workout.Change) -> Workout.Record fails { Workout.Error } {
         workout_key(person)?
@@ -357,6 +688,10 @@ pub layer Workout.Events: Workout needs { Sql } {
         -> Workout.Page fails { Workout.Error } {
         workout_history(person, id, include_retracted, cursor, limit)?
     }
+
+    fn weekly(person: str, window: WeeklyWindow) -> Workout.Weekly fails { Workout.Error } {
+        workout_weekly(person, window)?
+    }
 }
 
 priv fn workout_transaction(db: std.sync.Mutex<bsqlite.Database>, sql: str)
@@ -433,6 +768,15 @@ pub layer Workout.Sqlite(path: str): Workout needs { std.sys.Fs, std.sys.Clock }
             provide { NativeSql(db), Workout.Events } {
                 workout_begin(db, mut poisoned, false)?
                 workout_finish(db, mut poisoned, try Workout.history(person, id, include_retracted, cursor, limit), false)?
+            }
+        }
+    }
+
+    fn weekly(person: str, window: WeeklyWindow) -> Workout.Weekly fails { Workout.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(db), Workout.Events } {
+                workout_begin(db, mut poisoned, false)?
+                workout_finish(db, mut poisoned, try Workout.weekly(person, window), false)?
             }
         }
     }

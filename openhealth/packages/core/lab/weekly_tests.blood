@@ -1,0 +1,485 @@
+namespace core
+
+priv fn weekly_repeat(chunk: str, times: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < times {
+        out.push(chunk)
+        i += 1
+    }
+    out
+}
+
+priv fn weekly_window(zone: str, monday: str, next_monday: str) -> WeeklyWindow fails { Medication.Error } {
+    let start = Medication.resolve_local(zone, monday, "00:00")?
+    let end = Medication.resolve_local(zone, next_monday, "00:00")?
+    let sunday = Medication.add_days(monday, 6)?
+    WeeklyWindow {
+        start: monday.clone(),
+        end: next_monday.clone(),
+        sunday,
+        zone: zone.clone(),
+        start_ns: start.ns,
+        end_ns: end.ns,
+        now_ns: end.ns,
+        elapsed: 7u64,
+        shift_days: 0i64,
+        partial: false,
+    }
+}
+
+priv fn weekly_obs(id: str, marker: Option<str>, amount: str, unit: Option<str>,
+    comparator: Option<str>, interpretation: Option<str>) -> Lab.Observation {
+    Lab.Observation {
+        id: id.clone(),
+        source: Lab.Source {
+            label: "Marker $id",
+            value: amount.clone(),
+            unit: .None,
+            page: .None,
+            section: .None,
+        },
+        value: .Quantity {
+            amount: amount.clone(),
+            comparator: comparator.clone(),
+            unit: unit.clone(),
+        },
+        biomarker: marker.clone(),
+        specimen: .Some("serum"),
+        loinc: .None,
+        method: .Some("method"),
+        origin: .None,
+        interpretation: interpretation.clone(),
+        reference_ranges: [],
+        links: [],
+        notes: .None,
+    }
+}
+
+priv fn weekly_coded(id: str, marker: str, code: str) -> Lab.Observation {
+    Lab.Observation {
+        id: id.clone(),
+        source: Lab.Source {
+            label: "Marker $id",
+            value: code.clone(),
+            unit: .None,
+            page: .None,
+            section: .None,
+        },
+        value: .Coded { code: code.clone() },
+        biomarker: .Some(marker.clone()),
+        specimen: .None,
+        loinc: .None,
+        method: .None,
+        origin: .None,
+        interpretation: .None,
+        reference_ranges: [],
+        links: [],
+        notes: .None,
+    }
+}
+
+priv fn weekly_report(lab: str, external_id: str, collected_at: str,
+    document_ref: Option<str>, observations: Vec<Lab.Observation>) -> Lab.Report {
+    Lab.Report {
+        laboratory: lab.clone(),
+        external_id: external_id.clone(),
+        collected_at: collected_at.clone(),
+        validated_at: .None,
+        notes: .None,
+        document_ref: document_ref.clone(),
+        observations: observations.clone(),
+    }
+}
+
+test "weekly lab range uses report-zone instants, dates and flags" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-range.db") } {
+        let window = weekly_window("Europe/Budapest", "2026-03-23", "2026-03-30")?
+        let report = weekly_report("Example Lab", "r1", "2026-03-22T23:00:00Z", .Some("doc-1"), [
+            weekly_obs("a", .Some("glucose"), "5.4", .Some("mmol/L"), .None, .Some("high")),
+            weekly_obs("b", .Some("crp"), "1.0", .Some("mg/L"), .None, .Some("normal")),
+            weekly_obs("c", .None, "2.0", .Some("x"), .None, .None),
+        ])
+        let receipt = Lab.log("a", report)?
+        let edge = weekly_report("Example Lab", "r2", "2026-03-29T22:00:00Z", .None, [
+            weekly_obs("a", .Some("glucose"), "5.6", .Some("mmol/L"), .None, .Some("low")),
+        ])
+        let _ = Lab.log("a", edge)?
+        let early = weekly_report("Example Lab", "r3", "2026-03-23T00:30:00+05:00", .None, [
+            weekly_obs("a", .Some("glucose"), "5.7", .Some("mmol/L"), .None, .Some("critical")),
+        ])
+        let _ = Lab.log("a", early)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.count == 1
+        assert weekly.observations == 3
+        assert weekly.flagged == 1
+        assert weekly.reports.len() == 1
+        let entry = weekly.reports[0]
+        assert entry.report_id == receipt.report_id
+        assert entry.revision == 1
+        assert entry.laboratory == "Example Lab"
+        assert entry.collected_at == "2026-03-22T23:00:00Z"
+        assert entry.date == "2026-03-23"
+        assert entry.document_ref is .Some(_)
+        assert entry.count == 3
+        assert entry.flagged == 1
+        assert entry.observations.len() == 3
+        assert entry.observations[0].flagged
+        assert entry.observations[1].flagged == false
+        assert entry.observations[2].flagged == false
+        let encoded = std.json.encode(weekly)
+        assert encoded.contains("\"reportId\"")
+        assert encoded.contains("\"documentRef\":\"doc-1\"")
+        assert encoded.contains("\"count\":1")
+        assert encoded.contains("\"observations\":3")
+    }
+}
+
+test "weekly lab includes inclusive start and excludes end and other people" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-bounds.db") } {
+        let window = weekly_window("Europe/Budapest", "2026-03-23", "2026-03-30")?
+        let at_start = weekly_report("Lab", "start", "2026-03-22T23:00:00Z", .None, [
+            weekly_obs("a", .None, "1", .None, .None, .None),
+        ])
+        let start_receipt = Lab.log("a", at_start)?
+        let past = weekly_report("Lab", "past", "2026-03-22T22:59:59Z", .None, [
+            weekly_obs("a", .None, "2", .None, .None, .None),
+        ])
+        let _ = Lab.log("a", past)?
+        let at_end = weekly_report("Lab", "end", "2026-03-29T22:00:00Z", .None, [
+            weekly_obs("a", .None, "3", .None, .None, .None),
+        ])
+        let _ = Lab.log("a", at_end)?
+        let other = weekly_report("Lab", "other", "2026-03-25T10:00:00Z", .None, [
+            weekly_obs("a", .None, "4", .None, .None, .None),
+        ])
+        let _ = Lab.log("b", other)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.count == 1
+        assert weekly.reports[0].report_id == start_receipt.report_id
+        assert weekly.reports[0].date == "2026-03-23"
+        assert Lab.weekly("b", weekly_window("Europe/Budapest", "2026-03-23", "2026-03-30")?)?.count == 1
+        assert Lab.weekly("missing", window)?.count == 0
+    }
+}
+
+test "weekly lab reads every page in collection order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-pages.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let ids: Vec<str> = []
+        for i in 0..35 {
+            let report = weekly_report("Lab", "ext-$i", "2026-03-25T10:00:00Z", .None, [
+                weekly_obs("obs-$i", .None, "$i", .Some("u"), .None, .None),
+            ])
+            let logged = Lab.log("a", report)?
+            ids.push(logged.report_id.clone())
+        }
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.count == 35
+        assert weekly.observations == 35
+        assert weekly.reports.len() == 35
+        assert weekly.reports[0].report_id == ids[34]
+        assert weekly.reports[34].report_id == ids[0]
+        let seen: Set<str> = Set.new()
+        for report in weekly.reports {
+            assert seen.insert(report.report_id.clone())
+        }
+    }
+}
+
+test "weekly lab reflects corrections and excludes retracted reports" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-corrections.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let report = weekly_report("Lab", "corr", "2026-03-25T10:00:00Z", .Some("doc"), [
+            weekly_obs("a", .Some("marker"), "5.0", .Some("mg/L"), .None, .Some("high")),
+            weekly_obs("b", .Some("other"), "2.0", .Some("mg/L"), .None, .Some("normal")),
+        ])
+        let receipt = Lab.log("a", report)?
+        let before = Lab.weekly("a", window)?
+        assert before.flagged == 1
+        let replacement = weekly_obs("a", .Some("marker"), "6.0", .Some("mg/L"), .None, .Some("normal"))
+        let _ = Lab.adjust("a", receipt.report_id, 1, replacement, "fix")?
+        let after = Lab.weekly("a", window)?
+        assert after.count == 1
+        assert after.observations == 2
+        assert after.flagged == 0
+        assert after.reports[0].revision == 2
+        assert after.reports[0].collected_at == "2026-03-25T10:00:00Z"
+        let encoded = std.json.encode(after)
+        assert encoded.contains("\"amount\":\"6.0\"")
+        let _ = Lab.retract("a", receipt.report_id, 2, "withdrawn")?
+        let gone = Lab.weekly("a", window)?
+        assert gone.count == 0
+        assert gone.observations == 0
+        assert gone.flagged == 0
+        assert gone.reports.is_empty()
+        assert gone.changes.is_empty()
+    }
+}
+
+test "weekly lab compares newest plain quantity with nearest earlier report" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-compare.db") } {
+        let window = weekly_window("Europe/Budapest", "2026-03-23", "2026-03-30")?
+        let prior = weekly_report("Lab", "prior", "2026-02-10T10:00:00+01:00", .None, [
+            weekly_obs("old", .Some("marker"), "5.0", .Some("mg/L"), .None, .None),
+            weekly_obs("old2", .Some("other"), "3.0", .Some("g/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", prior)?
+        let earlier_in_week = weekly_report("Lab", "in-week", "2026-03-24T10:00:00+01:00", .None, [
+            weekly_obs("mid", .Some("marker"), "5.2", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", earlier_in_week)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00+01:00", .Some("doc"), [
+            weekly_obs("new", .Some("marker"), "5.4", .Some("mg/L"), .None, .Some("high")),
+            weekly_obs("new-other", .Some("other"), "3.5", .Some("g/L"), .None, .None),
+        ])
+        let current_receipt = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.changes.len() == 2
+        let marker_change = weekly.changes[0]
+        assert marker_change.biomarker == "marker"
+        assert marker_change.unit is .Some("mg/L")
+        assert marker_change.current_report_id == current_receipt.report_id
+        assert marker_change.current_observation_id == "new"
+        assert marker_change.current_date == "2026-03-26"
+        assert marker_change.current_amount == "5.4"
+        assert marker_change.previous_observation_id == "mid"
+        assert marker_change.previous_date == "2026-03-24"
+        assert marker_change.previous_amount == "5.2"
+        assert marker_change.difference == "0.2"
+        assert weekly.changes[1].biomarker == "other"
+        assert weekly.changes[1].previous_amount == "3.0"
+        assert weekly.changes[1].difference == "0.5"
+    }
+}
+
+test "weekly lab compares exact quantities with matching nonblank series metadata" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-comparable-series.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let prior = weekly_report("Lab", "prior", "2026-02-01T10:00:00Z", .None, [
+            weekly_obs("old-eq", .Some("equal-current"), "5.0", .Some("mg/L"), .Some("="), .None),
+            weekly_obs("old-plain", .Some("equal-prior"), "3.0", .Some("g/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", prior)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("new-eq", .Some("equal-current"), "5.4", .Some("mg/L"), .Some("="), .None),
+            weekly_obs("new-prior-eq", .Some("equal-prior"), "3.5", .Some("g/L"), .Some("="), .None),
+        ])
+        let _ = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.changes.len() == 2
+        assert weekly.changes[0].biomarker == "equal-current"
+        assert weekly.changes[0].current_amount == "5.4"
+        assert weekly.changes[0].previous_amount == "5.0"
+        assert weekly.changes[0].difference == "0.4"
+        assert weekly.changes[1].biomarker == "equal-prior"
+        assert weekly.changes[1].difference == "0.5"
+    }
+}
+
+test "weekly lab suppresses incomparable and missing prior results" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-incomparable.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let prior = weekly_report("Lab", "prior", "2026-02-01T10:00:00Z", .None, [
+            weekly_obs("u", .Some("unit-mismatch"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("cmp", .Some("comparator"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_coded("code", "coded", "negative"),
+            weekly_obs("cmp-now", .Some("current-comparator"), "1.0", .Some("mg/L"), .Some("<"), .None),
+            weekly_obs("plain-new", .Some("newest-incomparable"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("blocked-old", .Some("nearest-blocked"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("spec-old", .Some("specimen-mismatch"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meth-old", .Some("method-mismatch"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meta-block-old", .Some("metadata-blocked"), "1.0", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", prior)?
+        let newer_prior = weekly_report("Lab", "newer-prior", "2026-02-20T10:00:00Z", .None, [
+            weekly_obs("blocked", .Some("nearest-blocked"), "4.0", .Some("mg/L"), .Some(">"), .None),
+        ])
+        let _ = Lab.log("a", newer_prior)?
+        let blocked_meta = weekly_obs("meta-block", .Some("metadata-blocked"), "2.0", .Some("mg/L"), .None, .None)
+        blocked_meta.specimen = .Some("plasma")
+        let _ = Lab.log("a", weekly_report("Lab", "newer-meta", "2026-02-21T10:00:00Z", .None, [blocked_meta]))?
+        let earlier_in_week = weekly_report("Lab", "in-week", "2026-03-24T09:00:00Z", .None, [
+            weekly_obs("newest-plain", .Some("newest-incomparable"), "1.0", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", earlier_in_week)?
+        let spec_now = weekly_obs("spec-new", .Some("specimen-mismatch"), "2.0", .Some("mg/L"), .None, .None)
+        spec_now.specimen = .Some("plasma")
+        let meth_now = weekly_obs("meth-new", .Some("method-mismatch"), "2.0", .Some("mg/L"), .None, .None)
+        meth_now.method = .Some("  ")
+        let meta_missing = weekly_obs("meta-missing", .Some("missing-metadata"), "2.0", .Some("mg/L"), .None, .None)
+        meta_missing.method = .None
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("u2", .Some("unit-mismatch"), "2.0", .Some("mmol/L"), .None, .None),
+            weekly_obs("cmp2", .Some("comparator"), "2.0", .Some("mg/L"), .Some(">"), .None),
+            weekly_obs("code2", .Some("coded"), "2.0", .Some("mg/L"), .None, .None),
+            spec_now,
+            meth_now,
+            weekly_obs("missing", .Some("no-prior"), "2.0", .Some("mg/L"), .None, .None),
+            weekly_obs("newest-incomparable2", .Some("newest-incomparable"), "2.0", .Some("mg/L"), .Some("<"), .None),
+            weekly_obs("blocked-new", .Some("nearest-blocked"), "5.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meta-block-new", .Some("metadata-blocked"), "5.0", .Some("mg/L"), .None, .None),
+            meta_missing,
+        ])
+        let _ = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.changes.is_empty()
+    }
+}
+
+test "weekly lab finds old prior across pages and respects person isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-prior-pages.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let _ = Lab.log("b", weekly_report("Lab", "other-person", "2026-03-01T10:00:00Z", .None, [
+            weekly_obs("x", .Some("marker"), "9.0", .Some("mg/L"), .None, .None),
+        ]))?
+        for i in 0..20 {
+            let filler = weekly_report("Lab", "filler-$i", "2026-02-20T10:00:00Z", .None, [
+                weekly_obs("f-$i", .Some("other"), "1.0", .Some("mg/L"), .None, .None),
+            ])
+            let _ = Lab.log("a", filler)?
+        }
+        let old = weekly_report("Lab", "old", "2026-01-15T10:00:00Z", .None, [
+            weekly_obs("old-obs", .Some("marker"), "10.0", .Some("mg/L"), .None, .None),
+        ])
+        let old_receipt = Lab.log("a", old)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("new-obs", .Some("marker"), "10.25", .Some("mg/L"), .None, .None),
+        ])
+        let current_receipt = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.changes.len() == 1
+        assert weekly.changes[0].biomarker == "marker"
+        assert weekly.changes[0].previous_report_id == old_receipt.report_id
+        assert weekly.changes[0].previous_observation_id == "old-obs"
+        assert weekly.changes[0].current_report_id == current_receipt.report_id
+        assert weekly.changes[0].difference == "0.25"
+    }
+}
+
+test "weekly lab comparable change uses current prior revisions and retractions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-prior-history.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let prior = weekly_report("Lab", "prior", "2026-02-01T10:00:00Z", .None, [
+            weekly_obs("old", .Some("marker"), "5.0", .Some("mg/L"), .None, .None),
+        ])
+        let prior_receipt = Lab.log("a", prior)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("new", .Some("marker"), "5.4", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", current)?
+        assert Lab.weekly("a", window)?.changes[0].difference == "0.4"
+        let corrected = weekly_obs("old", .Some("marker"), "4.0", .Some("mg/L"), .None, .None)
+        let _ = Lab.adjust("a", prior_receipt.report_id, 1, corrected, "fix")?
+        let adjusted = Lab.weekly("a", window)?
+        assert adjusted.changes.len() == 1
+        assert adjusted.changes[0].previous_amount == "4.0"
+        assert adjusted.changes[0].previous_observation_id == "old"
+        assert adjusted.changes[0].difference == "1.4"
+        let _ = Lab.retract("a", prior_receipt.report_id, 2, "withdrawn")?
+        let gone = Lab.weekly("a", window)?
+        assert gone.count == 1
+        assert gone.changes.is_empty()
+    }
+}
+
+test "weekly lab batches many distinct biomarkers and keyset paginates prior reports" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-batch.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let oldest_obs: Vec<Lab.Observation> = []
+        for i in 0..100 {
+            oldest_obs.push(weekly_obs("old-${i}", .Some("k-${i}"), "1.5", .Some("u"), .None, .None))
+        }
+        let oldest = weekly_report("Lab", "oldest", "2025-12-01T10:00:00Z", .None, oldest_obs)
+        let _ = Lab.log("a", oldest)?
+        for r in 0..6 {
+            let obs: Vec<Lab.Observation> = []
+            for i in 0..100 {
+                if i % 6 == r {
+                    obs.push(weekly_obs("r${r}-${i}", .Some("k-${i}"), "5.0", .Some("u"), .None, .None))
+                }
+            }
+            let day = 10u64 + r
+            let report = weekly_report("Lab", "nearest-${r}", "2026-01-${day}T10:00:00Z", .None, obs)
+            let _ = Lab.log("a", report)?
+        }
+        let current_obs: Vec<Lab.Observation> = []
+        for i in 0..120 {
+            current_obs.push(weekly_obs("new-${i}", .Some("k-${i}"), "7.5", .Some("u"), .None, .None))
+        }
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, current_obs)
+        let _ = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.count == 1
+        assert weekly.observations == 120
+        assert weekly.changes.len() == 100
+        for ci in 0..weekly.changes.len() {
+            assert weekly.changes[ci].current_amount == "7.5"
+            assert weekly.changes[ci].previous_amount == "5.0"
+            assert weekly.changes[ci].difference == "2.5"
+        }
+    }
+}
+
+test "weekly lab constrained prior query handles escaped biomarkers and large missing history" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-constrained.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let key = "weird\"marker\\x"
+        let filler = weekly_repeat("0123456789", 1200)
+        for i in 0..50 {
+            let report = weekly_report("Lab", "filler-$i", "2026-02-01T10:00:00Z", .None, [
+                weekly_obs("f-$i", .Some("other"), "1.0", .Some("mg/L"), .None, .None),
+            ])
+            report.notes = .Some(filler.clone())
+            let _ = Lab.log("a", report)?
+        }
+        let prior = weekly_report("Lab", "prior", "2026-01-01T10:00:00Z", .None, [
+            weekly_obs("old", .Some(key.clone()), "2.0", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", prior)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("new", .Some(key.clone()), "2.5", .Some("mg/L"), .None, .None),
+            weekly_obs("missing", .Some("never-recorded"), "7.0", .Some("mg/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.count == 1
+        assert weekly.changes.len() == 1
+        assert weekly.changes[0].biomarker == key
+        assert weekly.changes[0].difference == "0.5"
+    }
+}
+
+test "weekly lab enforces explicit compact response byte bound" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-size.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let label = weekly_repeat("abcdefghij", 24)
+        let unit = weekly_repeat("abcdefghij", 24)
+        for r in 0..2 {
+            let observations: Vec<Lab.Observation> = []
+            let report = weekly_report("Lab", "bulk-$r", "2026-03-25T10:00:00Z", .None, observations)
+            let i: u64 = 0
+            while i < 500 {
+                let obs = weekly_obs("o-$r-$i", .None, "1.25", .Some(unit.clone()), .None, .None)
+                obs.source.label = label.clone()
+                report.observations.push(obs)
+                i += 1
+            }
+            let _ = Lab.log("a", report)?
+        }
+        assert (try Lab.weekly("a", window)) is .Err(.TooLarge)
+    }
+}
+
+test "weekly lab rejects invalid person, zone and bounds" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-invalid.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        assert (try Lab.weekly(" ", window)) is .Err(.InvalidInput)
+        let bad_zone = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        bad_zone.zone = "Mars/Olympus"
+        assert (try Lab.weekly("a", bad_zone)) is .Err(.InvalidInput)
+        let bad_bounds = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        bad_bounds.end_ns = bad_bounds.start_ns
+        assert (try Lab.weekly("a", bad_bounds)) is .Err(.InvalidInput)
+    }
+}

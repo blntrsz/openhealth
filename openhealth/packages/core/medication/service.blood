@@ -18,4 +18,5 @@ pub service Medication {
     fn schedule(person: str, from: str, to: str, regimen_id: Option<str> = .None) -> Medication.OccurrenceList fails { Medication.Error }
     fn history(person: str, from: Option<str>, to: Option<str>, regimen_id: Option<str>, include_retracted: bool, cursor: Option<str>, limit: u64) -> Medication.HistoryPage fails { Medication.Error }
     fn adherence(person: str, from: str, to: str, regimen_id: Option<str> = .None) -> Medication.Adherence fails { Medication.Error }
+    fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error }
 }

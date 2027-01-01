@@ -1,0 +1,223 @@
+namespace core
+
+test "window normalizes any day to Monday and exposes explicit week bounds" {
+    let now = Medication.resolve_local("UTC", "2026-01-07", "12:00")?.ns
+    let window = Weekly.window("2026-01-07", "UTC", now, 0i64)?
+    assert window.start == "2026-01-05"
+    assert window.end == "2026-01-08"
+    assert window.sunday == "2026-01-11"
+    assert window.zone == "UTC"
+    assert window.now_ns == now
+    assert window.shift_days == 0i64
+    assert window.elapsed == 3u64
+    assert window.partial
+    let monday = Weekly.window("2026-01-05", "UTC", now, 0i64)?
+    assert monday.start == "2026-01-05"
+    let sunday = Weekly.window("2026-01-11", "UTC", now, 0i64)?
+    assert sunday.start == "2026-01-05"
+    assert sunday.sunday == "2026-01-11"
+}
+
+test "window uses today in the reporting zone when date is empty" {
+    let now = Medication.resolve_local("UTC", "2026-01-04", "23:30")?.ns
+    let utc = Weekly.window("", "UTC", now, 0i64)?
+    assert utc.start == "2025-12-29"
+    assert utc.end == "2026-01-05"
+    assert utc.sunday == "2026-01-04"
+    let tokyo = Weekly.window("", "Asia/Tokyo", now, 0i64)?
+    assert tokyo.start == "2026-01-05"
+    assert tokyo.end == "2026-01-06"
+    assert tokyo.sunday == "2026-01-11"
+    let utc_start = Medication.resolve_local("UTC", "2025-12-29", "00:00")?.ns
+    let utc_end = Medication.resolve_local("UTC", "2026-01-05", "00:00")?.ns
+    assert utc.start_ns == utc_start
+    assert utc.end_ns == utc_end
+}
+
+test "window enforces the supported Monday range including the last full week" {
+    let now = Medication.resolve_local("UTC", "2099-12-21", "12:00")?.ns
+    let last = Weekly.window("2099-12-21", "UTC", now, 0i64)?
+    assert last.start == "2099-12-21"
+    assert last.end == "2099-12-22"
+    assert last.sunday == "2099-12-27"
+    assert last.elapsed == 1u64
+    let last_full_now = Medication.resolve_local("UTC", "2099-12-28", "00:00")?.ns
+    let last_full = Weekly.window("2099-12-21", "UTC", last_full_now, 0i64)?
+    assert last_full.end == "2099-12-28"
+    assert last_full.sunday == "2099-12-27"
+    assert last_full.elapsed == 7u64
+    let in_week = Weekly.window("2099-12-27", "UTC", now, 0i64)?
+    assert in_week.start == "2099-12-21"
+    assert (try Weekly.window("2099-12-28", "UTC", now, 0i64)) is .Err(.InvalidDate)
+    assert (try Weekly.window("2099-12-31", "UTC", now, 0i64)) is .Err(.InvalidDate)
+    assert (try Weekly.window("2006-12-31", "UTC", now, 0i64)) is .Err(.InvalidDate)
+    assert (try Weekly.window("2026-02-30", "UTC", now, 0i64)) is .Err(.InvalidDate)
+    assert (try Weekly.window("not-a-date", "UTC", now, 0i64)) is .Err(.InvalidDate)
+    let first_now = Medication.resolve_local("UTC", "2007-01-02", "12:00")?.ns
+    let first = Weekly.window("2007-01-01", "UTC", first_now, 0i64)?
+    assert first.start == "2007-01-01"
+    assert first.end == "2007-01-03"
+    assert first.sunday == "2007-01-07"
+    assert first.elapsed == 2u64
+}
+
+test "window local midnight boundaries follow zone offsets and DST" {
+    let now = Medication.resolve_local("Europe/Budapest", "2026-03-25", "10:00")?.ns
+    let spring = Weekly.window("2026-03-25", "Europe/Budapest", now, 0i64)?
+    assert spring.start == "2026-03-23"
+    assert spring.end == "2026-03-26"
+    assert spring.sunday == "2026-03-29"
+    assert spring.start_ns == Medication.resolve_local("Europe/Budapest", "2026-03-23", "00:00")?.ns
+    assert spring.end_ns == Medication.resolve_local("Europe/Budapest", "2026-03-26", "00:00")?.ns
+    let spring_end_now = Medication.resolve_local("Europe/Budapest", "2026-03-30", "00:00")?.ns
+    let spring_full = Weekly.window("2026-03-23", "Europe/Budapest", spring_end_now, 0i64)?
+    assert spring_full.end == "2026-03-30"
+    assert spring_full.end_ns - spring_full.start_ns == 167i64 * 3600i64 * 1_000_000_000i64
+
+    let fall_end_now = Medication.resolve_local("Europe/Budapest", "2026-10-26", "00:00")?.ns
+    let fall = Weekly.window("2026-10-19", "Europe/Budapest", fall_end_now, 0i64)?
+    assert fall.start == "2026-10-19"
+    assert fall.end == "2026-10-26"
+    assert fall.end_ns - fall.start_ns == 169i64 * 3600i64 * 1_000_000_000i64
+
+    let new_york = Weekly.window("2026-03-25", "America/New_York", now, 0i64)?
+    assert new_york.start_ns == Medication.resolve_local("America/New_York", "2026-03-23", "00:00")?.ns
+    assert (try Weekly.window("2026-03-25", "Europe/Nowhere", now, 0i64)) is .Err(.InvalidTimeZone)
+}
+
+test "window elapsed days cover future, partial and completed weeks" {
+    let zone = "Europe/Budapest"
+    let future_now = Medication.resolve_local(zone, "2025-12-28", "12:00")?.ns
+    let future = Weekly.window("2025-12-29", zone, future_now, 0i64)?
+    assert future.start == "2025-12-29"
+    assert future.end == "2025-12-29"
+    assert future.sunday == "2026-01-04"
+    assert future.start_ns == future.end_ns
+    assert future.elapsed == 0u64
+    assert !future.partial
+
+    let monday_now = Medication.resolve_local(zone, "2025-12-29", "00:00")?.ns
+    let monday = Weekly.window("2025-12-29", zone, monday_now, 0i64)?
+    assert monday.elapsed == 1u64
+    assert monday.partial
+
+    let wednesday_now = Medication.resolve_local(zone, "2025-12-31", "10:00")?.ns
+    let wednesday = Weekly.window("2025-12-31", zone, wednesday_now, 0i64)?
+    assert wednesday.start == "2025-12-29"
+    assert wednesday.end == "2026-01-01"
+    assert wednesday.sunday == "2026-01-04"
+    assert wednesday.elapsed == 3u64
+    assert wednesday.partial
+
+    let sunday_now = Medication.resolve_local(zone, "2026-01-04", "23:59")?.ns
+    let sunday = Weekly.window("2025-12-29", zone, sunday_now, 0i64)?
+    assert sunday.end == "2026-01-05"
+    assert sunday.elapsed == 7u64
+    assert sunday.partial
+
+    let completed_now = Medication.resolve_local(zone, "2026-01-05", "00:00")?.ns
+    let completed = Weekly.window("2025-12-29", zone, completed_now, 0i64)?
+    assert completed.end == "2026-01-05"
+    assert completed.elapsed == 7u64
+    assert !completed.partial
+}
+
+test "in-progress Sunday stays partial for selected and shifted comparison windows" {
+    let zone = "Europe/Budapest"
+    let sunday_now = Medication.resolve_local(zone, "2026-01-04", "23:59")?.ns
+    let selected = Weekly.window("2025-12-29", zone, sunday_now, 0i64)?
+    assert selected.start == "2025-12-29"
+    assert selected.end == "2026-01-05"
+    assert selected.sunday == "2026-01-04"
+    assert selected.elapsed == 7u64
+    assert selected.partial
+
+    let previous = Weekly.window("2025-12-29", zone, sunday_now, 7i64)?
+    assert previous.start == "2025-12-22"
+    assert previous.end == "2025-12-29"
+    assert previous.sunday == "2025-12-28"
+    assert previous.elapsed == 7u64
+    assert previous.partial
+    assert previous.shift_days == 7i64
+    assert previous.now_ns == sunday_now
+
+    let completed_now = Medication.resolve_local(zone, "2026-01-05", "00:00")?.ns
+    let completed = Weekly.window("2025-12-29", zone, completed_now, 0i64)?
+    assert completed.elapsed == 7u64
+    assert !completed.partial
+    let completed_previous = Weekly.window("2025-12-29", zone, completed_now, 7i64)?
+    assert completed_previous.start == "2025-12-22"
+    assert completed_previous.end == "2025-12-29"
+    assert completed_previous.elapsed == 7u64
+    assert !completed_previous.partial
+
+    let future_now = Medication.resolve_local(zone, "2025-12-28", "12:00")?.ns
+    let future = Weekly.window("2025-12-29", zone, future_now, 0i64)?
+    assert future.elapsed == 0u64
+    assert !future.partial
+}
+
+test "window shifts whole weeks back and retains selected elapsed days" {
+    let zone = "Europe/Budapest"
+    let now = Medication.resolve_local(zone, "2025-12-31", "10:00")?.ns
+    let previous = Weekly.window("2025-12-31", zone, now, 7i64)?
+    assert previous.start == "2025-12-22"
+    assert previous.end == "2025-12-25"
+    assert previous.sunday == "2025-12-28"
+    assert previous.elapsed == 3u64
+    assert previous.shift_days == 7i64
+    assert previous.partial
+    assert previous.now_ns == now
+    assert previous.start_ns == Medication.resolve_local(zone, "2025-12-22", "00:00")?.ns
+    assert previous.end_ns == Medication.resolve_local(zone, "2025-12-25", "00:00")?.ns
+
+    let four_weeks = Weekly.window("2025-12-31", zone, now, 28i64)?
+    assert four_weeks.start == "2025-12-01"
+    assert four_weeks.end == "2025-12-04"
+    assert four_weeks.sunday == "2025-12-07"
+    assert four_weeks.elapsed == 3u64
+    assert four_weeks.partial
+
+    let completed_now = Medication.resolve_local(zone, "2026-01-07", "12:00")?.ns
+    let previous_full = Weekly.window("2025-12-31", zone, completed_now, 7i64)?
+    assert previous_full.start == "2025-12-22"
+    assert previous_full.end == "2025-12-29"
+    assert previous_full.sunday == "2025-12-28"
+    assert previous_full.elapsed == 7u64
+    assert !previous_full.partial
+}
+
+test "window rejects invalid comparison shifts and unsupported shifted weeks" {
+    let now = Medication.resolve_local("UTC", "2025-12-31", "10:00")?.ns
+    assert (try Weekly.window("2025-12-31", "UTC", now, -7i64)) is .Err(.InvalidComparison)
+    assert (try Weekly.window("2025-12-31", "UTC", now, 1i64)) is .Err(.InvalidComparison)
+    assert (try Weekly.window("2007-01-01", "UTC", now, 7i64)) is .Err(.InvalidComparison)
+    let lower = Weekly.window("2007-01-14", "UTC", now, 7i64)?
+    assert lower.start == "2007-01-01"
+    assert (try Weekly.window("2007-01-14", "UTC", now, 14i64)) is .Err(.InvalidComparison)
+    let upper = Weekly.window("2099-12-27", "UTC", now, 7i64)?
+    assert upper.start == "2099-12-14"
+    assert upper.end == "2099-12-14"
+    assert upper.sunday == "2099-12-20"
+    assert upper.elapsed == 0u64
+    let upper_now = Medication.resolve_local("UTC", "2099-12-22", "12:00")?.ns
+    let upper_partial = Weekly.window("2099-12-27", "UTC", upper_now, 7i64)?
+    assert upper_partial.start == "2099-12-14"
+    assert upper_partial.end == "2099-12-16"
+    assert upper_partial.sunday == "2099-12-20"
+    assert upper_partial.elapsed == 2u64
+}
+
+test "shift and days_between use bounded civil dates" {
+    assert Weekly.shift("2026-01-31", 1i64)? == "2026-02-01"
+    assert Weekly.shift("2024-02-28", 1i64)? == "2024-02-29"
+    assert Weekly.shift("2026-01-01", -1i64)? == "2025-12-31"
+    assert (try Weekly.shift("2099-12-31", 1i64)) is .Err(.InvalidDate)
+    assert (try Weekly.shift("2007-01-01", -1i64)) is .Err(.InvalidDate)
+    assert (try Weekly.shift("2026-02-30", 1i64)) is .Err(.InvalidDate)
+    assert Weekly.days_between("2025-12-29", "2026-01-05")? == 7i64
+    assert Weekly.days_between("2025-12-29", "2025-12-29")? == 0i64
+    assert Weekly.days_between("2026-01-05", "2025-12-29")? == -7i64
+    assert (try Weekly.days_between("2025-12-29", "2100-01-01")) is .Err(.InvalidDate)
+    assert (try Weekly.days_between("bad", "2025-12-29")) is .Err(.InvalidDate)
+}

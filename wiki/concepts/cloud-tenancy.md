@@ -151,4 +151,6 @@ PostgreSQL is the alternative for shared relational queries and SQL-enforced iso
 - **Location:** A Durable Object stays in its creation location. Use a jurisdiction-restricted namespace supported for the account and region before creating objects for health data. Location hints are best effort. Object IDs may be logged outside the jurisdiction for billing and debugging.
 - **Recovery:** SQLite-backed Durable Objects support Point-in-Time Recovery (PITR) for the past **30 days** using bookmarks. It restores the entire live object in place; it does not create an export or restore another object. The pre-recovery bookmark allows undo. PITR is unavailable in local development. The CLI `cf durable-objects export` downloads a single SQLite file for debugging; it is not a fleet backup and cannot be imported as a restore. Keep an independent backup/export pipeline (for example versioned event exports to R2) and test restores before storing personal health data.
 
+Weekly review: [Weekly health review](weekly-health-review.md).
+
 [Wiki index](../index.md)

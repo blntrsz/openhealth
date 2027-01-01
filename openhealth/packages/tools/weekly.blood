@@ -1,0 +1,25 @@
+namespace tools
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Review {
+    priv person_id: str
+    priv date: Option<str> = .None
+    priv time_zone: Option<str> = .None
+    priv comparison: Option<str> = .None
+    priv comparison_date: Option<str> = .None
+}
+
+pub fn weekly(name: str, raw: str) -> str
+    needs { core.Weekly } fails { core.Weekly.Error, std.json.Bad } {
+    if name != "weekly_review" { fail core.Weekly.Error.InvalidComparison }
+    let args = std.json.decode<Review>(raw)?
+    let report = core.Weekly.review(
+        args.person_id,
+        args.date ?? "",
+        args.time_zone ?? "",
+        args.comparison ?? "",
+        args.comparison_date ?? "",
+    )?
+    std.json.encode(report)
+}

@@ -1,0 +1,76 @@
+namespace core
+
+// Compact observation inside a weekly laboratory report summary.
+// Only fields needed for laboratory-provided flags and comparable changes
+// are kept; stored reference ranges, links and notes stay in the full report.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.WeeklyObservation {
+    pub id: str
+    pub label: str
+    @std.Json(omit_empty)
+    pub biomarker: Option<str>
+    @std.Json(omit_empty)
+    pub specimen: Option<str>
+    @std.Json(omit_empty)
+    pub method: Option<str>
+    pub value: Lab.Value
+    @std.Json(omit_empty)
+    pub interpretation: Option<str>
+    pub flagged: bool
+}
+
+// Compact active report summary for a weekly laboratory range read.
+// Reports are ordered by collection instant then report id, newest first.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.WeeklyReport {
+    pub report_id: str
+    pub revision: i64
+    pub laboratory: str
+    pub collected_at: str
+    pub date: str
+    @std.Json(omit_empty)
+    pub document_ref: Option<str>
+    /// Full active observation count in the report.
+    pub count: u64
+    /// Count of stored non-normal interpretations in the report.
+    pub flagged: u64
+    pub observations: Vec<Lab.WeeklyObservation>
+}
+
+// Latest comparable exact-quantity change for one biomarker key: the newest
+// observation in the week against the nearest earlier active report in
+// collection order, with the same key and matching nonblank unit, specimen
+// and method.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.WeeklyChange {
+    pub biomarker: str
+    @std.Json(omit_empty)
+    pub unit: Option<str>
+    pub current_report_id: str
+    pub current_observation_id: str
+    pub current_date: str
+    pub current_collected_at: str
+    pub current_amount: str
+    pub previous_report_id: str
+    pub previous_observation_id: str
+    pub previous_date: str
+    pub previous_collected_at: str
+    pub previous_amount: str
+    pub difference: str
+}
+
+// Weekly laboratory activity for reports whose collection instant falls in
+// the report-zone week half-open range. Corrections and retractions are
+// reflected because only current active revisions are read.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Lab.Weekly {
+    pub count: u64
+    pub observations: u64
+    pub flagged: u64
+    pub reports: Vec<Lab.WeeklyReport>
+    pub changes: Vec<Lab.WeeklyChange>
+}

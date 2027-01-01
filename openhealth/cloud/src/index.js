@@ -14,7 +14,11 @@ import { handleMcp } from "./mcp.js";
 
 export { TenantStore };
 
-const VIEW_FIELDS = new Set(["view", "cursor", "start", "end", "report", "biomarker", "limit"]);
+const VIEW_FIELDS = new Set([
+  "view", "cursor", "start", "end", "report", "biomarker", "limit",
+  "date", "timeZone", "comparison", "comparisonDate",
+]);
+const WEEKLY_QUERY_FIELDS = ["date", "timeZone", "comparison", "comparisonDate"];
 const LANGUAGE_VALUES = new Set(["en", "hu"]);
 const API_SECURITY_HEADERS = {
   "Cache-Control": "no-store",
@@ -116,7 +120,10 @@ async function readView(request) {
     if (!VIEW_FIELDS.has(key)) throw new HttpError(400, "InvalidRequest");
   }
   if (typeof body.view !== "string") throw new HttpError(400, "InvalidRequest");
-  for (const field of ["cursor", "start", "end", "report", "biomarker"]) {
+  for (const field of [
+    "cursor", "start", "end", "report", "biomarker",
+    "date", "timeZone", "comparison", "comparisonDate",
+  ]) {
     if (Object.hasOwn(body, field) && body[field] !== null && typeof body[field] !== "string") {
       throw new HttpError(400, "InvalidRequest");
     }
@@ -173,6 +180,13 @@ async function viewResult(query, stub, person) {
       });
     case "medicationAdherence":
       return stub.tool(person, "medication_adherence", { from: query.start, to: query.end });
+    case "weekly": {
+      const args = {};
+      for (const field of WEEKLY_QUERY_FIELDS) {
+        if (Object.hasOwn(query, field) && query[field] !== null) args[field] = query[field];
+      }
+      return stub.tool(person, "weekly_review", args);
+    }
     default:
       throw new HttpError(400, "InvalidView");
   }

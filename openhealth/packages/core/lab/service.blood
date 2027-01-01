@@ -84,4 +84,6 @@ pub service Lab {
     fn trend(person: str, biomarker: str, cursor: Option<str>, limit: u64) -> Lab.Trend fails { Lab.Error }
     /// Add or remove one biomarker from a profile's watchlist.
     fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error }
+    /// Compact active reports and latest comparable changes in the report-zone week range.
+    fn weekly(person: str, window: WeeklyWindow) -> Lab.Weekly fails { Lab.Error }
 }

@@ -155,3 +155,70 @@ pub struct Meal.Details {
     pub lines: Vec<Meal.Line>
     pub total: Meal.Total
 }
+
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.WeeklyDay {
+    pub date: str
+    pub meals: u64
+    pub total: Option<Meal.Total>
+    pub kcal: Option<f64>
+    pub protein: Option<f64>
+    pub carbs: Option<f64>
+    pub fat: Option<f64>
+    pub estimated: bool
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.WeeklyMacros {
+    pub protein_percent: f64
+    pub carbs_percent: f64
+    pub fat_percent: f64
+    pub approximate: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.ItemFrequency {
+    pub name: str
+    pub stream: Meal.Stream
+    pub id: str
+    pub revision: i64
+    pub meals: u64
+    pub days: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.WeeklyRef {
+    pub id: str
+    pub revision: i64
+    pub date: str
+    pub kind: Meal.Kind
+    pub eaten_at: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Meal.Weekly {
+    pub meals: u64
+    pub days: u64
+    pub elapsed_days: u64
+    pub total: Option<Meal.Total>
+    pub estimated: bool
+    pub average_kcal: Option<f64>
+    pub average_protein: Option<f64>
+    pub average_carbs: Option<f64>
+    pub average_fat: Option<f64>
+    pub calendar_average_kcal: Option<f64>
+    pub calendar_average_protein: Option<f64>
+    pub calendar_average_carbs: Option<f64>
+    pub calendar_average_fat: Option<f64>
+    pub macros: Option<Meal.WeeklyMacros>
+    pub frequencies: Vec<Meal.ItemFrequency>
+    pub daily: Vec<Meal.WeeklyDay>
+    pub refs: Vec<Meal.WeeklyRef>
+    pub refs_truncated: bool
+}

@@ -586,3 +586,266 @@ test "workout transaction faults poison session while preserving primary errors"
         close_workouts(move healthy_db)
     }
 }
+
+priv fn workout_test_window(start: str, end: str) -> WeeklyWindow {
+    WeeklyWindow {
+        start: start.clone(),
+        end: end.clone(),
+        sunday: end.clone(),
+        zone: "UTC",
+        start_ns: 0i64,
+        end_ns: 0i64,
+        now_ns: 0i64,
+        elapsed: 7u64,
+        shift_days: 0i64,
+        partial: false,
+    }
+}
+
+test "workout weekly summary covers PBR-006 session metrics, coverage, daily counts and refs" {
+    let monday = decode_entry(r#"{"day":"2026-03-23","time":"08:00","kind":"strength","measurements":{"durationSeconds":2400},"efforts":[
+        {"type":"strength","name":"Squat","sets":[
+            {"reps":8,"load":{"type":"external","kg":100}},
+            {"reps":8,"load":{"type":"external","kg":100}}
+        ]}
+    ]}"#)?
+    let wednesday = decode_entry(r#"{"day":"2026-03-25","time":"18:00","kind":"cardio","measurements":{"durationSeconds":1800,"distanceM":5000},"efforts":[
+        {"type":"cardio","name":"Run","measurements":{"durationSeconds":900,"distanceM":4000}}
+    ]}"#)?
+    let saturday = decode_entry(r#"{"day":"2026-03-28","time":"09:30","kind":"strength","efforts":[
+        {"type":"strength","name":"Squat","sets":[
+            {"reps":3,"load":{"type":"external","kg":90}},
+            {"load":{"type":"bodyweight"}}
+        ]}
+    ]}"#)?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/workout-weekly.db") } {
+        let first = Workout.write("a", "week-1", .Log { workout: monday })?
+        let second = Workout.write("a", "week-2", .Log { workout: wednesday })?
+        let third = Workout.write("a", "week-3", .Log { workout: saturday })?
+        assert first.id == "1" && second.id == "2" && third.id == "3"
+
+        let week = Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-30"))?
+        assert week.sessions == 3u64 && week.days == 3u64
+        assert week.duration_seconds == .Some(4200.0)
+        assert week.known_durations == 2u64
+        assert week.average_duration_seconds == .Some(2100.0)
+        assert week.distance_m == .Some(5000.0)
+        assert week.known_distances == 1u64
+        assert week.kinds.simple == 0u64 && week.kinds.strength == 2u64
+        assert week.kinds.cardio == 1u64 && week.kinds.mixed == 0u64
+        assert week.efforts.simple == 0u64 && week.efforts.strength == 2u64 && week.efforts.cardio == 1u64
+        assert week.sets == 4u64 && week.sets_with_reps == 3u64 && week.reps == 19u64
+        assert week.loads.bodyweight == 1u64 && week.loads.external == 3u64
+        assert week.loads.added == 0u64 && week.loads.assisted == 0u64
+        assert week.frequencies.len() == 2u64
+        assert week.frequencies[0].name == "Squat"
+        assert week.frequencies[0].occurrences == 2u64 && week.frequencies[0].days == 2u64
+        assert week.frequencies[1].name == "Run"
+        assert week.frequencies[1].occurrences == 1u64 && week.frequencies[1].days == 1u64
+
+        assert week.daily.len() == 7u64
+        assert week.daily[0].date == "2026-03-23" && week.daily[0].sessions == 1u64
+        assert week.daily[0].duration_seconds == .Some(2400.0) && week.daily[0].known_durations == 1u64
+        assert week.daily[0].distance_m.is_none() && week.daily[0].known_distances == 0u64
+        assert week.daily[1].date == "2026-03-24" && week.daily[1].sessions == 0u64
+        assert week.daily[1].duration_seconds.is_none() && week.daily[1].distance_m.is_none()
+        assert week.daily[2].date == "2026-03-25" && week.daily[2].sessions == 1u64
+        assert week.daily[2].duration_seconds == .Some(1800.0) && week.daily[2].distance_m == .Some(5000.0)
+        assert week.daily[2].known_distances == 1u64 && week.daily[2].sets == 0u64
+        assert week.daily[5].date == "2026-03-28" && week.daily[5].sessions == 1u64
+        assert week.daily[5].duration_seconds.is_none() && week.daily[5].known_durations == 0u64
+        assert week.daily[5].sets == 2u64 && week.daily[5].sets_with_reps == 1u64 && week.daily[5].reps == 3u64
+        assert week.daily[6].date == "2026-03-29" && week.daily[6].sessions == 0u64
+
+        assert week.timeline.len() == 3u64
+        assert week.timeline[0].date == "2026-03-23" && week.timeline[0].sessions.len() == 1u64
+        let monday_ref = week.timeline[0].sessions[0].clone()
+        assert monday_ref.id == "1" && monday_ref.revision == 1i64
+        assert monday_ref.time == .Some("08:00") && monday_ref.kind == .Strength
+        assert monday_ref.duration_seconds == .Some(2400u64) && monday_ref.distance_m.is_none()
+        assert monday_ref.sets == 2u64 && monday_ref.reps == 16u64
+        let wednesday_ref = week.timeline[1].sessions[0].clone()
+        assert wednesday_ref.id == "2" && wednesday_ref.distance_m == .Some(5000.0)
+        let saturday_ref = week.timeline[2].sessions[0].clone()
+        assert saturday_ref.id == "3" && saturday_ref.duration_seconds.is_none()
+        assert week.refs.len() == 3u64
+        assert week.refs[0].id == "1" && week.refs[2].id == "3"
+        assert week.refs[2].revision == 1i64 && week.refs[2].day == "2026-03-28"
+
+        let encoded = std.json.encode(week)
+        assert encoded.contains("\"durationSeconds\":4200")
+        assert encoded.contains("\"knownDurations\":2")
+        assert encoded.contains("\"averageDurationSeconds\":2100")
+        assert encoded.contains("\"distanceM\":5000")
+        assert encoded.contains("\"setsWithReps\":3")
+        assert encoded.contains("\"knownDistances\":1")
+        let restored = std.json.decode<Workout.Weekly>(encoded)?
+        assert restored.sessions == 3u64 && restored.days == 3u64
+        assert restored.timeline[0].sessions[0].kind == .Strength
+
+        // A partial window that ends before Saturday excludes that session and
+        // only emits the elapsed dates in its half-open range.
+        let partial = Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-26"))?
+        assert partial.sessions == 2u64 && partial.days == 2u64
+        assert partial.duration_seconds == .Some(4200.0)
+        assert partial.daily.len() == 3u64
+        assert partial.timeline.len() == 2u64
+        assert partial.refs.len() == 2u64
+    }
+}
+
+test "workout weekly distance precedence, mixed kinds and missing measures stay unknown" {
+    let mixed = decode_entry(r#"{"day":"2026-03-23","kind":"mixed","efforts":[
+        {"type":"simple","name":"Warm-up"},
+        {"type":"strength","name":"Lift","sets":[
+            {"reps":5,"durationSeconds":600,"distanceM":999,"load":{"type":"bodyweight"}}
+        ]},
+        {"type":"cardio","name":"Row","measurements":{"durationSeconds":300,"distanceM":1000.5}},
+        {"type":"cardio","name":"Row","measurements":{"distanceM":500.25}}
+    ]}"#)?
+    let cardio = decode_entry(r#"{"day":"2026-03-24","kind":"cardio","measurements":{"distanceM":2000},"efforts":[
+        {"type":"cardio","name":"Run","measurements":{"durationSeconds":300,"distanceM":3000}}
+    ]}"#)?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/workout-weekly-distance.db") } {
+        let _ = Workout.write("a", "dist-1", .Log { workout: mixed })?
+        let _ = Workout.write("a", "dist-2", .Log { workout: cardio })?
+        let week = Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-30"))?
+        assert week.sessions == 2u64 && week.days == 2u64
+        assert week.duration_seconds.is_none() && week.average_duration_seconds.is_none()
+        assert week.known_durations == 0u64
+        assert week.distance_m == .Some(3500.75)
+        assert week.known_distances == 2u64
+        assert week.kinds.simple == 0u64 && week.kinds.strength == 0u64
+        assert week.kinds.cardio == 1u64 && week.kinds.mixed == 1u64
+        assert week.efforts.simple == 1u64 && week.efforts.strength == 1u64
+        assert week.efforts.cardio == 3u64
+        assert week.sets == 1u64 && week.sets_with_reps == 1u64 && week.reps == 5u64
+        assert week.loads.bodyweight == 1u64
+        assert week.frequencies.len() == 4u64
+        assert week.frequencies[0].name == "Row"
+        assert week.frequencies[0].occurrences == 2u64 && week.frequencies[0].days == 1u64
+        assert week.frequencies[1].name == "Lift"
+        assert week.frequencies[2].name == "Run"
+        assert week.frequencies[3].name == "Warm-up"
+        assert week.daily[0].distance_m == .Some(1500.75)
+        assert week.daily[0].duration_seconds.is_none()
+        assert week.daily[1].distance_m == .Some(2000.0)
+        assert week.daily[1].duration_seconds.is_none()
+        assert week.timeline[0].sessions[0].distance_m == .Some(1500.75)
+        assert week.timeline[0].sessions[0].duration_seconds.is_none()
+        assert week.timeline[1].sessions[0].distance_m == .Some(2000.0)
+    }
+}
+
+test "workout weekly reflects corrections, retractions, range bounds and profile isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/workout-weekly-revisions.db") } {
+        let one = Workout.write("a", "rev-1", .Log { workout: simple_entry("2026-03-23", .None, "Monday") })?
+        let two = Workout.write("a", "rev-2", .Log { workout: simple_entry("2026-03-24", .None, "Tuesday") })?
+        let three = Workout.write("a", "rev-3", .Log { workout: simple_entry("2026-03-30", .None, "Next week") })?
+        assert one.id == "1" && two.id == "2" && three.id == "3"
+        let moved_in = Workout.write("a", "rev-4", .Correct {
+            id: "3", revision: 1i64,
+            workout: simple_entry("2026-03-25", .Some("07:00"), "Moved in"), reason: .None,
+        })?
+        assert moved_in.revision == 2i64
+        let moved_out = Workout.write("a", "rev-5", .Correct {
+            id: "2", revision: 1i64,
+            workout: simple_entry("2026-04-01", .None, "Moved out"), reason: .None,
+        })?
+        assert moved_out.revision == 2i64
+        let _ = Workout.write("a", "rev-6", .Retract { id: "1", revision: 1i64, reason: .None })?
+        let other = Workout.write("b", "rev-b", .Log { workout: simple_entry("2026-03-26", .None, "Other") })?
+        assert other.id == "1"
+
+        let week = Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-30"))?
+        assert week.sessions == 1u64 && week.days == 1u64
+        assert week.refs.len() == 1u64
+        assert week.refs[0].id == "3" && week.refs[0].revision == 2i64
+        assert week.refs[0].day == "2026-03-25"
+        assert week.timeline.len() == 1u64 && week.timeline[0].date == "2026-03-25"
+        assert week.timeline[0].sessions[0].time == .Some("07:00")
+        assert week.daily[0].sessions == 0u64
+        assert week.daily[1].sessions == 0u64
+        assert week.daily[2].sessions == 1u64
+        assert week.daily[3].sessions == 0u64
+        assert week.frequencies.len() == 1u64 && week.frequencies[0].name == "Moved in"
+
+        let other_week = Workout.weekly("b", workout_test_window("2026-03-23", "2026-03-30"))?
+        assert other_week.sessions == 1u64 && other_week.days == 1u64
+        assert other_week.refs[0].id == "1" && other_week.refs[0].day == "2026-03-26"
+        // Person b does not inherit a's history, including its moved-out and retracted records.
+        assert other_week.frequencies[0].name == "Other"
+
+        let empty = Workout.weekly("a", workout_test_window("2026-04-06", "2026-04-13"))?
+        assert empty.sessions == 0u64 && empty.days == 0u64
+        assert empty.duration_seconds.is_none() && empty.average_duration_seconds.is_none()
+        assert empty.distance_m.is_none()
+        assert empty.kinds.simple == 0u64 && empty.efforts.simple == 0u64
+        assert empty.sets == 0u64 && empty.sets_with_reps == 0u64 && empty.reps == 0u64
+        assert empty.frequencies.is_empty() && empty.timeline.is_empty() && empty.refs.is_empty()
+        assert empty.daily.len() == 7u64
+        for day in empty.daily {
+            assert day.sessions == 0u64 && day.duration_seconds.is_none() && day.distance_m.is_none()
+        }
+
+        assert (try Workout.weekly(" ", workout_test_window("2026-03-23", "2026-03-30"))) is .Err(.InvalidInput)
+        assert (try Workout.weekly("a", workout_test_window("2026-02-30", "2026-03-09"))) is .Err(.InvalidDay)
+        assert (try Workout.weekly("a", workout_test_window("2026-03-30", "2026-03-23"))) is .Err(.InvalidInput)
+    }
+}
+
+test "workout weekly pages through more than one hundred active sessions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/workout-weekly-pages.db") } {
+        for i in 1..=101u64 {
+            let day = if i <= 51u64 { "2026-03-23" } else { "2026-03-24" }
+            let entry = simple_entry(day, .None, "Session $i")
+            let _ = Workout.write("a", "page-$i", .Log { workout: entry })?
+        }
+        // The weekly reader streams 32-row SQL pages and
+        // must include the 101st session without requiring a per-day review.
+        let week = Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-30"))?
+        assert week.sessions == 101u64 && week.days == 2u64
+        assert week.refs.len() == 101u64
+        assert week.refs[0].id == "1" && week.refs[100].id == "101"
+        assert week.daily[0].sessions == 51u64 && week.daily[1].sessions == 50u64
+        assert week.daily[2].sessions == 0u64
+        assert week.timeline.len() == 2u64
+        assert week.timeline[0].sessions.len() == 51u64
+        assert week.timeline[1].sessions.len() == 50u64
+    }
+}
+
+
+test "workout weekly caps encoded payload at 524288 bytes with TooLarge" {
+    let long_base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Workout.Sqlite("/workout-weekly-too-large.db") } {
+        for session in 1..=24u64 {
+            let efforts: Vec<Workout.Effort> = []
+            for e in 0..100u64 {
+                let sets: Vec<Workout.Set> = [Workout.Set {
+                    reps: .Some(1u64),
+                    duration_seconds: .None,
+                    distance_m: .None,
+                    load: .Some(Workout.Load { kind: .Bodyweight, kg: .None }),
+                }]
+                efforts.push(.Strength { name: "$long_base-$session-$e", sets: sets })
+            }
+            let entry = Workout.Entry {
+                day: "2026-03-23",
+                time: .None,
+                kind: .Strength,
+                notes: .None,
+                measurements: .None,
+                efforts: efforts,
+            }
+            let _ = Workout.write("a", "bulk-$session", .Log { workout: entry })?
+        }
+        assert (try Workout.weekly("a", workout_test_window("2026-03-23", "2026-03-30"))) is .Err(.TooLarge)
+    }
+}
+
+test "workout weekly page bounds stay below the SQL reply limit" {
+    assert WORKOUT_WEEK_PAGE_ROWS == 32u64
+    assert WORKOUT_WEEKLY_MAX_BYTES == 524288u64
+    assert WORKOUT_WEEK_PAGE_ROWS * WORKOUT_MAX_BYTES < 24u64 * 1024u64 * 1024u64
+}

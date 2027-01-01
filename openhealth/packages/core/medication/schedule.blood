@@ -554,9 +554,7 @@ priv fn earliest_starts_on(snapshots: Vec<Medication.RegimenSnapshot>) -> Option
     earliest
 }
 
-priv fn course_progress_with_budget(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, now_ns: i64, budget: u64) -> (Medication.CourseProgress, u64) fails { Medication.Error } {
-    let latest = latest_snapshot(snapshots)
-    let .Some(chosen) = latest else { fail .NotFound }
+priv fn course_progress_with_chosen_budget(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, chosen: Medication.RegimenSnapshot, now_ns: i64, budget: u64) -> (Medication.CourseProgress, u64) fails { Medication.Error } {
     let reg = chosen.regimen
     let .Some(start_text) = earliest_starts_on(snapshots) else { fail .NotFound }
     if reg.ends_on is .Some(end_text) {
@@ -594,6 +592,12 @@ priv fn course_progress_with_budget(snapshots: Vec<Medication.RegimenSnapshot>, 
         remaining: .None,
         recorded_adherence_percent: Medication.format_percent(tally.taken, tally.expected),
     }, used)
+}
+
+priv fn course_progress_with_budget(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, now_ns: i64, budget: u64) -> (Medication.CourseProgress, u64) fails { Medication.Error } {
+    let latest = latest_snapshot(snapshots)
+    let .Some(chosen) = latest else { fail .NotFound }
+    course_progress_with_chosen_budget(snapshots, active, chosen, now_ns, budget)?
 }
 
 pub fn Medication.course_progress(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, now_ns: i64) -> Medication.CourseProgress fails { Medication.Error } {

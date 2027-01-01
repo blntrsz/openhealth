@@ -18,7 +18,10 @@ priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
             let runner = mcp.stdio.Runner.new()
             while runner.next(mut session)? is .Some(event) {
                 match move event {
-                    .CallTool(call) => handle(mut session, call, t),
+                    .CallTool(call) => {
+                        let now_ns = std.sys.Clock.wall().ns
+                        provide { core.Weekly.Live(now_ns) } { handle(mut session, call, t) }
+                    },
                     _ => ()
                 }
             }

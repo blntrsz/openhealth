@@ -9,6 +9,7 @@ import {
   normalizeLanguage,
   rpcErrorMessage,
   toolErrorMessage,
+  translateDescription,
 } from "../src/mcp-i18n.js";
 
 const headers = {
@@ -113,6 +114,51 @@ test("generated catalog supplies tool, workout and RPC messages", () => {
     Conflict: "workout_conflict",
     Storage: "workout_storage_error",
   };
+  const weightFields = {
+    InvalidPerson: "weight_invalid_person",
+    InvalidWeight: "weight_invalid_weight",
+    NotFound: "weight_not_found",
+    InvalidCursor: "weight_invalid_cursor",
+    Storage: "weight_storage_error",
+  };
+  const mealFields = {
+    InvalidTime: "meal_invalid_time",
+    InvalidNutrition: "meal_invalid_nutrition",
+    InvalidQuantity: "meal_invalid_quantity",
+    MissingDensity: "meal_missing_density",
+    MissingYield: "meal_missing_yield",
+    UnknownPortion: "meal_unknown_portion",
+    Overflow: "meal_overflow",
+    NotFound: "meal_not_found",
+    Conflict: "meal_conflict",
+    InvalidCursor: "meal_invalid_cursor",
+    Storage: "meal_storage_error",
+  };
+  const labFields = {
+    InvalidTime: "lab_invalid_time",
+    InvalidDecimal: "lab_invalid_decimal",
+    InvalidRange: "lab_invalid_range",
+    InvalidObservation: "lab_invalid_observation",
+    InvalidLink: "lab_invalid_link",
+    InvalidCursor: "lab_invalid_cursor",
+    TooLarge: "lab_too_large",
+    NotFound: "lab_not_found",
+    Conflict: "lab_conflict",
+    Storage: "lab_storage_error",
+  };
+  const medicationFields = {
+    InvalidTime: "medication_invalid_time",
+    InvalidDate: "medication_invalid_date",
+    InvalidTimeZone: "medication_invalid_time_zone",
+    InvalidDose: "medication_invalid_dose",
+    InvalidSchedule: "medication_invalid_schedule",
+    InvalidOccurrence: "medication_invalid_occurrence",
+    InvalidCursor: "medication_invalid_cursor",
+    TooLarge: "medication_too_large",
+    NotFound: "medication_not_found",
+    Conflict: "medication_conflict",
+    Storage: "medication_storage_error",
+  };
   const rpcCodes = [
     "parseError", "invalidRequest", "invalidParams", "methodNotFound", "toolExecutionFailed",
   ];
@@ -121,19 +167,22 @@ test("generated catalog supplies tool, workout and RPC messages", () => {
   for (const language of ["en", "hu"]) {
     for (const [code, field] of Object.entries(toolFields)) {
       assert.equal(toolErrorMessage(code, language), labels[language][field], code);
-      assert.equal(toolErrorMessage(code, language, "weight.log"), labels[language][field], code);
+      assert.equal(toolErrorMessage(code, language, "unknown_tool"), labels[language][field], code);
     }
-    for (const [code, field] of Object.entries(workoutFields)) {
-      assert.equal(
-        toolErrorMessage(code, language, "record_workout"),
-        labels[language][field],
-        code,
-      );
-      if (Object.hasOwn(toolFields, code)) {
+    for (const [toolName, fields] of [
+      ["record_workout", workoutFields],
+      ["weight.log", weightFields],
+      ["meal.log", mealFields],
+      ["ingredient.archive", mealFields],
+      ["recipe.create", mealFields],
+      ["lab.log", labFields],
+      ["medication_set_regimen", medicationFields],
+    ]) {
+      for (const [code, field] of Object.entries(fields)) {
         assert.equal(
-          toolErrorMessage(code, language, "weight.log"),
-          labels[language][toolFields[code]],
-          code,
+          toolErrorMessage(code, language, toolName),
+          labels[language][field],
+          toolName + ":" + code,
         );
       }
     }
@@ -166,22 +215,43 @@ test("tools/list localizes descriptions in Hungarian without changing protocol d
 
   const englishTools = english.json.result.tools;
   const hungarianTools = hungarian.json.result.tools;
-  assert.equal(hungarianTools.length, 46);
+  assert.equal(hungarianTools.length, 47);
   assert.deepEqual(withoutDescriptions(hungarianTools), withoutDescriptions(englishTools));
 
   const englishDescriptions = descriptions(englishTools);
   const hungarianDescriptions = descriptions(hungarianTools);
   const localizedDescriptions = descriptions(localizeToolSchemas(toolSchemas, "hu"));
-  assert.equal(englishDescriptions.length, 345);
+  assert.equal(englishDescriptions.length, 350);
   assert.equal(hungarianDescriptions.length, englishDescriptions.length);
   const englishLabels = new Set(Object.values(labels.en));
   const hungarianLabels = new Set(Object.values(labels.hu));
   for (let i = 0; i < englishDescriptions.length; i += 1) {
     assert.ok(englishLabels.has(englishDescriptions[i]), englishDescriptions[i]);
     assert.ok(hungarianLabels.has(hungarianDescriptions[i]), hungarianDescriptions[i]);
+    assert.doesNotMatch(englishDescriptions[i], /__[A-Z][A-Z0-9_]*__/);
+    assert.doesNotMatch(hungarianDescriptions[i], /__[A-Z][A-Z0-9_]*__/);
     assert.notEqual(hungarianDescriptions[i], englishDescriptions[i]);
     assert.equal(hungarianDescriptions[i], localizedDescriptions[i]);
   }
+  const weeklyTool = englishTools.find((tool) => tool.name === "weekly_review");
+  assert.ok(weeklyTool, "weekly_review is listed");
+  const hungarianWeekly = hungarianTools.find((tool) => tool.name === "weekly_review");
+  assert.equal(
+    hungarianWeekly.description,
+    "Egy személy heti egészségügyi áttekintésének olvasása opcionális dátummal, jelentési időzónával, összehasonlítási móddal és összehasonlítási dátummal. Strukturált jelentést ad vissza újraszámolás nélkül.",
+  );
+  assert.equal(
+    hungarianWeekly.inputSchema.properties.comparison.description,
+    "Összehasonlítási mód: previous_week, previous_four_weeks vagy selected_week. Alapérték: previous_week.",
+  );
+  assert.equal(
+    hungarianWeekly.inputSchema.properties.comparisonDate.description,
+    labels.hu.weekly_comparison_date,
+  );
+  assert.equal(
+    hungarianWeekly.inputSchema.properties.comparisonDate.description,
+    "Bármely helyi dátum YYYY-MM-DD formátumban az összehasonlított héten. A selected_week módhoz kötelező.",
+  );
   assert.equal(
     hungarianTools.find((tool) => tool.name === "weight.log").description,
     "Rögzíti az aktuális testsúlyt kilogrammban. A visszaadott mezők: id, kg és loggedAtMs (Unix-idő ezredmásodpercben).",
@@ -189,6 +259,54 @@ test("tools/list localizes descriptions in Hungarian without changing protocol d
   assert.equal(toolSchemas[0].description, englishDescriptions[0], "source schemas stay unchanged");
   assert.equal(validateToolInput("meal.log", {}), false);
   assert.equal(validateToolInput("weight.log", { kg: 70 }), true);
+});
+
+test("weekly review errors and descriptions use typed labels", () => {
+  const fields = {
+    InvalidInput: "weekly_invalid_arguments",
+    InvalidDate: "weekly_invalid_date",
+    InvalidComparison: "weekly_invalid_comparison",
+    InvalidTimeZone: "weekly_invalid_time_zone",
+    InvalidPerson: "weekly_invalid_person",
+    Storage: "weekly_storage_error",
+  };
+  for (const language of ["en", "hu"]) {
+    for (const [code, field] of Object.entries(fields)) {
+      assert.equal(typeof labels[language][field], "string", language + "." + field);
+      assert.equal(toolErrorMessage(code, language, "weekly_review"), labels[language][field], code);
+    }
+  }
+  const descriptions = {
+    weekly_review: "description",
+    weekly_person_id: "personId",
+    weekly_date: "date",
+    weekly_time_zone: "timeZone",
+    weekly_comparison: "comparison",
+    weekly_comparison_date: "comparisonDate",
+  };
+  for (const [field, schemaKey] of Object.entries(descriptions)) {
+    assert.equal(typeof labels.en[field], "string", "en." + field);
+    assert.equal(typeof labels.hu[field], "string", "hu." + field);
+    assert.equal(translateDescription(labels.en[field], "hu"), labels.hu[field], field);
+    const schema = {
+      name: "weekly_review",
+      description: field === "weekly_review" ? labels.en[field] : "Synthetic tool",
+      inputSchema: {
+        type: "object",
+        properties: {
+          [schemaKey]: {
+            type: "string",
+            ...(field === "weekly_review" ? {} : { description: labels.en[field] }),
+          },
+        },
+      },
+    };
+    const localized = localizeToolSchemas([schema], "hu")[0];
+    const description = field === "weekly_review"
+      ? localized.description
+      : localized.inputSchema.properties[schemaKey].description;
+    assert.equal(description, labels.hu[field], field);
+  }
 });
 
 test("Hungarian tool calls translate errors but preserve structured content and JSON text", async () => {
@@ -213,7 +331,7 @@ test("Hungarian tool calls translate errors but preserve structured content and 
   assert.equal(invalid.json.result.structuredContent, undefined);
   assert.equal(
     invalid.json.result.content[0].text,
-    "Érvénytelen bemenet. Ellenőrizd az azonosítókat és a mezőket az eszköz sémája alapján.",
+    labels.hu.cloud_tool_error_invalid_input,
   );
 
   const weightError = await call(
@@ -239,7 +357,7 @@ test("Hungarian tool calls translate errors but preserve structured content and 
     },
   );
   assert.equal(thrown.json.result.isError, true);
-  assert.equal(thrown.json.result.content[0].text, "Az adatbázis-művelet sikertelen.");
+  assert.equal(thrown.json.result.content[0].text, labels.hu.weight_storage_error);
   assert.equal(rpcErrorMessage("toolExecutionFailed", "hu"), "Az eszköz végrehajtása sikertelen.");
 
   const englishError = await call(

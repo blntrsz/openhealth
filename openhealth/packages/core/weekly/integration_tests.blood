@@ -1,0 +1,937 @@
+namespace core
+
+priv fn it_clock_at(zone: str, date: str, time: str) needs { std.sys.Clock.TestControl } fails { Medication.Error } {
+    let resolved = Medication.resolve_local(zone, date, time)?
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.nanos(resolved.ns.to_u64()))
+}
+
+priv fn it_clock_stamp(stamp: str) needs { std.sys.Clock.TestControl } fails { Medication.Error } {
+    let ns = Medication.validate_time(stamp)?
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.nanos(ns.to_u64()))
+}
+
+priv fn it_ingredient(name: str, kcal: i64, protein: i64, carbs: i64, fat: i64, fiber: Option<i64>) -> Meal.Ingredient {
+    let fiber_value: Option<decimal.Decimal> = .None
+    if fiber is .Some(value) {
+        fiber_value = .Some(decimal.Decimal.from_i64(value))
+    }
+    Meal.Ingredient {
+        name: name.clone(),
+        nutrition: Meal.Nutrition {
+            kcal: decimal.Decimal.from_i64(kcal),
+            protein: decimal.Decimal.from_i64(protein),
+            carbs: decimal.Decimal.from_i64(carbs),
+            fat: decimal.Decimal.from_i64(fat),
+            fiber: fiber_value,
+            sugar: .None,
+            saturated_fat: .None,
+            salt: .None,
+        },
+        source: Meal.Source { origin: .UserProvided, note: .None },
+        brand: .None,
+        aliases: [],
+        portions: [],
+        density_g_per_ml: .None,
+        density_estimated: .None,
+    }
+}
+
+priv fn it_food_item(id: str, grams: i64) -> Meal.Item {
+    .Ingredient {
+        ingredient_id: id.clone(),
+        revision: .None,
+        quantity: .Grams { amount: decimal.Decimal.from_i64(grams) },
+    }
+}
+
+priv fn it_meal(kind: Meal.Kind, eaten_at: str, items: Vec<Meal.Item>) -> Meal.Entry {
+    Meal.Entry { kind, eaten_at: eaten_at.clone(), items: items.clone() }
+}
+
+priv fn it_meal_id(record: Meal.Record) -> str {
+    match record {
+        .Logged { id, .. } => id.clone()
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn it_ingredient_id(record: Meal.Record) -> str {
+    match record {
+        .Ingredient { id, .. } => id.clone()
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn it_med_regimen(name: str, category: Medication.Category, unit: str,
+    times: Vec<str>, starts: str, ends: Option<str>, zone: str) -> Medication.Regimen {
+    Medication.Regimen {
+        name: name.clone(),
+        category,
+        strength: .Some("10 mg"),
+        source: .Prescribed,
+        dose: Medication.Dose { amount: decimal.Decimal.from_i64(1), unit: unit.clone() },
+        schedule: .Daily { times: times.clone() },
+        starts_on: starts.clone(),
+        ends_on: ends.clone(),
+        time_zone: zone.clone(),
+    }
+}
+
+priv fn it_simple_workout(day: str, name: str, duration: Option<u64>) -> Workout.Entry {
+    let efforts: Vec<Workout.Effort> = []
+    efforts.push(.Simple { name: name.clone() })
+    let measurements: Option<Workout.Measurements> = .None
+    if duration is .Some(seconds) {
+        measurements = .Some(Workout.Measurements {
+            duration_seconds: .Some(seconds),
+            distance_m: .None,
+            avg_heart_rate_bpm: .None,
+            calories_kcal: .None,
+        })
+    }
+    Workout.Entry {
+        day: day.clone(),
+        time: .None,
+        kind: .Simple,
+        notes: .None,
+        measurements,
+        efforts,
+    }
+}
+
+priv fn it_obs(id: str, marker: str, amount: str, unit: str,
+    interpretation: Option<str>) -> Lab.Observation {
+    Lab.Observation {
+        id: id.clone(),
+        source: Lab.Source {
+            label: "Marker ${id}",
+            value: amount.clone(),
+            unit: .None,
+            page: .None,
+            section: .None,
+        },
+        value: .Quantity {
+            amount: amount.clone(),
+            comparator: .None,
+            unit: .Some(unit.clone()),
+        },
+        biomarker: .Some(marker.clone()),
+        specimen: .Some("serum"),
+        loinc: .None,
+        method: .Some("enzymatic"),
+        origin: .None,
+        interpretation: interpretation.clone(),
+        reference_ranges: [],
+        links: [],
+        notes: .None,
+    }
+}
+
+priv fn it_lab_report(lab: str, external_id: str, collected_at: str,
+    document_ref: Option<str>, observations: Vec<Lab.Observation>) -> Lab.Report {
+    Lab.Report {
+        laboratory: lab.clone(),
+        external_id: external_id.clone(),
+        collected_at: collected_at.clone(),
+        validated_at: .None,
+        notes: .None,
+        document_ref: document_ref.clone(),
+        observations: observations.clone(),
+    }
+}
+
+priv fn it_metric(metrics: Vec<Weekly.Metric>, key: str) -> Option<Weekly.Metric> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key {
+            return .Some(metrics[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn it_highlight(highlights: Vec<Weekly.Highlight>, code: str) -> Option<Weekly.Highlight> {
+    for i in 0..highlights.len() {
+        if highlights[i].code == code {
+            return .Some(highlights[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn it_regimen(regimens: Vec<Medication.WeeklyRegimen>, id: str) -> Option<Medication.WeeklyRegimen> {
+    for i in 0..regimens.len() {
+        if regimens[i].id == id {
+            return .Some(regimens[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn it_fact_count(facts: Vec<Weekly.Fact>, key: str) -> Option<u64> {
+    for i in 0..facts.len() {
+        if facts[i].key == key {
+            return .Some(facts[i].count)
+        }
+    }
+    .None
+}
+
+priv fn it_fact_value(facts: Vec<Weekly.Fact>, key: str) -> Option<f64> {
+    for i in 0..facts.len() {
+        if facts[i].key == key {
+            return facts[i].value
+        }
+    }
+    .None
+}
+
+priv fn it_close(actual: Option<f64>, expected: f64) {
+    match actual {
+        .Some(value) => {
+            let delta = value - expected
+            assert delta < 0.001
+            assert delta > -0.001
+        }
+        .None => assert false
+    }
+}
+
+test "integration complete week across sqlite domains with previous week comparison" {
+    let zone = "Europe/Budapest"
+    let now_ns = Medication.resolve_local(zone, "2026-03-30", "10:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-complete.db"), core.Meal.Sqlite("/it-complete.db"), core.Workout.Sqlite("/it-complete.db"), core.Medication.Sqlite("/it-complete.db"), core.Lab.Sqlite("/it-complete.db"), Weekly.Live(now_ns) } {
+        it_clock_at(zone, "2026-03-18", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.5)?
+        it_clock_at(zone, "2026-03-23", "08:00")?
+        let mon_morning = core.weight.Weight.log("p", 70.0)?
+        it_clock_at(zone, "2026-03-23", "20:00")?
+        let mon_evening = core.weight.Weight.log("p", 72.0)?
+        it_clock_at(zone, "2026-03-25", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        it_clock_at(zone, "2026-03-27", "08:00")?
+        let friday = core.weight.Weight.log("p", 69.0)?
+        it_clock_at(zone, "2026-03-29", "08:00")?
+        let sunday = core.weight.Weight.log("p", 70.0)?
+
+        it_clock_at(zone, "2026-03-30", "10:00")?
+        let _ = Meal.write("p", "food-oats", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Oats", 200, 10, 20, 10, .Some(8)) })?
+        let _ = Meal.write("p", "food-yogurt", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Yogurt", 100, 5, 10, 5, .None) })?
+        let _ = Meal.write("p", "meal-prev", .Log { previous: .None, entry: it_meal(.Breakfast, "2026-03-18T08:30:00+01:00", [it_food_item("1", 200)]) })?
+        let _ = Meal.write("p", "meal-mon-breakfast", .Log { previous: .None, entry: it_meal(.Breakfast, "2026-03-23T08:30:00+01:00", [it_food_item("1", 100), it_food_item("2", 100)]) })?
+        let _ = Meal.write("p", "meal-mon-dinner", .Log { previous: .None, entry: it_meal(.Dinner, "2026-03-23T19:00:00+01:00", [it_food_item("1", 150)]) })?
+        let _ = Meal.write("p", "meal-wed-lunch", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-25T12:30:00+01:00", [it_food_item("1", 100), it_food_item("2", 200)]) })?
+        let _ = Meal.write("p", "meal-fri-breakfast", .Log { previous: .None, entry: it_meal(.Breakfast, "2026-03-27T08:00:00+01:00", [it_food_item("1", 150)]) })?
+        let _ = Meal.write("p", "meal-fri-lunch", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-27T12:30:00+01:00", [it_food_item("2", 100)]) })?
+        let _ = Meal.write("p", "meal-sun-snack", .Log { previous: .None, entry: it_meal(.Snack, "2026-03-29T16:00:00+02:00", [it_food_item("2", 100)]) })?
+
+        let _ = Workout.write("p", "prev-w1", .Log { workout: it_simple_workout("2026-03-16", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "prev-w2", .Log { workout: it_simple_workout("2026-03-17", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "prev-w3", .Log { workout: it_simple_workout("2026-03-18", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "prev-w4", .Log { workout: it_simple_workout("2026-03-19", "Walk", .Some(600)) })?
+        let squat_mon = std.json.decode<Workout.Entry>(r#"{"day":"2026-03-23","time":"08:00","kind":"strength","measurements":{"durationSeconds":2400},"efforts":[{"type":"strength","name":"Squat","sets":[{"reps":8,"load":{"type":"external","kg":100}},{"reps":8,"load":{"type":"external","kg":100}}]}]}"#)?
+        let run_wed = std.json.decode<Workout.Entry>(r#"{"day":"2026-03-25","time":"18:00","kind":"cardio","measurements":{"durationSeconds":1800,"distanceM":"5000"},"efforts":[{"type":"cardio","name":"Run","measurements":{"durationSeconds":900,"distanceM":"4000"}}]}"#)?
+        let squat_sat = std.json.decode<Workout.Entry>(r#"{"day":"2026-03-28","time":"09:30","kind":"strength","efforts":[{"type":"strength","name":"Squat","sets":[{"reps":3,"load":{"type":"external","kg":90}},{"load":{"type":"bodyweight"}}]}]}"#)?
+        let _ = Workout.write("p", "cur-w1", .Log { workout: squat_mon })?
+        let _ = Workout.write("p", "cur-w2", .Log { workout: run_wed })?
+        let _ = Workout.write("p", "cur-w3", .Log { workout: squat_sat })?
+
+        let regimen_a = Medication.set_regimen("p", "reg-a", .None, .None, it_med_regimen("Synthetic A", .Medicine, "tablet", ["02:30"], "2026-03-16", .None, "Europe/Budapest"))?
+        let regimen_b = Medication.set_regimen("p", "reg-b", .None, .None, it_med_regimen("Synthetic B", .Supplement, "capsule", ["20:00"], "2026-03-25", .Some("2026-03-28"), "America/New_York"))?
+        assert regimen_a.id == "1" && regimen_b.id == "2"
+        for day in ["2026-03-16", "2026-03-17", "2026-03-18", "2026-03-19", "2026-03-20"] {
+            let _ = Medication.record_intake("p", "prev-take-${day}", .Some("1:${day}:02:30"), .None, "${day}T02:35:00+01:00", .None)?
+        }
+        for day in ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28"] {
+            let _ = Medication.record_intake("p", "cur-take-${day}", .Some("1:${day}:02:30"), .None, "${day}T02:35:00+01:00", .None)?
+        }
+        let _ = Medication.record_intake("p", "b-take-25", .Some("2:2026-03-25:20:00"), .None, "2026-03-25T20:05:00-04:00", .None)?
+        let _ = Medication.skip_dose("p", "b-skip-26", "2:2026-03-26:20:00")?
+        let _ = Medication.record_intake("p", "b-take-27", .Some("2:2026-03-27:20:00"), .None, "2026-03-27T20:05:00-04:00", .None)?
+        let _ = Medication.record_intake("p", "b-take-28", .Some("2:2026-03-28:20:00"), .None, "2026-03-28T20:05:00-04:00", .None)?
+
+        let _ = Lab.log("p", it_lab_report("Synthetic Lab", "prior-1", "2026-02-10T08:00:00+01:00", .None, [it_obs("glucose", "glucose", "5.0", "mmol/L", .Some("normal"))]))?
+        let current_report = Lab.log("p", it_lab_report("Synthetic Lab", "week-1", "2026-03-26T09:00:00+01:00", .Some("doc-synthetic-1"), [it_obs("glucose", "glucose", "5.4", "mmol/L", .Some("high")), it_obs("crp", "crp", "1.0", "mg/L", .Some("normal"))]))?
+
+        let report = Weekly.review("p", "2026-03-25", zone, "previous_week", "")?
+        assert report.period.week_start == "2026-03-23"
+        assert report.period.week_end_inclusive == "2026-03-29"
+        assert report.period.week_end_exclusive == "2026-03-30"
+        assert report.period.time_zone == zone
+        assert report.period.status == "completed"
+        assert report.period.elapsed_days == 7u64
+        assert report.period.through == "2026-03-29"
+        assert report.comparison == "previous_week"
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2026-03-16"
+        assert report.comparison_periods[0].week_end_inclusive == "2026-03-22"
+        assert report.comparison_periods[0].week_end_exclusive == "2026-03-23"
+        assert report.comparison_periods[0].elapsed_days == 7u64
+        assert report.errors.is_empty()
+
+        let .Some(weight) = report.weight else { assert false; return }
+        assert weight.count == 5u64 && weight.days == 4u64
+        assert weight.average_kg == .Some(70.0)
+        assert weight.daily.len() == 4u64
+        assert weight.daily[0].date == "2026-03-23" && weight.daily[0].average_kg == 71.0 && weight.daily[0].count == 2u64
+        let .Some(first) = weight.first else { assert false; return }
+        let .Some(last) = weight.last else { assert false; return }
+        assert first.id == mon_morning.id && first.logged_at_ms == mon_morning.logged_at_ms
+        assert last.id == sunday.id
+        let .Some(lowest) = weight.lowest else { assert false; return }
+        let .Some(highest) = weight.highest else { assert false; return }
+        assert lowest.id == friday.id && lowest.kg == 69.0
+        assert highest.id == mon_evening.id && highest.kg == 72.0
+
+        let .Some(nutrition) = report.nutrition else { assert false; return }
+        assert nutrition.meals == 6u64 && nutrition.days == 4u64 && nutrition.elapsed_days == 7u64
+        assert nutrition.estimated == false
+        it_close(nutrition.average_kcal, 375.0)
+        it_close(nutrition.average_protein, 18.75)
+        it_close(nutrition.average_carbs, 37.5)
+        it_close(nutrition.average_fat, 18.75)
+        assert nutrition.calendar_average_kcal.is_none()
+        let .Some(total) = nutrition.total else { assert false; return }
+        assert decimal.Decimal.to_f64(total.nutrition.kcal) == 1500.0
+        assert total.nutrition.fiber.is_none()
+        let .Some(macros) = nutrition.macros else { assert false; return }
+        assert macros.approximate
+        assert macros.protein_percent > 19.04 && macros.protein_percent < 19.05
+        assert macros.carbs_percent > 38.09 && macros.carbs_percent < 38.10
+        assert macros.fat_percent > 42.85 && macros.fat_percent < 42.86
+        assert nutrition.frequencies.len() == 2u64
+        assert nutrition.frequencies[0].name == "Synthetic Oats"
+        assert nutrition.frequencies[0].meals == 4u64 && nutrition.frequencies[0].days == 3u64
+        assert nutrition.frequencies[1].name == "Synthetic Yogurt"
+        assert nutrition.frequencies[1].meals == 4u64 && nutrition.frequencies[1].days == 4u64
+        assert nutrition.daily[0].meals == 2u64
+        it_close(nutrition.daily[0].kcal, 600.0)
+        assert nutrition.daily[1].meals == 0u64 && nutrition.daily[1].kcal.is_none()
+        assert nutrition.refs.len() == 6u64
+
+        let .Some(workouts) = report.workouts else { assert false; return }
+        assert workouts.sessions == 3u64 && workouts.days == 3u64
+        assert workouts.duration_seconds == .Some(4200.0)
+        assert workouts.known_durations == 2u64
+        assert workouts.average_duration_seconds == .Some(2100.0)
+        assert workouts.distance_m == .Some(5000.0) && workouts.known_distances == 1u64
+        assert workouts.kinds.strength == 2u64 && workouts.kinds.cardio == 1u64 && workouts.kinds.mixed == 0u64
+        assert workouts.sets == 4u64 && workouts.sets_with_reps == 3u64 && workouts.reps == 19u64
+        assert workouts.loads.external == 3u64 && workouts.loads.bodyweight == 1u64
+        assert workouts.frequencies.len() == 2u64
+        assert workouts.frequencies[0].name == "Squat" && workouts.frequencies[0].occurrences == 2u64 && workouts.frequencies[0].days == 2u64
+        assert workouts.frequencies[1].name == "Run" && workouts.frequencies[1].occurrences == 1u64
+        assert workouts.daily[5].date == "2026-03-28" && workouts.daily[5].duration_seconds.is_none()
+        assert workouts.daily[5].sets == 2u64 && workouts.daily[5].sets_with_reps == 1u64 && workouts.daily[5].reps == 3u64
+        assert workouts.daily[6].date == "2026-03-29" && workouts.daily[6].sessions == 0u64
+        assert workouts.timeline.len() == 3u64
+
+        let .Some(medications) = report.medications else { assert false; return }
+        assert medications.from == "2026-03-23" && medications.to == "2026-03-29"
+        assert medications.expected == 11u64 && medications.taken == 9u64
+        assert medications.skipped == 1u64 && medications.unlogged == 1u64 && medications.upcoming == 0u64
+        it_close(medications.adherence, 81.82)
+        assert medications.adherence_percent == .Some("81.82")
+        assert medications.courses_started.len() == 1u64 && medications.courses_started[0] == "2"
+        assert medications.courses_completed.len() == 1u64 && medications.courses_completed[0] == "2"
+        assert medications.regimens.len() == 2u64
+        let .Some(reg_a) = it_regimen(medications.regimens, "1") else { assert false; return }
+        assert reg_a.expected == 7u64 && reg_a.taken == 6u64 && reg_a.skipped == 0u64 && reg_a.unlogged == 1u64
+        assert reg_a.adherence_percent == .Some("85.71")
+        assert reg_a.started_this_week == false && reg_a.completed_this_week == false
+        let .Some(reg_b) = it_regimen(medications.regimens, "2") else { assert false; return }
+        assert reg_b.expected == 4u64 && reg_b.taken == 3u64 && reg_b.skipped == 1u64 && reg_b.unlogged == 0u64
+        assert reg_b.adherence_percent == .Some("75.00")
+        assert reg_b.started_this_week && reg_b.completed_this_week
+        assert medications.daily.len() == 7u64
+        assert medications.daily[0].expected == 1u64 && medications.daily[0].taken == 1u64
+        assert medications.daily[3].date == "2026-03-26" && medications.daily[3].expected == 2u64 && medications.daily[3].skipped == 1u64
+        assert medications.daily[6].date == "2026-03-29" && medications.daily[6].expected == 1u64 && medications.daily[6].unlogged == 1u64
+
+        let .Some(labs) = report.labs else { assert false; return }
+        assert labs.count == 1u64 && labs.observations == 2u64 && labs.flagged == 1u64
+        assert labs.reports.len() == 1u64
+        let lab_report = labs.reports[0]
+        assert lab_report.report_id == current_report.report_id
+        assert lab_report.date == "2026-03-26"
+        assert lab_report.document_ref == .Some("doc-synthetic-1")
+        assert lab_report.count == 2u64 && lab_report.flagged == 1u64
+        assert lab_report.observations[0].flagged && !lab_report.observations[1].flagged
+        assert labs.changes.len() == 1u64
+        let change = labs.changes[0]
+        assert change.biomarker == "glucose" && change.unit == .Some("mmol/L")
+        assert change.current_amount == "5.4" && change.previous_amount == "5.0"
+        assert change.difference == "0.4"
+
+        let .Some(avg_kg) = it_metric(report.metrics, "averageKg") else { assert false; return }
+        it_close(avg_kg.current, 70.0)
+        it_close(avg_kg.previous, 70.5)
+        it_close(avg_kg.change, -0.5)
+        assert avg_kg.relative_percent.is_none()
+        assert avg_kg.contributing_weeks == 1u64 && avg_kg.coverage == 4u64 && avg_kg.sample_size == 5u64
+        let .Some(avg_kcal) = it_metric(report.metrics, "averageKcal") else { assert false; return }
+        it_close(avg_kcal.current, 375.0)
+        it_close(avg_kcal.previous, 400.0)
+        it_close(avg_kcal.change, -25.0)
+        it_close(avg_kcal.relative_percent, -6.25)
+        assert avg_kcal.contributing_weeks == 1u64 && avg_kcal.coverage == 4u64 && avg_kcal.sample_size == 6u64
+        let .Some(sessions) = it_metric(report.metrics, "sessions") else { assert false; return }
+        it_close(sessions.current, 3.0)
+        it_close(sessions.previous, 4.0)
+        it_close(sessions.change, -1.0)
+        it_close(sessions.relative_percent, -25.0)
+        let .Some(duration) = it_metric(report.metrics, "durationSeconds") else { assert false; return }
+        it_close(duration.current, 4200.0)
+        it_close(duration.previous, 2400.0)
+        assert duration.change.is_none()
+        assert duration.reason == .Some("partial_duration")
+        assert duration.coverage == 2u64 && duration.sample_size == 3u64
+        let .Some(adherence) = it_metric(report.metrics, "adherence") else { assert false; return }
+        it_close(adherence.current, 600.0 / 7.0)
+        it_close(adherence.previous, 500.0 / 7.0)
+        it_close(adherence.change, 100.0 / 7.0)
+        assert adherence.relative_percent.is_none()
+        assert adherence.common_regimens == 1u64 && adherence.contributing_weeks == 1u64
+        assert adherence.coverage == 7u64 && adherence.sample_size == 6u64
+        let .Some(lab_reports) = it_metric(report.metrics, "reports") else { assert false; return }
+        it_close(lab_reports.current, 1.0)
+        assert lab_reports.previous.is_none()
+        assert lab_reports.change.is_none()
+        assert lab_reports.reason == .Some("no_comparable_baseline")
+        assert lab_reports.contributing_weeks == 0u64
+
+        assert report.highlights.len() == 6u64
+        assert report.highlights[0].code == "medication_outcomes"
+        assert report.highlights[1].code == "weight_average_change"
+        assert report.highlights[2].code == "workout_sessions_change"
+        assert report.highlights[3].code == "nutrition_kcal_change"
+        assert report.highlights[4].code == "nutrition_protein_change"
+        assert report.highlights[5].code == "nutrition_carbs_change"
+        let med_highlight = report.highlights[0]
+        assert it_fact_count(med_highlight.facts, "expected") == .Some(11u64)
+        assert it_fact_count(med_highlight.facts, "taken") == .Some(9u64)
+        assert it_fact_count(med_highlight.facts, "skipped") == .Some(1u64)
+        assert it_fact_count(med_highlight.facts, "unlogged") == .Some(1u64)
+        assert it_fact_count(med_highlight.facts, "commonRegimens") == .Some(1u64)
+        assert it_fact_count(med_highlight.facts, "coursesStarted") == .Some(1u64)
+        assert it_fact_count(med_highlight.facts, "coursesCompleted") == .Some(1u64)
+        it_close(it_fact_value(med_highlight.facts, "overallAdherence"), 900.0 / 11.0)
+        assert report.highlights[1].direction == "decrease"
+        assert it_fact_count(report.highlights[1].facts, "days") == .Some(4u64)
+        assert it_fact_count(report.highlights[1].facts, "readings") == .Some(5u64)
+        assert it_fact_count(report.highlights[2].facts, "sessions") == .Some(3u64)
+
+        assert report.trend.len() == 8u64
+        assert report.trend[0].week_start == "2026-02-02"
+        assert report.trend[0].average_kg.is_none() && report.trend[0].days == 0u64
+        assert report.trend[6].week_start == "2026-03-16"
+        assert report.trend[6].average_kg == .Some(70.5) && report.trend[6].days == 1u64 && report.trend[6].count == 1u64
+        assert report.trend[7].week_start == "2026-03-23"
+        assert report.trend[7].average_kg == .Some(70.0) && report.trend[7].days == 4u64 && report.trend[7].count == 5u64
+
+        let encoded = std.json.encode(report)
+        assert encoded.contains("\"weekStart\":\"2026-03-23\"")
+        assert encoded.contains("\"comparisonPeriods\"")
+        assert !encoded.contains("week_start")
+    }
+}
+
+test "integration incomplete week uses elapsed days, equivalent comparison and early outcomes" {
+    let zone = "Europe/Budapest"
+    let now_ns = Medication.resolve_local(zone, "2025-12-31", "10:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-partial.db"), core.Meal.Sqlite("/it-partial.db"), core.Workout.Sqlite("/it-partial.db"), core.Medication.Sqlite("/it-partial.db"), core.Lab.Sqlite("/it-partial.db"), Weekly.Live(now_ns) } {
+        it_clock_at(zone, "2025-12-22", "08:00")?
+        let _ = core.weight.Weight.log("p", 81.0)?
+        it_clock_at(zone, "2025-12-23", "08:00")?
+        let _ = core.weight.Weight.log("p", 80.0)?
+        it_clock_at(zone, "2025-12-25", "08:00")?
+        let _ = core.weight.Weight.log("p", 60.0)?
+        it_clock_at(zone, "2025-12-29", "08:00")?
+        let _ = core.weight.Weight.log("p", 80.0)?
+        it_clock_at(zone, "2025-12-31", "08:00")?
+        let _ = core.weight.Weight.log("p", 79.0)?
+
+        it_clock_at(zone, "2025-12-31", "10:00")?
+        let _ = Meal.write("p", "food-base", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Base", 100, 10, 20, 5, .None) })?
+        let _ = Meal.write("p", "meal-prev-partial", .Log { previous: .None, entry: it_meal(.Lunch, "2025-12-22T12:00:00+01:00", [it_food_item("1", 400)]) })?
+        let _ = Meal.write("p", "meal-cur-partial", .Log { previous: .None, entry: it_meal(.Lunch, "2025-12-30T12:00:00+01:00", [it_food_item("1", 500)]) })?
+
+        let _ = Workout.write("p", "prev-w-partial", .Log { workout: it_simple_workout("2025-12-22", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "prev-w-outside", .Log { workout: it_simple_workout("2025-12-25", "Walk", .Some(1800)) })?
+        let _ = Workout.write("p", "cur-w-partial", .Log { workout: it_simple_workout("2025-12-29", "Walk", .Some(1200)) })?
+
+        let regimen_a = Medication.set_regimen("p", "reg-a-partial", .None, .None, it_med_regimen("Synthetic A", .Medicine, "tablet", ["08:00"], "2025-12-29", .None, "Europe/Budapest"))?
+        let regimen_b = Medication.set_regimen("p", "reg-b-partial", .None, .None, it_med_regimen("Synthetic B", .Supplement, "capsule", ["20:00"], "2025-12-22", .None, "America/New_York"))?
+        assert regimen_a.id == "1" && regimen_b.id == "2"
+        let _ = Medication.record_intake("p", "b-prev-22", .Some("2:2025-12-22:20:00"), .None, "2025-12-22T20:05:00-05:00", .None)?
+        let _ = Medication.record_intake("p", "b-prev-23", .Some("2:2025-12-23:20:00"), .None, "2025-12-23T20:05:00-05:00", .None)?
+        let _ = Medication.record_intake("p", "a-cur-29", .Some("1:2025-12-29:08:00"), .None, "2025-12-29T08:05:00+01:00", .None)?
+        let _ = Medication.skip_dose("p", "a-cur-30", "1:2025-12-30:08:00")?
+        let _ = Medication.record_intake("p", "a-early-01", .Some("1:2026-01-01:08:00"), .None, "2025-12-31T09:00:00+01:00", .None)?
+        let _ = Medication.record_intake("p", "b-cur-29", .Some("2:2025-12-29:20:00"), .None, "2025-12-29T20:05:00-05:00", .None)?
+        let _ = Medication.skip_dose("p", "b-early-01", "2:2026-01-01:20:00")?
+
+        let _ = Lab.log("p", it_lab_report("Synthetic Lab", "prior-partial", "2025-12-22T09:00:00+01:00", .None, [it_obs("glucose", "glucose", "4.8", "mmol/L", .None)]))?
+        let _ = Lab.log("p", it_lab_report("Synthetic Lab", "cur-partial", "2025-12-31T09:00:00+01:00", .None, [it_obs("glucose", "glucose", "5.0", "mmol/L", .Some("high"))]))?
+
+        let report = Weekly.review("p", "2025-12-31", zone, "previous_week", "")?
+        assert report.period.week_start == "2025-12-29"
+        assert report.period.week_end_inclusive == "2026-01-04"
+        assert report.period.week_end_exclusive == "2026-01-05"
+        assert report.period.status == "in_progress"
+        assert report.period.elapsed_days == 3u64
+        assert report.period.through == "2025-12-31"
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2025-12-22"
+        assert report.comparison_periods[0].week_end_inclusive == "2025-12-28"
+        assert report.comparison_periods[0].week_end_exclusive == "2025-12-29"
+        assert report.comparison_periods[0].elapsed_days == 3u64
+        assert report.comparison_periods[0].through == "2025-12-24"
+        assert report.errors.is_empty()
+
+        let .Some(weight) = report.weight else { assert false; return }
+        assert weight.days == 2u64 && weight.count == 2u64
+        it_close(weight.average_kg, 79.5)
+        let .Some(avg_kg) = it_metric(report.metrics, "averageKg") else { assert false; return }
+        it_close(avg_kg.current, 79.5)
+        it_close(avg_kg.previous, 80.5)
+        it_close(avg_kg.change, -1.0)
+        assert avg_kg.coverage == 2u64 && avg_kg.sample_size == 2u64
+
+        let .Some(nutrition) = report.nutrition else { assert false; return }
+        assert nutrition.meals == 1u64 && nutrition.days == 1u64 && nutrition.elapsed_days == 3u64
+        it_close(nutrition.average_kcal, 500.0)
+        assert nutrition.calendar_average_kcal.is_none()
+        let .Some(avg_kcal) = it_metric(report.metrics, "averageKcal") else { assert false; return }
+        it_close(avg_kcal.current, 500.0)
+        it_close(avg_kcal.previous, 400.0)
+        it_close(avg_kcal.change, 100.0)
+        it_close(avg_kcal.relative_percent, 25.0)
+
+        let .Some(workouts) = report.workouts else { assert false; return }
+        assert workouts.sessions == 1u64 && workouts.days == 1u64
+        assert workouts.duration_seconds == .Some(1200.0)
+        let .Some(sessions) = it_metric(report.metrics, "sessions") else { assert false; return }
+        it_close(sessions.current, 1.0)
+        it_close(sessions.previous, 1.0)
+        assert sessions.change.is_none()
+        let .Some(duration) = it_metric(report.metrics, "durationSeconds") else { assert false; return }
+        it_close(duration.current, 1200.0)
+        it_close(duration.previous, 600.0)
+        it_close(duration.change, 600.0)
+        it_close(duration.relative_percent, 100.0)
+
+        let .Some(medications) = report.medications else { assert false; return }
+        assert medications.expected == 5u64 && medications.taken == 2u64
+        assert medications.skipped == 1u64 && medications.unlogged == 2u64
+        assert medications.upcoming == 9u64
+        assert medications.upcoming_taken == 1u64 && medications.upcoming_skipped == 1u64 && medications.upcoming_unlogged == 7u64
+        assert medications.adherence_percent == .Some("40.00")
+        assert medications.courses_started.len() == 1u64 && medications.courses_started[0] == "1"
+        assert medications.courses_completed.is_empty()
+        let .Some(reg_a) = it_regimen(medications.regimens, "1") else { assert false; return }
+        assert reg_a.expected == 3u64 && reg_a.taken == 1u64 && reg_a.skipped == 1u64 && reg_a.unlogged == 1u64
+        assert reg_a.upcoming == 4u64 && reg_a.upcoming_taken == 1u64
+        assert reg_a.started_this_week && !reg_a.completed_this_week
+        let .Some(reg_b) = it_regimen(medications.regimens, "2") else { assert false; return }
+        assert reg_b.expected == 2u64 && reg_b.taken == 1u64 && reg_b.unlogged == 1u64
+        assert reg_b.upcoming == 5u64 && reg_b.upcoming_skipped == 1u64
+        let .Some(adherence) = it_metric(report.metrics, "adherence") else { assert false; return }
+        it_close(adherence.current, 50.0)
+        it_close(adherence.previous, 100.0)
+        it_close(adherence.change, -50.0)
+        assert adherence.relative_percent.is_none()
+        assert adherence.common_regimens == 1u64 && adherence.contributing_weeks == 1u64
+        assert adherence.coverage == 2u64 && adherence.sample_size == 1u64
+
+        let .Some(labs) = report.labs else { assert false; return }
+        assert labs.count == 1u64 && labs.observations == 1u64 && labs.flagged == 1u64
+        assert labs.changes.len() == 1u64 && labs.changes[0].difference == "0.2"
+        assert labs.changes[0].previous_date == "2025-12-22"
+
+        assert report.highlights.len() == 6u64
+        assert report.highlights[0].code == "medication_outcomes"
+        assert report.highlights[1].code == "weight_average_change"
+        assert report.highlights[2].code == "workout_duration_change"
+        assert report.highlights[3].code == "nutrition_kcal_change"
+        assert report.highlights[4].code == "nutrition_protein_change"
+        assert report.highlights[5].code == "nutrition_carbs_change"
+    }
+}
+
+test "integration four-week comparison counts contributing weeks and common regimens" {
+    let now_ns = Medication.resolve_local("UTC", "2026-04-06", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-four.db"), core.Meal.Sqlite("/it-four.db"), core.Workout.Sqlite("/it-four.db"), core.Medication.Sqlite("/it-four.db"), core.Lab.Sqlite("/it-four.db"), Weekly.Live(now_ns) } {
+        it_clock_at("UTC", "2026-03-04", "08:00")?
+        let _ = core.weight.Weight.log("p", 71.5)?
+        it_clock_at("UTC", "2026-03-11", "08:00")?
+        let _ = core.weight.Weight.log("p", 71.0)?
+        it_clock_at("UTC", "2026-03-18", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.5)?
+        it_clock_at("UTC", "2026-03-23", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+
+        it_clock_stamp("2026-04-06T12:00:00Z")?
+        let _ = Meal.write("p", "food-base", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Base", 100, 10, 20, 5, .None) })?
+        let _ = Meal.write("p", "meal-mar17", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-17T12:00:00Z", [it_food_item("1", 400)]) })?
+        let _ = Meal.write("p", "meal-mar10", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-10T12:00:00Z", [it_food_item("1", 500)]) })?
+        let _ = Meal.write("p", "meal-mar23", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-23T12:00:00Z", [it_food_item("1", 600)]) })?
+
+        let _ = Workout.write("p", "w-mar5", .Log { workout: it_simple_workout("2026-03-05", "Walk", .Some(1800)) })?
+        let _ = Workout.write("p", "w-mar10", .Log { workout: it_simple_workout("2026-03-10", "Walk", .None) })?
+        let _ = Workout.write("p", "w-mar16", .Log { workout: it_simple_workout("2026-03-16", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "w-mar17", .Log { workout: it_simple_workout("2026-03-17", "Walk", .Some(600)) })?
+        let _ = Workout.write("p", "w-mar23", .Log { workout: it_simple_workout("2026-03-23", "Walk", .Some(1000)) })?
+        let _ = Workout.write("p", "w-mar24", .Log { workout: it_simple_workout("2026-03-24", "Walk", .Some(2000)) })?
+
+        let regimen_a = Medication.set_regimen("p", "reg-a-four", .None, .None, it_med_regimen("Synthetic A", .Medicine, "tablet", ["08:00"], "2026-03-02", .None, "UTC"))?
+        let regimen_b = Medication.set_regimen("p", "reg-b-four", .None, .None, it_med_regimen("Synthetic B", .Supplement, "capsule", ["20:00"], "2026-03-25", .Some("2026-03-28"), "UTC"))?
+        assert regimen_a.id == "1" && regimen_b.id == "2"
+        for day in ["2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05"] {
+            let _ = Medication.record_intake("p", "w3-${day}", .Some("1:${day}:08:00"), .None, "${day}T08:05:00Z", .None)?
+        }
+        for day in ["2026-03-09", "2026-03-10", "2026-03-11", "2026-03-12", "2026-03-13", "2026-03-14", "2026-03-15"] {
+            let _ = Medication.record_intake("p", "w2-${day}", .Some("1:${day}:08:00"), .None, "${day}T08:05:00Z", .None)?
+        }
+        for day in ["2026-03-16", "2026-03-17", "2026-03-18", "2026-03-19", "2026-03-20"] {
+            let _ = Medication.record_intake("p", "w1-${day}", .Some("1:${day}:08:00"), .None, "${day}T08:05:00Z", .None)?
+        }
+        for day in ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28"] {
+            let _ = Medication.record_intake("p", "cur-${day}", .Some("1:${day}:08:00"), .None, "${day}T08:05:00Z", .None)?
+        }
+        let _ = Medication.record_intake("p", "b-25", .Some("2:2026-03-25:20:00"), .None, "2026-03-25T20:05:00Z", .None)?
+        let _ = Medication.skip_dose("p", "b-26", "2:2026-03-26:20:00")?
+        let _ = Medication.record_intake("p", "b-27", .Some("2:2026-03-27:20:00"), .None, "2026-03-27T20:05:00Z", .None)?
+        let _ = Medication.record_intake("p", "b-28", .Some("2:2026-03-28:20:00"), .None, "2026-03-28T20:05:00Z", .None)?
+
+        let report = Weekly.review("p", "2026-03-25", "UTC", "previous_four_weeks", "")?
+        assert report.period.status == "completed"
+        assert report.comparison == "previous_four_weeks"
+        assert report.comparison_periods.len() == 4u64
+        assert report.comparison_periods[0].week_start == "2026-03-16"
+        assert report.comparison_periods[1].week_start == "2026-03-09"
+        assert report.comparison_periods[2].week_start == "2026-03-02"
+        assert report.comparison_periods[3].week_start == "2026-02-23"
+        for i in 0..report.comparison_periods.len() {
+            assert report.comparison_periods[i].elapsed_days == 7u64
+            assert report.comparison_periods[i].status == "completed"
+        }
+        assert report.errors.is_empty()
+
+        let .Some(avg_kg) = it_metric(report.metrics, "averageKg") else { assert false; return }
+        it_close(avg_kg.current, 70.0)
+        it_close(avg_kg.previous, 71.0)
+        it_close(avg_kg.change, -1.0)
+        assert avg_kg.contributing_weeks == 3u64
+        assert avg_kg.coverage == 1u64 && avg_kg.sample_size == 1u64
+
+        let .Some(avg_kcal) = it_metric(report.metrics, "averageKcal") else { assert false; return }
+        it_close(avg_kcal.current, 600.0)
+        it_close(avg_kcal.previous, 450.0)
+        it_close(avg_kcal.change, 150.0)
+        it_close(avg_kcal.relative_percent, 100.0 / 3.0)
+        assert avg_kcal.contributing_weeks == 2u64
+
+        let .Some(sessions) = it_metric(report.metrics, "sessions") else { assert false; return }
+        it_close(sessions.current, 2.0)
+        it_close(sessions.previous, 4.0 / 3.0)
+        it_close(sessions.change, 2.0 / 3.0)
+        it_close(sessions.relative_percent, 50.0)
+        assert sessions.contributing_weeks == 3u64
+        let .Some(duration) = it_metric(report.metrics, "durationSeconds") else { assert false; return }
+        it_close(duration.current, 3000.0)
+        it_close(duration.previous, 1500.0)
+        it_close(duration.change, 1500.0)
+        it_close(duration.relative_percent, 100.0)
+        assert duration.contributing_weeks == 2u64
+        assert duration.coverage == 2u64 && duration.sample_size == 2u64
+
+        let .Some(adherence) = it_metric(report.metrics, "adherence") else { assert false; return }
+        it_close(adherence.current, 600.0 / 7.0)
+        it_close(adherence.previous, (500.0 / 7.0 + 100.0 + 400.0 / 7.0) / 3.0)
+        it_close(adherence.change, 600.0 / 7.0 - (500.0 / 7.0 + 100.0 + 400.0 / 7.0) / 3.0)
+        assert adherence.relative_percent.is_none()
+        assert adherence.contributing_weeks == 3u64
+        assert adherence.common_regimens == 1u64
+        assert adherence.coverage == 7u64 && adherence.sample_size == 6u64
+
+        let .Some(medication_highlight) = it_highlight(report.highlights, "medication_outcomes") else { assert false; return }
+        assert medication_highlight.contributing_weeks == 3u64
+        assert report.trend.len() == 8u64
+        assert report.trend[4].week_start == "2026-03-02" && report.trend[4].average_kg == .Some(71.5)
+        assert report.trend[5].week_start == "2026-03-09" && report.trend[5].average_kg == .Some(71.0)
+        assert report.trend[6].week_start == "2026-03-16" && report.trend[6].average_kg == .Some(70.5)
+        assert report.trend[7].week_start == "2026-03-23" && report.trend[7].average_kg == .Some(70.0)
+    }
+}
+
+test "integration selected_week comparison normalizes a manual date" {
+    let zone = "Europe/Budapest"
+    let now_ns = Medication.resolve_local(zone, "2026-04-06", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-selected.db"), core.Meal.Sqlite("/it-selected.db"), core.Workout.Sqlite("/it-selected.db"), core.Medication.Sqlite("/it-selected.db"), core.Lab.Sqlite("/it-selected.db"), Weekly.Live(now_ns) } {
+        it_clock_at(zone, "2026-03-11", "08:00")?
+        let _ = core.weight.Weight.log("p", 75.0)?
+        it_clock_at(zone, "2026-03-18", "08:00")?
+        let _ = core.weight.Weight.log("p", 65.0)?
+        it_clock_at(zone, "2026-03-23", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+
+        it_clock_at(zone, "2026-04-06", "12:00")?
+        let _ = Meal.write("p", "food-base", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Base", 100, 10, 20, 5, .None) })?
+        let _ = Meal.write("p", "meal-mar10", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-10T12:00:00+01:00", [it_food_item("1", 500)]) })?
+        let _ = Meal.write("p", "meal-mar18", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-18T12:00:00+01:00", [it_food_item("1", 900)]) })?
+        let _ = Meal.write("p", "meal-mar23", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-23T12:00:00+01:00", [it_food_item("1", 300)]) })?
+
+        let _ = Workout.write("p", "w-mar10", .Log { workout: it_simple_workout("2026-03-10", "Walk", .Some(500)) })?
+        let _ = Workout.write("p", "w-mar11", .Log { workout: it_simple_workout("2026-03-11", "Walk", .Some(500)) })?
+        let _ = Workout.write("p", "w-mar16", .Log { workout: it_simple_workout("2026-03-16", "Walk", .Some(100)) })?
+        let _ = Workout.write("p", "w-mar17", .Log { workout: it_simple_workout("2026-03-17", "Walk", .Some(100)) })?
+        let _ = Workout.write("p", "w-mar18", .Log { workout: it_simple_workout("2026-03-18", "Walk", .Some(100)) })?
+        let _ = Workout.write("p", "w-mar23", .Log { workout: it_simple_workout("2026-03-23", "Walk", .Some(1000)) })?
+
+        let report = Weekly.review("p", "2026-03-23", zone, "selected_week", "2026-03-11")?
+        assert report.comparison == "selected_week"
+        assert report.comparison_periods.len() == 1u64
+        assert report.comparison_periods[0].week_start == "2026-03-09"
+        assert report.comparison_periods[0].week_end_inclusive == "2026-03-15"
+        assert report.comparison_periods[0].week_end_exclusive == "2026-03-16"
+        assert report.comparison_periods[0].status == "completed"
+        assert report.comparison_periods[0].elapsed_days == 7u64
+        assert report.comparison_periods[0].through == "2026-03-15"
+        assert report.errors.is_empty()
+
+        let .Some(avg_kg) = it_metric(report.metrics, "averageKg") else { assert false; return }
+        it_close(avg_kg.current, 70.0)
+        it_close(avg_kg.previous, 75.0)
+        it_close(avg_kg.change, -5.0)
+        let .Some(avg_kcal) = it_metric(report.metrics, "averageKcal") else { assert false; return }
+        it_close(avg_kcal.current, 300.0)
+        it_close(avg_kcal.previous, 500.0)
+        it_close(avg_kcal.change, -200.0)
+        it_close(avg_kcal.relative_percent, -40.0)
+        let .Some(sessions) = it_metric(report.metrics, "sessions") else { assert false; return }
+        it_close(sessions.current, 1.0)
+        it_close(sessions.previous, 2.0)
+        it_close(sessions.change, -1.0)
+        it_close(sessions.relative_percent, -50.0)
+
+        assert (try Weekly.review("p", "2026-03-23", zone, "selected_week", "")) is .Err(.InvalidComparison)
+        assert (try Weekly.review("p", "2026-03-23", zone, "selected_week", "2026-02-30")) is .Err(.InvalidDate)
+    }
+}
+
+test "integration corrections and retractions recompute sqlite weekly views" {
+    let now_ns = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-corrections.db"), core.Meal.Sqlite("/it-corrections.db"), core.Workout.Sqlite("/it-corrections.db"), core.Medication.Sqlite("/it-corrections.db"), core.Lab.Sqlite("/it-corrections.db"), Weekly.Live(now_ns) } {
+        it_clock_at("UTC", "2026-03-23", "08:00")?
+        let first_weight = core.weight.Weight.log("p", 80.0)?
+        it_clock_at("UTC", "2026-03-25", "08:00")?
+        let second_weight = core.weight.Weight.log("p", 82.0)?
+        let corrected_weight = core.weight.Weight.adjust("p", first_weight.id, 78.0)?
+        assert corrected_weight.id == first_weight.id && corrected_weight.logged_at_ms == first_weight.logged_at_ms
+
+        it_clock_at("UTC", "2026-03-30", "12:00")?
+        let _ = Meal.write("p", "food-base", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Base", 200, 10, 20, 10, .None) })?
+        let meal_one = Meal.write("p", "meal-one", .Log { previous: .None, entry: it_meal(.Breakfast, "2026-03-23T08:30:00Z", [it_food_item("1", 100)]) })?
+        let meal_one_id = it_meal_id(meal_one)
+        let meal_two = Meal.write("p", "meal-two", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-25T12:00:00Z", [it_food_item("1", 200)]) })?
+        let meal_two_id = it_meal_id(meal_two)
+        let _ = Meal.write("p", "meal-retract-one", .Archive { stream: .Diary, previous: Meal.Version { id: meal_one_id, revision: 1 } })?
+        let after_meal_retract = Weekly.review("p", "2026-03-25", "UTC", "previous_week", "")?
+        let .Some(nutrition_after_retract) = after_meal_retract.nutrition else { assert false; return }
+        assert nutrition_after_retract.meals == 1u64 && nutrition_after_retract.days == 1u64
+        it_close(nutrition_after_retract.average_kcal, 400.0)
+        let _ = Meal.write("p", "meal-relog-one", .Log { previous: .None, entry: it_meal(.Breakfast, "2026-03-23T08:30:00Z", [it_food_item("1", 300)]) })?
+        let _ = Meal.write("p", "meal-retract-two", .Archive { stream: .Diary, previous: Meal.Version { id: meal_two_id, revision: 1 } })?
+
+        let work_one = Workout.write("p", "w-one", .Log { workout: it_simple_workout("2026-03-23", "Squat", .Some(600)) })?
+        let work_two = Workout.write("p", "w-two", .Log { workout: it_simple_workout("2026-03-26", "Walk", .Some(300)) })?
+        assert work_one.id == "1" && work_two.id == "2"
+        let _ = Workout.write("p", "w-fix-one", .Correct { id: "1", revision: 1, workout: it_simple_workout("2026-03-25", "Squat", .Some(1200)), reason: .Some("moved") })?
+        let _ = Workout.write("p", "w-retract-two", .Retract { id: "2", revision: 1, reason: .Some("duplicate") })?
+
+        let _ = Medication.set_regimen("p", "reg-fix", .None, .None, it_med_regimen("Synthetic A", .Medicine, "tablet", ["08:00"], "2026-03-23", .None, "UTC"))?
+        let med_mon = Medication.record_intake("p", "med-mon", .Some("1:2026-03-23:08:00"), .None, "2026-03-23T08:05:00Z", .None)?
+        let med_tue = Medication.record_intake("p", "med-tue", .Some("1:2026-03-24:08:00"), .None, "2026-03-24T08:05:00Z", .None)?
+        let _ = Medication.correct_record("p", "fix-mon", med_mon.id, med_mon.revision, .Some("entered in error"), .None)?
+        let _ = Medication.correct_record("p", "fix-tue", med_tue.id, med_tue.revision, .Some("skipped"), .Some(Medication.Replacement { state: "skipped", occurred_at: .None, dose: .None }))?
+
+        let _ = Lab.log("p", it_lab_report("Synthetic Lab", "prior-fix", "2026-02-10T08:00:00Z", .None, [it_obs("glucose", "glucose", "5.0", "mmol/L", .None)]))?
+        let lab_report = it_lab_report("Synthetic Lab", "cur-fix", "2026-03-26T09:00:00Z", .Some("doc-fix"), [it_obs("glucose", "glucose", "5.4", "mmol/L", .Some("high"))])
+        let lab_receipt = Lab.log("p", lab_report)?
+        let _ = Lab.adjust("p", lab_receipt.report_id, 1, it_obs("glucose", "glucose", "5.8", "mmol/L", .Some("high")), "fix")?
+        let adjusted = Weekly.review("p", "2026-03-25", "UTC", "previous_week", "")?
+        let .Some(labs_adjusted) = adjusted.labs else { assert false; return }
+        assert labs_adjusted.count == 1u64 && labs_adjusted.observations == 1u64 && labs_adjusted.flagged == 1u64
+        assert labs_adjusted.reports[0].revision == 2i64
+        assert labs_adjusted.changes.len() == 1u64
+        assert labs_adjusted.changes[0].current_amount == "5.8" && labs_adjusted.changes[0].difference == "0.8"
+        let _ = Lab.retract("p", lab_receipt.report_id, 2, "withdrawn")?
+
+        let report = Weekly.review("p", "2026-03-25", "UTC", "previous_week", "")?
+        assert report.errors.is_empty()
+        let .Some(weight) = report.weight else { assert false; return }
+        assert weight.count == 2u64 && weight.days == 2u64
+        assert weight.average_kg == .Some(80.0)
+        let .Some(first) = weight.first else { assert false; return }
+        let .Some(last) = weight.last else { assert false; return }
+        assert first.id == first_weight.id && first.kg == 78.0
+        assert last.id == second_weight.id && last.kg == 82.0
+        assert weight.change_kg == .Some(4.0)
+        let .Some(latest) = core.weight.Weight.getLatest("p")? else { assert false; return }
+        assert latest.id == second_weight.id && latest.kg == 82.0
+
+        let .Some(nutrition) = report.nutrition else { assert false; return }
+        assert nutrition.meals == 1u64 && nutrition.days == 1u64
+        it_close(nutrition.average_kcal, 600.0)
+        assert nutrition.refs.len() == 1u64 && nutrition.refs[0].date == "2026-03-23"
+        assert nutrition.frequencies.len() == 1u64 && nutrition.frequencies[0].meals == 1u64
+
+        let .Some(workouts) = report.workouts else { assert false; return }
+        assert workouts.sessions == 1u64 && workouts.days == 1u64
+        assert workouts.duration_seconds == .Some(1200.0)
+        assert workouts.timeline.len() == 1u64 && workouts.timeline[0].date == "2026-03-25"
+        assert workouts.refs.len() == 1u64 && workouts.refs[0].id == "1" && workouts.refs[0].revision == 2i64
+        assert workouts.daily[0].date == "2026-03-23" && workouts.daily[0].sessions == 0u64
+        assert workouts.daily[2].date == "2026-03-25" && workouts.daily[2].sessions == 1u64
+        assert workouts.daily[3].date == "2026-03-26" && workouts.daily[3].sessions == 0u64
+
+        let .Some(medications) = report.medications else { assert false; return }
+        assert medications.expected == 7u64 && medications.taken == 0u64
+        assert medications.skipped == 1u64 && medications.unlogged == 6u64
+        it_close(medications.adherence, 0.0)
+        assert medications.adherence_percent == .Some("0.00")
+        let .Some(reg_a) = it_regimen(medications.regimens, "1") else { assert false; return }
+        assert reg_a.expected == 7u64 && reg_a.taken == 0u64 && reg_a.skipped == 1u64 && reg_a.unlogged == 6u64
+
+        let .Some(labs) = report.labs else { assert false; return }
+        assert labs.count == 0u64 && labs.observations == 0u64 && labs.flagged == 0u64
+        assert labs.reports.is_empty() && labs.changes.is_empty()
+    }
+}
+
+test "integration profiles are isolated across all sqlite domains" {
+    let now_ns = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-isolation.db"), core.Meal.Sqlite("/it-isolation.db"), core.Workout.Sqlite("/it-isolation.db"), core.Medication.Sqlite("/it-isolation.db"), core.Lab.Sqlite("/it-isolation.db"), Weekly.Live(now_ns) } {
+        it_clock_at("UTC", "2026-03-23", "08:00")?
+        let _ = core.weight.Weight.log("a", 70.0)?
+        let _ = core.weight.Weight.log("b", 95.0)?
+        it_clock_at("UTC", "2026-03-30", "12:00")?
+        let ingredient_a = it_ingredient("Synthetic A Food", 100, 10, 20, 5, .None)
+        let ingredient_b = it_ingredient("Synthetic B Food", 100, 10, 20, 5, .None)
+        let food_a = Meal.write("a", "a-food", .Ingredient { previous: .None, ingredient: ingredient_a })?
+        let food_a_id = it_ingredient_id(food_a)
+        let food_b = Meal.write("b", "b-food", .Ingredient { previous: .None, ingredient: ingredient_b })?
+        let food_b_id = it_ingredient_id(food_b)
+        let _ = Meal.write("a", "a-meal", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-23T12:00:00Z", [it_food_item(food_a_id, 100)]) })?
+        let _ = Meal.write("b", "b-meal", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-23T12:00:00Z", [it_food_item(food_b_id, 500)]) })?
+        let _ = Workout.write("a", "a-w", .Log { workout: it_simple_workout("2026-03-23", "Squat", .Some(600)) })?
+        let _ = Workout.write("b", "b-w1", .Log { workout: it_simple_workout("2026-03-23", "Walk", .Some(300)) })?
+        let _ = Workout.write("b", "b-w2", .Log { workout: it_simple_workout("2026-03-24", "Run", .Some(300)) })?
+        let reg_a = Medication.set_regimen("a", "a-reg", .None, .None, it_med_regimen("Synthetic A Med", .Medicine, "tablet", ["08:00"], "2026-03-23", .None, "UTC"))?
+        let _ = Medication.set_regimen("b", "b-reg", .None, .None, it_med_regimen("Synthetic B Med", .Supplement, "capsule", ["09:00"], "2026-03-23", .None, "UTC"))?
+        assert reg_a.id == "1"
+        let _ = Medication.record_intake("a", "a-take", .Some("1:2026-03-23:08:00"), .None, "2026-03-23T08:05:00Z", .None)?
+        let _ = Lab.log("a", it_lab_report("Synthetic Lab", "r-a", "2026-03-26T09:00:00Z", .None, [it_obs("glucose", "glucose", "5.0", "mmol/L", .None)]))?
+        let _ = Lab.log("b", it_lab_report("Synthetic Lab", "r-b", "2026-03-26T09:00:00Z", .None, [it_obs("glucose", "glucose", "9.0", "mmol/L", .None)]))?
+
+        let report_a = Weekly.review("a", "2026-03-25", "UTC", "previous_week", "")?
+        let report_b = Weekly.review("b", "2026-03-25", "UTC", "previous_week", "")?
+        let report_c = Weekly.review("c", "2026-03-25", "UTC", "previous_week", "")?
+
+        let .Some(weight_a) = report_a.weight else { assert false; return }
+        let .Some(weight_b) = report_b.weight else { assert false; return }
+        let .Some(weight_c) = report_c.weight else { assert false; return }
+        assert weight_a.count == 1u64 && weight_a.average_kg == .Some(70.0)
+        assert weight_b.count == 1u64 && weight_b.average_kg == .Some(95.0)
+        assert weight_c.count == 0u64 && weight_c.average_kg.is_none()
+
+        let .Some(nutrition_a) = report_a.nutrition else { assert false; return }
+        let .Some(nutrition_b) = report_b.nutrition else { assert false; return }
+        let .Some(nutrition_c) = report_c.nutrition else { assert false; return }
+        assert nutrition_a.meals == 1u64 && nutrition_a.days == 1u64
+        it_close(nutrition_a.average_kcal, 100.0)
+        assert nutrition_b.meals == 1u64 && nutrition_b.days == 1u64
+        it_close(nutrition_b.average_kcal, 500.0)
+        assert nutrition_c.meals == 0u64 && nutrition_c.days == 0u64 && nutrition_c.average_kcal.is_none()
+
+        let .Some(workouts_a) = report_a.workouts else { assert false; return }
+        let .Some(workouts_b) = report_b.workouts else { assert false; return }
+        let .Some(workouts_c) = report_c.workouts else { assert false; return }
+        assert workouts_a.sessions == 1u64 && workouts_a.duration_seconds == .Some(600.0)
+        assert workouts_b.sessions == 2u64 && workouts_b.duration_seconds == .Some(600.0)
+        it_close(workouts_b.average_duration_seconds, 300.0)
+        assert workouts_c.sessions == 0u64 && workouts_c.duration_seconds.is_none()
+
+        let .Some(medications_a) = report_a.medications else { assert false; return }
+        let .Some(medications_b) = report_b.medications else { assert false; return }
+        let .Some(medications_c) = report_c.medications else { assert false; return }
+        assert medications_a.expected == 7u64 && medications_a.taken == 1u64 && medications_a.unlogged == 6u64
+        assert medications_b.expected == 7u64 && medications_b.taken == 0u64 && medications_b.unlogged == 7u64
+        assert medications_c.expected == 0u64 && medications_c.taken == 0u64 && medications_c.regimens.is_empty()
+        assert medications_c.adherence.is_none() && medications_c.adherence_percent.is_none()
+
+        let .Some(labs_a) = report_a.labs else { assert false; return }
+        let .Some(labs_b) = report_b.labs else { assert false; return }
+        let .Some(labs_c) = report_c.labs else { assert false; return }
+        assert labs_a.count == 1u64 && labs_b.count == 1u64 && labs_c.count == 0u64
+        match labs_a.reports[0].observations[0].value.clone() {
+            .Quantity { amount, .. } => assert amount == "5.0"
+            _ => assert false
+        }
+        match labs_b.reports[0].observations[0].value.clone() {
+            .Quantity { amount, .. } => assert amount == "9.0"
+            _ => assert false
+        }
+        assert labs_c.reports.is_empty() && labs_c.changes.is_empty()
+        assert report_a.errors.is_empty() && report_b.errors.is_empty() && report_c.errors.is_empty()
+        assert report_c.highlights.is_empty()
+    }
+}
+
+test "integration partial medication failure keeps other sqlite domains available" {
+    let now_ns = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Test, core.weight.Sqlite("/it-failure.db"), core.Meal.Sqlite("/it-failure.db"), core.Workout.Sqlite("/it-failure.db"), core.Medication.Sqlite("/it-failure.db"), core.Lab.Sqlite("/it-failure.db"), Weekly.Live(now_ns) } {
+        it_clock_at("UTC", "2026-03-23", "08:00")?
+        let _ = core.weight.Weight.log("p", 70.0)?
+        it_clock_at("UTC", "2026-03-30", "12:00")?
+        let _ = Meal.write("p", "food-base", .Ingredient { previous: .None, ingredient: it_ingredient("Synthetic Base", 100, 10, 20, 5, .None) })?
+        let _ = Meal.write("p", "meal-one", .Log { previous: .None, entry: it_meal(.Lunch, "2026-03-25T12:00:00Z", [it_food_item("1", 200)]) })?
+        let _ = Workout.write("p", "w-one", .Log { workout: it_simple_workout("2026-03-25", "Walk", .Some(600)) })?
+        let _ = Lab.log("p", it_lab_report("Synthetic Lab", "r-one", "2026-03-26T09:00:00Z", .None, [it_obs("glucose", "glucose", "5.0", "mmol/L", .None)]))?
+        let times: Vec<str> = ["01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"]
+        for i in 0..36i64 {
+            let name = "Regimen ${i + 1i64}"
+            let _ = Medication.set_regimen("p", "many-${i}", .None, .None, it_med_regimen(name, .Medicine, "tablet", times, "2026-03-23", .None, "UTC"))?
+        }
+
+        let report = Weekly.review("p", "2026-03-25", "UTC", "previous_week", "")?
+        assert report.errors.len() == 1u64
+        assert report.errors[0] == "medication.TooLarge"
+        assert report.medications.is_none()
+        let .Some(weight) = report.weight else { assert false; return }
+        assert weight.count == 1u64 && weight.average_kg == .Some(70.0)
+        let .Some(nutrition) = report.nutrition else { assert false; return }
+        assert nutrition.meals == 1u64
+        it_close(nutrition.average_kcal, 200.0)
+        let .Some(workouts) = report.workouts else { assert false; return }
+        assert workouts.sessions == 1u64 && workouts.duration_seconds == .Some(600.0)
+        let .Some(labs) = report.labs else { assert false; return }
+        assert labs.count == 1u64 && labs.observations == 1u64
+
+        let .Some(adherence) = it_metric(report.metrics, "adherence") else { assert false; return }
+        assert adherence.current.is_none() && adherence.previous.is_none() && adherence.change.is_none()
+        assert adherence.reason == .Some("unavailable")
+        let .Some(avg_kg) = it_metric(report.metrics, "averageKg") else { assert false; return }
+        it_close(avg_kg.current, 70.0)
+        assert avg_kg.previous.is_none() && avg_kg.change.is_none()
+        assert avg_kg.reason == .Some("no_comparable_baseline")
+    }
+}

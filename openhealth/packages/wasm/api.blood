@@ -157,6 +157,16 @@ priv fn workout_error_name(error: core.Workout.Error) -> str {
     }
 }
 
+priv fn weekly_error_name(error: core.Weekly.Error) -> str {
+    match error {
+        .InvalidDate => "InvalidDate"
+        .InvalidComparison => "InvalidComparison"
+        .InvalidTimeZone => "InvalidTimeZone"
+        .InvalidPerson => "InvalidPerson"
+        .Storage => "Storage"
+    }
+}
+
 priv fn medication_error_name(error: core.Medication.Error) -> str {
     match error {
         .InvalidInput => "InvalidInput"

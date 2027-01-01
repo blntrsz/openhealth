@@ -1,0 +1,396 @@
+namespace core
+
+priv fn wst_dose(amount: i64) -> Medication.Dose {
+    Medication.Dose { amount: decimal.Decimal.from_i64(amount), unit: "tablet" }
+}
+
+priv fn wst_regimen(name: str, times: Vec<str>, starts: str, ends: Option<str>, zone: str) -> Medication.Regimen {
+    Medication.Regimen {
+        name: name.clone(),
+        category: .Medicine,
+        strength: .Some("500 mg"),
+        source: .Prescribed,
+        dose: wst_dose(1),
+        schedule: .Daily { times: times.clone() },
+        starts_on: starts.clone(),
+        ends_on: ends.clone(),
+        time_zone: zone.clone(),
+    }
+}
+
+priv fn wst_standalone(name: str) -> Medication.StandaloneIntake {
+    Medication.StandaloneIntake {
+        name: name.clone(),
+        category: .Supplement,
+        strength: .Some("1000 IU"),
+        source: .SelfDirected,
+        dose: wst_dose(1),
+    }
+}
+
+priv fn wst_clock(stamp: str) needs { std.sys.Clock.TestControl } fails { Medication.Error } {
+    let ns = Medication.validate_time(stamp)?
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.nanos(ns.to_u64()))
+}
+
+test "weekly sql paginates snapshot outcomes and standalone with exclusions" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/weekly_sql_pages.db") } {
+        wst_clock("2026-03-23T06:00:00Z")?
+        let ids: Vec<str> = []
+        for i in 0..36i64 {
+            let id = "${i + 1i64}"
+            let reg = wst_regimen("R ${id}", ["08:00"], "2026-03-23", .None, "UTC")
+            let rec = Medication.set_regimen("p", "reg-${id}", .None, .None, reg)?
+            assert rec.id == id
+            ids.push(rec.id.clone())
+        }
+        for i in 0..36u64 {
+            let occ = Medication.occurrence_id(ids[i], "2026-03-23", "08:00")
+            let taken = Medication.record_intake("p", "take-${i}", .Some(occ), .None,
+                "2026-03-23T08:05:00Z", .None)?
+            assert taken.state == "taken"
+        }
+        for i in 0..36i64 {
+            let _ = Medication.record_intake("p", "stand-${i}", .None, .None,
+                "2026-03-25T10:00:00Z", .Some(wst_standalone("S ${i}")))?
+        }
+        let _ = Medication.record_intake("p", "stand-before", .None, .None,
+            "2026-03-22T23:00:00Z", .Some(wst_standalone("Before")))?;
+        let _ = Medication.record_intake("p", "stand-after", .None, .None,
+            "2026-03-30T00:00:00Z", .Some(wst_standalone("After")))?;
+        let qreg = Medication.set_regimen("q", "q-reg", .None, .None,
+            wst_regimen("Q", ["08:00"], "2026-03-23", .None, "UTC"))?
+        let qid = qreg.id.clone()
+        let qocc = Medication.occurrence_id(qid, "2026-03-23", "08:00")
+        let _ = Medication.record_intake("q", "q-take", .Some(qocc), .None,
+            "2026-03-23T08:05:00Z", .None)?
+        let _ = Medication.record_intake("q", "q-stand", .None, .None,
+            "2026-03-25T10:00:00Z", .Some(wst_standalone("Q Stand")))?;
+
+        let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+        let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+        let result = Medication.weekly("p", window)?
+        assert result.expected == 252u64
+        assert result.taken == 36u64
+        assert result.skipped == 0u64
+        assert result.unlogged == 216u64
+        assert result.regimens.len() == 36u64
+        assert result.regimens[0].id == "1"
+        assert result.regimens[35].id == "36"
+        assert result.standalone.len() == 36u64
+        for item in result.standalone {
+            assert item.date == "2026-03-25"
+            assert item.name != "Before"
+            assert item.name != "After"
+            assert item.name != "Q Stand"
+        }
+        let other = Medication.weekly("q", window)?
+        assert other.expected == 7u64
+        assert other.taken == 1u64
+        assert other.unlogged == 6u64
+        assert other.regimens.len() == 1u64
+        assert other.regimens[0].id == qid
+        assert other.standalone.len() == 1u64
+        assert other.standalone[0].name == "Q Stand"
+    }
+}
+
+test "weekly sql preserves boundary revisions zones and early outcomes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/weekly_sql_bounds.db") } {
+        wst_clock("2026-03-20T12:00:00Z")?
+        let original = wst_regimen("V1", ["08:00"], "2026-03-20", .None, "UTC")
+        let first = Medication.set_regimen("p", "rev1", .None, .None, original)?
+        let rid = first.id.clone()
+
+        wst_clock("2026-03-23T12:00:00Z")?
+        let start_rev = wst_regimen("V2", ["09:00"], "2026-03-20", .None, "UTC")
+        let _ = Medication.set_regimen("p", "rev2", .Some(rid.clone()), .Some(1i64), start_rev)?
+        let ny = wst_regimen("NY", ["23:30"], "2026-03-23", .None, "America/New_York")
+        let ny_rec = Medication.set_regimen("p", "ny", .None, .None, ny)?
+        let ny_id = ny_rec.id.clone()
+
+        wst_clock("2026-03-29T12:00:00Z")?
+        let sunday_rev = wst_regimen("V3", ["10:00"], "2026-03-20", .None, "UTC")
+        let _ = Medication.set_regimen("p", "rev3", .Some(rid.clone()), .Some(2i64), sunday_rev)?
+
+        wst_clock("2026-03-30T12:00:00Z")?
+        let after_rev = wst_regimen("V4", ["11:00"], "2026-03-20", .None, "UTC")
+        let _ = Medication.set_regimen("p", "rev4", .Some(rid.clone()), .Some(3i64), after_rev)?
+
+        wst_clock("2026-03-25T12:00:00Z")?
+        let mon = Medication.occurrence_id(rid, "2026-03-23", "09:00")
+        let _ = Medication.record_intake("p", "mon", .Some(mon), .None,
+            "2026-03-23T09:05:00Z", .None)?
+        let tue = Medication.occurrence_id(rid, "2026-03-24", "09:00")
+        let _ = Medication.skip_dose("p", "tue", tue)?
+        let sun = Medication.occurrence_id(rid, "2026-03-29", "10:00")
+        let _ = Medication.record_intake("p", "sun-early", .Some(sun), .None,
+            "2026-03-25T08:30:00Z", .None)?
+        let ny_mon = Medication.occurrence_id(ny_id, "2026-03-23", "23:30")
+        let _ = Medication.record_intake("p", "ny-mon", .Some(ny_mon), .None,
+            "2026-03-24T03:35:00Z", .None)?
+        let ny_sun = Medication.occurrence_id(ny_id, "2026-03-29", "23:30")
+        let _ = Medication.record_intake("p", "ny-sun", .Some(ny_sun), .None,
+            "2026-03-30T03:35:00Z", .None)?
+
+        let now_ns = Medication.validate_time("2026-03-25T12:00:00Z")?
+        let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+        assert window.start == "2026-03-23"
+        assert window.sunday == "2026-03-29"
+        assert window.elapsed == 3u64
+        let result = Medication.weekly("p", window)?
+        assert result.expected == 5u64
+        assert result.taken == 2u64
+        assert result.skipped == 1u64
+        assert result.unlogged == 2u64
+        assert result.upcoming == 9u64
+        assert result.upcoming_taken == 2u64
+        assert result.upcoming_skipped == 0u64
+        assert result.upcoming_unlogged == 7u64
+        assert result.regimens.len() == 2u64
+        let row = result.regimens[0]
+        assert row.id == rid
+        assert row.revision == 2i64
+        assert row.name == "V2"
+        assert row.time_zone == "UTC"
+        assert row.starts_on == "2026-03-20"
+        assert row.expected == 3u64
+        assert row.taken == 1u64
+        assert row.skipped == 1u64
+        assert row.unlogged == 1u64
+        assert row.upcoming == 4u64
+        assert row.upcoming_taken == 1u64
+        let ny_row = result.regimens[1]
+        assert ny_row.id == ny_id
+        assert ny_row.revision == 1i64
+        assert ny_row.name == "NY"
+        assert ny_row.time_zone == "America/New_York"
+        assert ny_row.starts_on == "2026-03-23"
+        assert ny_row.expected == 2u64
+        assert ny_row.taken == 1u64
+        assert ny_row.skipped == 0u64
+        assert ny_row.unlogged == 1u64
+        assert ny_row.upcoming == 5u64
+        assert ny_row.upcoming_taken == 1u64
+        assert ny_row.started_this_week
+        assert result.courses_started.len() == 1u64
+        assert result.courses_started[0] == ny_id
+    }
+}
+
+test "weekly sql applies corrections retractions standalone week bounds and isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/weekly_sql_corr.db") } {
+        wst_clock("2026-03-23T06:00:00Z")?
+        let reg = wst_regimen("A", ["08:00"], "2026-03-23", .Some("2026-03-29"), "UTC")
+        let created = Medication.set_regimen("p", "reg", .None, .None, reg)?
+        let rid = created.id.clone()
+        let mon_occ = Medication.occurrence_id(rid, "2026-03-23", "08:00")
+        let mon = Medication.record_intake("p", "mon", .Some(mon_occ), .None,
+            "2026-03-23T08:05:00Z", .None)?
+        let tue_occ = Medication.occurrence_id(rid, "2026-03-24", "08:00")
+        let tue = Medication.skip_dose("p", "tue", tue_occ)?
+        let wed_occ = Medication.occurrence_id(rid, "2026-03-25", "08:00")
+        let wed = Medication.record_intake("p", "wed", .Some(wed_occ), .None,
+            "2026-03-25T08:05:00Z", .None)?
+
+        wst_clock("2026-04-02T12:00:00Z")?
+        let _ = Medication.correct_record("p", "mon-skip", mon.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement { state: "skipped", occurred_at: .None, dose: .None }))?
+        let _ = Medication.correct_record("p", "tue-retract", tue.id, 1i64,
+            .Some("synthetic correction"), .None)?
+        let _ = Medication.correct_record("p", "wed-dose", wed.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement {
+                state: "taken",
+                occurred_at: .Some("2026-03-25T09:30:00Z"),
+                dose: .Some(wst_dose(2)),
+            }))?
+
+        let s_in = Medication.record_intake("p", "s-in", .None, .None,
+            "2026-03-24T09:00:00Z", .Some(wst_standalone("Moved In Week")))?;
+        let _ = Medication.correct_record("p", "s-in-move", s_in.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement {
+                state: "taken",
+                occurred_at: .Some("2026-03-26T09:00:00Z"),
+                dose: .Some(wst_dose(2)),
+            }))?;
+        let s_move_in = Medication.record_intake("p", "s-move-in", .None, .None,
+            "2026-03-22T09:00:00Z", .Some(wst_standalone("Entered Week")))?;
+        let _ = Medication.correct_record("p", "s-move-in-do", s_move_in.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement {
+                state: "taken",
+                occurred_at: .Some("2026-03-25T09:00:00Z"),
+                dose: .Some(wst_dose(3)),
+            }))?;
+        let s_move_out = Medication.record_intake("p", "s-move-out", .None, .None,
+            "2026-03-24T09:00:00Z", .Some(wst_standalone("Left Week")))?;
+        let _ = Medication.correct_record("p", "s-move-out-do", s_move_out.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement {
+                state: "taken",
+                occurred_at: .Some("2026-03-30T09:00:00Z"),
+                dose: .Some(wst_dose(1)),
+            }))?;
+        let s_retract = Medication.record_intake("p", "s-retract", .None, .None,
+            "2026-03-25T09:00:00Z", .Some(wst_standalone("Retracted")))?;
+        let _ = Medication.correct_record("p", "s-retract-do", s_retract.id, 1i64,
+            .Some("synthetic correction"), .None)?;
+        let _ = Medication.record_intake("p", "s-after", .None, .None,
+            "2026-03-30T09:00:00Z", .Some(wst_standalone("After")))?;
+        let _ = Medication.record_intake("p", "s-before", .None, .None,
+            "2026-03-22T09:00:00Z", .Some(wst_standalone("Before")))?;
+        let _ = Medication.record_intake("q", "q-stand", .None, .None,
+            "2026-03-25T09:00:00Z", .Some(wst_standalone("Other Profile")))?;
+
+        let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+        let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+        let result = Medication.weekly("p", window)?
+        assert result.expected == 7u64
+        assert result.taken == 1u64
+        assert result.skipped == 1u64
+        assert result.unlogged == 5u64
+        assert result.regimens.len() == 1u64
+        assert result.regimens[0].taken == 1u64
+        assert result.regimens[0].skipped == 1u64
+        assert result.regimens[0].unlogged == 5u64
+        assert result.standalone.len() == 2u64
+        assert result.standalone[0].date == "2026-03-25"
+        assert result.standalone[0].name == "Entered Week"
+        assert result.standalone[0].dose.amount == decimal.Decimal.from_i64(3)
+        assert result.standalone[1].date == "2026-03-26"
+        assert result.standalone[1].name == "Moved In Week"
+        assert result.standalone[1].revision == 2i64
+        assert result.standalone[1].dose.amount == decimal.Decimal.from_i64(2)
+        let other = Medication.weekly("q", window)?
+        assert other.expected == 0u64
+        assert other.regimens.is_empty()
+        assert other.standalone.len() == 1u64
+        assert other.standalone[0].name == "Other Profile"
+    }
+}
+
+test "weekly sql includes earlier course outcomes for progress" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/weekly_sql_progress.db") } {
+        wst_clock("2026-03-01T06:00:00Z")?
+        let reg = wst_regimen("Course", ["08:00"], "2026-03-01", .None, "UTC")
+        let created = Medication.set_regimen("p", "course", .None, .None, reg)?
+        let rid = created.id.clone()
+        wst_clock("2026-03-25T12:00:00Z")?
+        let mar1 = Medication.occurrence_id(rid, "2026-03-01", "08:00")
+        let _ = Medication.record_intake("p", "mar1", .Some(mar1), .None,
+            "2026-03-01T08:05:00Z", .None)?
+        let mar2 = Medication.occurrence_id(rid, "2026-03-02", "08:00")
+        let _ = Medication.skip_dose("p", "mar2", mar2)?
+        let mar23 = Medication.occurrence_id(rid, "2026-03-23", "08:00")
+        let _ = Medication.record_intake("p", "mar23", .Some(mar23), .None,
+            "2026-03-23T08:05:00Z", .None)?
+        let mar24 = Medication.occurrence_id(rid, "2026-03-24", "08:00")
+        let _ = Medication.skip_dose("p", "mar24", mar24)?
+        let _ = Medication.record_intake("p", "stand-before", .None, .None,
+            "2026-03-22T09:00:00Z", .Some(wst_standalone("Before")))?;
+        let _ = Medication.record_intake("p", "stand-week", .None, .None,
+            "2026-03-25T09:00:00Z", .Some(wst_standalone("In Week")))?;
+
+        let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+        let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+        let result = Medication.weekly("p", window)?
+        assert result.expected == 7u64
+        assert result.taken == 1u64
+        assert result.skipped == 1u64
+        assert result.unlogged == 5u64
+        assert result.regimens.len() == 1u64
+        let row = result.regimens[0]
+        assert row.progress.total_expected.is_none()
+        assert row.progress.elapsed_expected == 29u64
+        assert row.progress.taken == 2u64
+        assert row.progress.skipped == 2u64
+        assert row.progress.unlogged == 25u64
+        assert row.progress.recorded_adherence_percent == .Some("6.90")
+        assert result.standalone.len() == 1u64
+        assert result.standalone[0].name == "In Week"
+    }
+}
+
+priv fn wst_index_count(mut db: bsqlite.Database) -> i64
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = []
+    let result = db.query_params(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('medication_snapshot_range','medication_history_date')",
+        params.view_of())?
+    if result.rows.len() != 1u64 { return -1i64 }
+    result.rows[0].vals[0].as_i64() ?? -1i64
+}
+
+priv layer WstNoWriteSql: core.Sql {
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> core.SqlRows fails { core.SqlError } {
+        let _ = params
+        let _ = shape
+        let lowered = std.text.lower(sql)
+        if lowered.contains("create") || lowered.contains("alter") || lowered.contains("drop")
+            || lowered.contains("insert") || lowered.contains("update") || lowered.contains("delete")
+            || lowered.contains("pragma") {
+            fail .Storage
+        }
+        SqlRows { rows: [] }
+    }
+    fn execute(sql: str, params: Vec<bsqlite.OwnedVal>) -> core.WriteResult fails { core.SqlError } {
+        let _ = sql
+        let _ = params
+        fail .Storage
+    }
+    fn now_ns() -> i64 { 0i64 }
+}
+
+test "weekly sql schema adds indexes to legacy databases idempotently" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = core.internal.open_database("/weekly_sql_legacy.db") catch { _ => { assert false; return } }
+        let _ = db.exec(medication_schema()) catch { _ => { assert false; return } }
+        let _ = db.exec("DROP INDEX IF EXISTS medication_snapshot_range; DROP INDEX IF EXISTS medication_history_date") catch {
+            _ => { assert false; return }
+        }
+        match try wst_index_count(mut db) {
+            .Ok(count) => assert count == 0i64
+            .Err(_) => assert false
+        }
+        bsqlite.Database.close(move db)
+
+        provide { Medication.Sqlite("/weekly_sql_legacy.db") } {
+            let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+            let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+            let empty = Medication.weekly("p", window)?
+            assert empty.expected == 0u64
+        }
+        let migrated = core.internal.open_database("/weekly_sql_legacy.db") catch { _ => { assert false; return } }
+        match try wst_index_count(mut migrated) {
+            .Ok(count) => assert count == 2i64
+            .Err(_) => assert false
+        }
+        bsqlite.Database.close(move migrated)
+
+        provide { Medication.Sqlite("/weekly_sql_legacy.db") } {
+            let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+            let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+            let again = Medication.weekly("p", window)?
+            assert again.expected == 0u64
+        }
+        let reopened = core.internal.open_database("/weekly_sql_legacy.db") catch { _ => { assert false; return } }
+        match try wst_index_count(mut reopened) {
+            .Ok(count) => assert count == 2i64
+            .Err(_) => assert false
+        }
+        bsqlite.Database.close(move reopened)
+    }
+}
+
+test "weekly sql read path issues no ddl or writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, WstNoWriteSql, Medication.Events } {
+        let now_ns = Medication.validate_time("2026-03-30T12:00:00Z")?
+        let window = Weekly.window("2026-03-25", "UTC", now_ns, 0)?
+        let empty = Medication.weekly("p", window)?
+        assert empty.expected == 0u64
+    }
+}

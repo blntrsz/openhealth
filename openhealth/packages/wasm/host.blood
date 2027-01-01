@@ -34,7 +34,7 @@ priv fn is_workout_tool(name: str) -> bool {
         || name == "list_workouts" || name == "workout_history"
 }
 
-priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout } {
+priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, core.Meal, core.Medication, core.Workout, core.Weekly } {
     let name = request.name
     let json = if name.starts_with("weight.") {
         tools.weight(name, request.args) catch {
@@ -56,6 +56,11 @@ priv fn dispatch(request: Request) -> str needs { core.weight.Weight, core.Lab, 
             std.json.Bad { .. } => return error_envelope("InvalidInput")
             error => return error_envelope(workout_error_name(error))
         }
+    } else if name == "weekly_review" {
+        tools.weekly(name, request.args) catch {
+            std.json.Bad { .. } => return error_envelope("InvalidInput")
+            error => return error_envelope(weekly_error_name(error))
+        }
     } else {
         tools.food(name, request.args) catch {
             std.json.Bad { .. } => return error_envelope("InvalidInput")
@@ -75,7 +80,8 @@ pub fn handle(input: [u8], mut out: [u8]) -> i32 needs { Imports } {
         .Ok(value) => value
         .Err(code) => return write_response(error_envelope(code), mut out)
     }
-    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events } {
+    let now_ns = request.now * 1_000_000
+    provide { Host, core.HostedSql(request.now), core.weight.Events, core.Lab.Events, core.Meal.Events, core.Medication.Events, core.Workout.Events, core.Weekly.Live(now_ns) } {
         write_response(dispatch(request), mut out)
     }
 }

@@ -15,6 +15,32 @@ pub struct Page {
     pub next_cursor: Option<i64>
 }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DailyWeight {
+    pub date: str
+    pub average_kg: f64
+    pub count: u64
+    pub refs: Vec<i64>
+    pub refs_truncated: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Weekly {
+    pub count: u64
+    pub days: u64
+    pub average_kg: Option<f64>
+    pub daily: Vec<DailyWeight>
+    pub first: Option<Measurement>
+    pub last: Option<Measurement>
+    pub change_kg: Option<f64>
+    pub lowest: Option<Measurement>
+    pub highest: Option<Measurement>
+    pub refs: Vec<i64>
+    pub refs_truncated: bool = false
+}
+
 @derive(Copy, Show)
 pub enum Error {
     InvalidPerson, InvalidWeight, InvalidInput, NotFound, Conflict, InvalidCursor, Storage
@@ -25,4 +51,5 @@ pub service Weight {
     fn adjust(person: str, id: i64, kg: f64, request: Option<str> = .None) -> Measurement fails { Error }
     fn getLatest(person: str) -> Option<Measurement> fails { Error }
     fn list(person: str, cursor: Option<i64> = .None) -> Page fails { Error }
+    fn weekly(person: str, window: core.WeeklyWindow) -> Weekly fails { Error }
 }

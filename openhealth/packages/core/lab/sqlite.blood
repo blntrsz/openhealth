@@ -1,5 +1,14 @@
 namespace core
 
+// Weekly full report bodies are fetched in small chunks so one SQL host
+// response stays safely below the 24 MiB host buffer even for maximum-size
+// 512 KiB reports. Unrelated Lab.list pagination keeps its 16-row behavior.
+priv const LAB_BODY_CHUNK: u64 = 4u64
+priv const LAB_PRIOR_BATCH: u64 = 50u64
+priv const LAB_PRIOR_PAGE: u64 = 4u64
+// Explicit compact weekly response bound; larger weeks fail with TooLarge.
+priv const LAB_WEEKLY_MAX_BYTES: u64 = 524288u64
+
 pub fn lab_schema() -> str {
     """
         CREATE TABLE IF NOT EXISTS lab_events (
@@ -249,6 +258,381 @@ priv fn lab_page(person: str, filter: Lab.Filter, cursor: Option<str>, limit: u6
     Lab.Page { items, next_cursor: .None }
 }
 
+priv struct Lab.WeekRow {
+    id: i64
+    ns: i64
+    revision: i64
+    report: Lab.Report
+}
+
+priv struct Lab.PriorMatch {
+    comparable: bool
+    amount: str
+    observation_id: str
+}
+
+priv struct Lab.WeekCandidate {
+    biomarker: str
+    unit: Option<str>
+    specimen: Option<str>
+    method: Option<str>
+    amount: str
+    observation_id: str
+    report_id: str
+    collected_at: str
+    date: str
+    report_index: u64
+    resolved: bool
+    comparable: bool
+    prev_amount: str
+    prev_observation_id: str
+    prev_report_id: str
+    prev_collected_at: str
+    prev_date: str
+}
+
+priv fn lab_zone_date(zone: str, ns: i64) -> str fails { Lab.Error } {
+    Medication.local_date_of_epoch_ns(zone, ns) catch { _ => fail .InvalidInput }
+}
+
+priv fn lab_active_chunk(person: str, lower: bsqlite.OwnedVal, upper: bsqlite.OwnedVal,
+    before_ns: bsqlite.OwnedVal, before_id: bsqlite.OwnedVal) -> Vec<Lab.WeekRow>
+    needs { Sql } fails { Lab.Error } {
+    let rows = lab_rows("iiis", """
+        SELECT r.id,r.collected_ns,e.revision,e.body FROM lab_events r JOIN lab_events e
+        ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id
+        LEFT JOIN lab_events newer ON newer.person=e.person AND newer.laboratory=e.laboratory
+            AND newer.external_id=e.external_id AND newer.revision>e.revision
+        WHERE r.person=?1 AND r.revision=1 AND e.body IS NOT NULL AND newer.id IS NULL
+        AND (?2 IS NULL OR r.collected_ns >= ?2)
+        AND (?3 IS NULL OR r.collected_ns < ?3)
+        AND (?4 IS NULL OR r.collected_ns < ?4 OR (r.collected_ns = ?4 AND r.id < ?5))
+        ORDER BY r.collected_ns DESC,r.id DESC LIMIT 4
+        """, [bsqlite.OwnedVal.text(person), lower.clone(), upper.clone(), before_ns.clone(), before_id.clone()])?
+    let result: Vec<Lab.WeekRow> = []
+    for row in rows.rows {
+        let .Some(id) = row.vals[0].as_i64() else { fail .Storage }
+        let .Some(ns) = row.vals[1].as_i64() else { fail .Storage }
+        let .Some(revision) = row.vals[2].as_i64() else { fail .Storage }
+        let report = lab_decode(row.vals[3])?
+        result.push(Lab.WeekRow { id, ns, revision, report })
+    }
+    result
+}
+
+priv fn lab_decimal_diff(a: decimal.Decimal, b: decimal.Decimal) -> Option<decimal.Decimal> {
+    let value = decimal.Decimal.checked_sub(a, b) catch { std.Overflow => return .None }
+    .Some(value)
+}
+
+// Find the nearest prior observation for a biomarker inside one report. A
+// report that has the biomarker but no exact compatible series match is a
+// present but incomparable prior, not a reason to skip further back.
+priv fn lab_match_prior(report: Lab.Report, key: str, unit: Option<str>,
+    specimen: Option<str>, method: Option<str>) -> Option<Lab.PriorMatch> {
+    let found = false
+    let matched: Option<Lab.PriorMatch> = .None
+    for item in report.observations {
+        if item.biomarker is .Some(marker) {
+            if marker == key {
+                found = true
+                if matched.is_none() {
+                    if lab_exact_amount(item.value) is .Some(amount) {
+                        let value_unit = lab_series_unit(item.value)
+                        if lab_series_compatible(value_unit, item.specimen, item.method,
+                            unit, specimen, method) {
+                            matched = .Some(Lab.PriorMatch {
+                                comparable: true,
+                                amount,
+                                observation_id: item.id.clone(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !found { return .None }
+    if matched is .None {
+        return .Some(Lab.PriorMatch { comparable: false, amount: "", observation_id: "" })
+    }
+    matched
+}
+
+priv fn lab_match_prior_compact(observations: Vec<Lab.WeeklyObservation>, key: str,
+    unit: Option<str>, specimen: Option<str>, method: Option<str>) -> Option<Lab.PriorMatch> {
+    let found = false
+    let matched: Option<Lab.PriorMatch> = .None
+    for item in observations {
+        if item.biomarker is .Some(marker) {
+            if marker == key {
+                found = true
+                if matched.is_none() {
+                    if lab_exact_amount(item.value) is .Some(amount) {
+                        let value_unit = lab_series_unit(item.value)
+                        if lab_series_compatible(value_unit, item.specimen, item.method,
+                            unit, specimen, method) {
+                            matched = .Some(Lab.PriorMatch {
+                                comparable: true,
+                                amount,
+                                observation_id: item.id.clone(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !found { return .None }
+    if matched is .None {
+        return .Some(Lab.PriorMatch { comparable: false, amount: "", observation_id: "" })
+    }
+    matched
+}
+
+priv fn lab_weekly(person: str, window: WeeklyWindow) -> Lab.Weekly
+    needs { Sql } fails { Lab.Error } {
+    lab_key(person)?
+    if window.start_ns >= window.end_ns { fail .InvalidInput }
+    let _ = lab_zone_date(window.zone, window.start_ns)?
+    let reports: Vec<Lab.WeeklyReport> = []
+    let total_observations: u64 = 0
+    let total_flagged: u64 = 0
+    let seen_keys: Set<str> = Set.new()
+    let candidates: Vec<Lab.WeekCandidate> = []
+    let lower_val: bsqlite.OwnedVal = .Int(window.start_ns)
+    let upper_val: bsqlite.OwnedVal = .Int(window.end_ns)
+    let before_ns: bsqlite.OwnedVal = .Null
+    let before_id: bsqlite.OwnedVal = .Null
+    let size: u64 = 128u64
+    while true {
+        let chunk = lab_active_chunk(person, lower_val, upper_val, before_ns, before_id)?
+        let got = chunk.len()
+        if got == 0 { break }
+        for ci in 0..got {
+            let row_id = chunk[ci].id
+            let row_ns = chunk[ci].ns
+            before_ns = .Int(row_ns)
+            before_id = .Int(row_id)
+            let report_id = "${row_id}"
+            let collected_at = chunk[ci].report.collected_at.clone()
+            let date = lab_zone_date(window.zone, row_ns)?
+            let report_index = reports.len()
+            let compact: Vec<Lab.WeeklyObservation> = []
+            let flagged: u64 = 0
+            for item in chunk[ci].report.observations {
+                let is_flag = match item.interpretation {
+                    .Some(flag) => flag != "normal"
+                    .None => false
+                }
+                if is_flag { flagged += 1 }
+                compact.push(Lab.WeeklyObservation {
+                    id: item.id.clone(),
+                    label: item.source.label.clone(),
+                    biomarker: item.biomarker.clone(),
+                    specimen: item.specimen.clone(),
+                    method: item.method.clone(),
+                    value: item.value.clone(),
+                    interpretation: item.interpretation.clone(),
+                    flagged: is_flag,
+                })
+                if item.biomarker is .Some(key) {
+                    if seen_keys.insert(key.clone()) {
+                        if lab_exact_amount(item.value) is .Some(amount) {
+                            let unit = lab_series_unit(item.value)
+                            let specimen = item.specimen.clone()
+                            let method = item.method.clone()
+                            let complete = lab_series_compatible(
+                                unit, specimen, method, unit, specimen, method)
+                            candidates.push(Lab.WeekCandidate {
+                                biomarker: key.clone(),
+                                unit,
+                                specimen,
+                                method,
+                                amount,
+                                observation_id: item.id.clone(),
+                                report_id: report_id.clone(),
+                                collected_at: collected_at.clone(),
+                                date: date.clone(),
+                                report_index,
+                                resolved: !complete,
+                                comparable: false,
+                                prev_amount: "",
+                                prev_observation_id: "",
+                                prev_report_id: "",
+                                prev_collected_at: "",
+                                prev_date: "",
+                            })
+                        }
+                    }
+                }
+            }
+            let observations_count = chunk[ci].report.observations.len()
+            total_observations += observations_count
+            total_flagged += flagged
+            let entry = Lab.WeeklyReport {
+                report_id,
+                revision: chunk[ci].revision,
+                laboratory: chunk[ci].report.laboratory.clone(),
+                collected_at,
+                date,
+                document_ref: chunk[ci].report.document_ref.clone(),
+                count: observations_count,
+                flagged,
+                observations: compact,
+            }
+            size += std.json.encode(entry).len() + 1u64
+            if size > LAB_WEEKLY_MAX_BYTES { fail .TooLarge }
+            reports.push(entry)
+        }
+        if got < LAB_BODY_CHUNK { break }
+    }
+
+    for ci in 0..candidates.len() {
+        if candidates[ci].resolved { continue }
+        let start = candidates[ci].report_index + 1
+        for ri in start..reports.len() {
+            let found = lab_match_prior_compact(reports[ri].observations,
+                candidates[ci].biomarker, candidates[ci].unit,
+                candidates[ci].specimen, candidates[ci].method)
+            if found is .Some(prior) {
+                candidates[ci].resolved = true
+                if prior.comparable {
+                    candidates[ci].comparable = true
+                    candidates[ci].prev_amount = prior.amount.clone()
+                    candidates[ci].prev_observation_id = prior.observation_id.clone()
+                    candidates[ci].prev_report_id = reports[ri].report_id.clone()
+                    candidates[ci].prev_collected_at = reports[ri].collected_at.clone()
+                    candidates[ci].prev_date = reports[ri].date.clone()
+                }
+                break
+            }
+        }
+    }
+
+    let pending_groups: Vec<Vec<u64>> = []
+    let group: Vec<u64> = []
+    for ci in 0..candidates.len() {
+        if !candidates[ci].resolved {
+            group.push(ci)
+            if group.len() == LAB_PRIOR_BATCH {
+                pending_groups.push(std.mem.take(mut group))
+            }
+        }
+    }
+    if !group.is_empty() { pending_groups.push(group) }
+
+    for gi in 0..pending_groups.len() {
+        let remaining: Vec<u64> = pending_groups[gi].clone()
+        let cursor_ns: bsqlite.OwnedVal = .Null
+        let cursor_id: bsqlite.OwnedVal = .Null
+        while !remaining.is_empty() {
+            let sql_parts: Vec<str> = [
+                "SELECT r.id,r.collected_ns,e.revision,e.body FROM lab_events r JOIN lab_events e",
+                "ON e.person=r.person AND e.laboratory=r.laboratory AND e.external_id=r.external_id",
+                "LEFT JOIN lab_events newer ON newer.person=e.person AND newer.laboratory=e.laboratory",
+                "AND newer.external_id=e.external_id AND newer.revision>e.revision",
+                "WHERE r.person=?1 AND r.revision=1 AND e.body IS NOT NULL AND newer.id IS NULL",
+                "AND r.collected_ns < ?2",
+                "AND (?3 IS NULL OR r.collected_ns < ?3 OR (r.collected_ns = ?3 AND r.id < ?4))",
+                "AND (",
+            ]
+            let params: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(person), .Int(window.start_ns),
+                cursor_ns.clone(), cursor_id.clone(),
+            ]
+            let param_number: u64 = 5u64
+            for k in 0..remaining.len() {
+                let ci = remaining[k]
+                if k > 0u64 { sql_parts.push("OR") }
+                sql_parts.push("instr(e.body, ?${param_number}) > 0")
+                let needle = "\"biomarker\":${std.json.encode(candidates[ci].biomarker)}"
+                params.push(bsqlite.OwnedVal.text(needle))
+                param_number += 1u64
+            }
+            sql_parts.push(") ORDER BY r.collected_ns DESC,r.id DESC LIMIT 4")
+            let sql = std.text.join(sql_parts, " ")
+            let rows = lab_rows("iiis", sql, params)?
+            let got = rows.len()
+            if got == 0u64 { break }
+            for ri in 0..got {
+                let .Some(id) = rows.rows[ri].vals[0].as_i64() else { fail .Storage }
+                let .Some(ns) = rows.rows[ri].vals[1].as_i64() else { fail .Storage }
+                cursor_ns = .Int(ns)
+                cursor_id = .Int(id)
+                let report = lab_decode(rows.rows[ri].vals[3])?
+                let present: Set<str> = Set.new()
+                for item in report.observations {
+                    if item.biomarker is .Some(marker) { present.insert(marker.clone()) }
+                }
+                for k in 0..remaining.len() {
+                    let ci = remaining[k]
+                    if !candidates[ci].resolved {
+                        if present.contains(candidates[ci].biomarker) {
+                            if lab_match_prior(report, candidates[ci].biomarker, candidates[ci].unit,
+                                candidates[ci].specimen, candidates[ci].method) is .Some(prior) {
+                                candidates[ci].resolved = true
+                                if prior.comparable {
+                                    candidates[ci].comparable = true
+                                    candidates[ci].prev_amount = prior.amount.clone()
+                                    candidates[ci].prev_observation_id = prior.observation_id.clone()
+                                    candidates[ci].prev_report_id = "${id}"
+                                    candidates[ci].prev_collected_at = report.collected_at.clone()
+                                    candidates[ci].prev_date = lab_zone_date(window.zone, ns)?
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let next_remaining: Vec<u64> = []
+            for k in 0..remaining.len() {
+                let ci = remaining[k]
+                if !candidates[ci].resolved { next_remaining.push(ci) }
+            }
+            remaining = next_remaining
+            if got < LAB_PRIOR_PAGE { break }
+        }
+    }
+
+    let changes: Vec<Lab.WeeklyChange> = []
+    for ci in 0..candidates.len() {
+        if !candidates[ci].resolved || !candidates[ci].comparable { continue }
+        let current = decimal.Decimal.parse_exact(candidates[ci].amount) catch { _ => fail .Storage }
+        let previous = decimal.Decimal.parse_exact(candidates[ci].prev_amount) catch { _ => fail .Storage }
+        let difference = lab_decimal_diff(current, previous)
+        if difference is .Some(value) {
+            let change = Lab.WeeklyChange {
+                biomarker: candidates[ci].biomarker.clone(),
+                unit: candidates[ci].unit.clone(),
+                current_report_id: candidates[ci].report_id.clone(),
+                current_observation_id: candidates[ci].observation_id.clone(),
+                current_date: candidates[ci].date.clone(),
+                current_collected_at: candidates[ci].collected_at.clone(),
+                current_amount: candidates[ci].amount.clone(),
+                previous_report_id: candidates[ci].prev_report_id.clone(),
+                previous_observation_id: candidates[ci].prev_observation_id.clone(),
+                previous_date: candidates[ci].prev_date.clone(),
+                previous_collected_at: candidates[ci].prev_collected_at.clone(),
+                previous_amount: candidates[ci].prev_amount.clone(),
+                difference: decimal.Decimal.to_str(decimal.Decimal.normalize(value)),
+            }
+            size += std.json.encode(change).len() + 1u64
+            if size > LAB_WEEKLY_MAX_BYTES { fail .TooLarge }
+            changes.push(change)
+        }
+    }
+    let result = Lab.Weekly {
+        count: reports.len(),
+        observations: total_observations,
+        flagged: total_flagged,
+        reports,
+        changes,
+    }
+    if std.json.encode(result).len() > LAB_WEEKLY_MAX_BYTES { fail .TooLarge }
+    result
+}
+
 pub layer Lab.Events: Lab needs { Sql } {
 
     fn log(person: str, report: Lab.Report) -> Lab.Receipt fails { Lab.Error } {
@@ -274,6 +658,9 @@ pub layer Lab.Events: Lab needs { Sql } {
     }
     fn favorite(person: str, biomarker: str, favorite: bool) -> Lab.Favorite fails { Lab.Error } {
         lab_favorite_set(person, biomarker, favorite)?
+    }
+    fn weekly(person: str, window: WeeklyWindow) -> Lab.Weekly fails { Lab.Error } {
+        lab_weekly(person, window)?
     }
 }
 
@@ -381,6 +768,14 @@ pub layer Lab.Sqlite(path: str): Lab needs { std.sys.Fs, std.sys.Clock } fails {
             provide { NativeSql(connection), Lab.Events } {
                 lab_begin(connection, mut poisoned, true)?
                 lab_finish(connection, mut poisoned, try Lab.favorite(person, biomarker, favorite), true)?
+            }
+        }
+    }
+    fn weekly(person: str, window: WeeklyWindow) -> Lab.Weekly fails { Lab.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(connection), Lab.Events } {
+                lab_begin(connection, mut poisoned, false)?
+                lab_finish(connection, mut poisoned, try Lab.weekly(person, window), false)?
             }
         }
     }

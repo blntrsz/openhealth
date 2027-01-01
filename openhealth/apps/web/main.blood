@@ -28,6 +28,12 @@ priv struct Query {
     priv report: Option<str>
     priv biomarker: Option<str>
     priv limit: Option<u64>
+    priv date: Option<str>
+    @std.Json(rename: "timeZone")
+    priv time_zone: Option<str>
+    priv comparison: Option<str>
+    @std.Json(rename: "comparisonDate")
+    priv comparison_date: Option<str>
 }
 
 @derive(Copy, std.Json)
@@ -85,6 +91,14 @@ priv fn medication_status(error: core.Medication.Error) -> u16 {
     }
 }
 
+priv fn weekly_status(error: core.Weekly.Error) -> u16 {
+    match error {
+        .InvalidDate | .InvalidComparison | .InvalidTimeZone => 400
+        .InvalidPerson => 503
+        .Storage => 503
+    }
+}
+
 priv fn workout_status(error: core.Workout.Error) -> u16 {
     match error {
         .InvalidInput | .InvalidDay | .InvalidTime | .InvalidMeasurement => 400
@@ -97,7 +111,7 @@ priv fn workout_status(error: core.Workout.Error) -> u16 {
 }
 
 priv fn read_view(person: str, q: Query) -> http.Response
-    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout } {
+    needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout, core.Weekly } {
     match q.view {
         "weight" => {
             let cursor: Option<i64> = .None
@@ -203,6 +217,18 @@ priv fn read_view(person: str, q: Query) -> http.Response
             }
             http.Response.json(200, page)
         }
+        "weekly" => {
+            let report = core.Weekly.review(
+                person,
+                q.date ?? "",
+                q.time_zone ?? "",
+                q.comparison ?? "",
+                q.comparison_date ?? "",
+            ) catch {
+                error => return http.Response.status(weekly_status(error))
+            }
+            http.Response.json(200, report)
+        }
         _ => http.Response.status(400)
     }
 }
@@ -222,10 +248,13 @@ priv layer Preview: Records {
     }
 }
 
-priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout } {
+priv layer Profile(person: str): Records needs { core.weight.Weight, core.Meal, core.Lab, core.Medication, core.Workout, std.sys.Clock } {
     fn query(q: Query) -> http.Response fails { http.Answered } {
         if q.view == "settings" { return http.Response.json(200, Settings { connected: true }) }
-        read_view(person, q)
+        let now_ns = std.sys.Clock.wall().ns
+        provide { core.Weekly.Live(now_ns) } {
+            read_view(person, q)
+        }
     }
     fn favorite(favorite: LabFavorite) -> http.Response fails { http.Answered } {
         let _ = core.Lab.favorite(person, favorite.biomarker, favorite.favorite) catch {

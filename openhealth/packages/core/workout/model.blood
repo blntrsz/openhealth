@@ -103,3 +103,103 @@ pub struct Workout.Page {
     pub items: Vec<Workout.Record>
     pub next_cursor: Option<str>
 }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.KindCounts {
+    pub simple: u64
+    pub strength: u64
+    pub cardio: u64
+    pub mixed: u64
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.EffortCounts {
+    pub simple: u64
+    pub strength: u64
+    pub cardio: u64
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.LoadCounts {
+    pub bodyweight: u64
+    pub external: u64
+    pub added: u64
+    pub assisted: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.ExerciseFrequency {
+    pub name: str
+    pub occurrences: u64
+    pub days: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.DaySummary {
+    pub date: str
+    pub sessions: u64
+    pub duration_seconds: Option<f64>
+    pub known_durations: u64
+    pub distance_m: Option<f64>
+    pub known_distances: u64
+    pub sets: u64
+    pub sets_with_reps: u64
+    pub reps: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.SessionRef {
+    pub id: str
+    pub revision: i64
+    pub day: str
+    pub time: Option<str>
+    pub kind: Workout.Kind
+    pub duration_seconds: Option<u64>
+    pub distance_m: Option<f64>
+    pub sets: u64
+    pub sets_with_reps: u64
+    pub reps: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.TimelineDay {
+    pub date: str
+    pub sessions: Vec<Workout.SessionRef>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.SourceRef {
+    pub id: str
+    pub revision: i64
+    pub day: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Workout.Weekly {
+    pub sessions: u64
+    pub days: u64
+    pub duration_seconds: Option<f64>
+    pub known_durations: u64
+    pub average_duration_seconds: Option<f64>
+    pub distance_m: Option<f64>
+    pub known_distances: u64
+    pub kinds: Workout.KindCounts
+    pub efforts: Workout.EffortCounts
+    pub sets: u64
+    pub sets_with_reps: u64
+    pub reps: u64
+    pub loads: Workout.LoadCounts
+    pub frequencies: Vec<Workout.ExerciseFrequency>
+    pub daily: Vec<Workout.DaySummary>
+    pub timeline: Vec<Workout.TimelineDay>
+    pub refs: Vec<Workout.SourceRef>
+}

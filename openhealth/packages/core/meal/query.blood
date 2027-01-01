@@ -255,6 +255,9 @@ pub layer Meal.Events: Meal needs { Sql } {
     fn summary(person: str, start: str, end: str, group: Option<Meal.GroupBy>) -> Meal.Summary fails { Meal.Error } {
         meal_summary(person, start, end, group)?
     }
+    fn weekly(person: str, window: WeeklyWindow) -> Meal.Weekly fails { Meal.Error } {
+        meal_weekly(person, window)?
+    }
 }
 
 // One caller holds the session across all SQL calls in a transaction.
@@ -337,6 +340,14 @@ pub layer Meal.Sqlite(path: str): Meal needs { std.sys.Fs, std.sys.Clock } fails
             provide { NativeSql(db), Meal.Events } {
                 meal_begin(db, mut poisoned, false)?
                 finish(db, mut poisoned, try Meal.summary(person, start, end, group), false)?
+            }
+        }
+    }
+    fn weekly(person: str, window: WeeklyWindow) -> Meal.Weekly fails { Meal.Error } {
+        session.with { mut poisoned =>
+            provide { NativeSql(db), Meal.Events } {
+                meal_begin(db, mut poisoned, false)?
+                finish(db, mut poisoned, try Meal.weekly(person, window), false)?
             }
         }
     }

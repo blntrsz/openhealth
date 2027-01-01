@@ -1,0 +1,108 @@
+namespace core
+
+pub struct WeeklyWindow {
+    pub start: str
+    pub end: str
+    pub sunday: str
+    pub zone: str
+    pub start_ns: i64
+    pub end_ns: i64
+    pub now_ns: i64
+    pub elapsed: u64
+    pub shift_days: i64
+    pub partial: bool
+}
+
+@derive(Copy, Show)
+pub enum Weekly.Error { InvalidDate, InvalidComparison, InvalidTimeZone, InvalidPerson, Storage }
+
+priv fn weekly_parse_date(date: str) -> str fails { Weekly.Error } {
+    let _ = Medication.parse_local_date(date) catch { _ => fail .InvalidDate }
+    date.clone()
+}
+
+priv fn weekly_days(date: str) -> i64 fails { Weekly.Error } {
+    Medication.date_days(date) catch { _ => fail .InvalidDate }
+}
+
+priv fn weekly_midnight_ns(zone: str, date: str) -> i64 fails { Weekly.Error } {
+    let _ = Medication.zone_rule(zone) catch { _ => fail .InvalidTimeZone }
+    let _ = weekly_parse_date(date)?
+    let resolved = Medication.resolve_local(zone, date, "00:00") catch { _ => fail .InvalidDate }
+    resolved.ns
+}
+
+// A Monday-Sunday civil week in one reporting zone. start is Monday
+// inclusive, sunday is the inclusive Sunday, and end is the exclusive
+// boundary of the elapsed portion (start plus elapsed days). Empty date
+// means today in zone. Positive shift_days moves the window back by whole
+// weeks while preserving the selected week's elapsed day count.
+pub fn Weekly.window(date: str, zone: str, now_ns: i64, shift_days: i64) -> WeeklyWindow fails { Weekly.Error } {
+    let _ = Medication.zone_rule(zone) catch { _ => fail .InvalidTimeZone }
+    if shift_days < 0i64 || shift_days % 7i64 != 0i64 { fail .InvalidComparison }
+    let input_date = if date.is_empty() {
+        Medication.local_date_of_epoch_ns(zone, now_ns) catch { _ => fail .InvalidDate }
+    } else {
+        weekly_parse_date(date)?
+    }
+    let weekday = Medication.weekday_number(input_date) catch { _ => fail .InvalidDate }
+    let days_back = weekday.to_i64() - 1i64
+    let selected_start = Medication.add_days(input_date, -days_back) catch { _ => fail .InvalidDate }
+    if std.text.cmp(selected_start, "2007-01-01") is .Less
+        || std.text.cmp(selected_start, "2099-12-21") is .Greater {
+        fail .InvalidDate
+    }
+    let selected_end = Medication.add_days(selected_start, 7i64) catch { _ => fail .InvalidDate }
+    let selected_start_ns = weekly_midnight_ns(zone, selected_start)?
+    let selected_end_ns = weekly_midnight_ns(zone, selected_end)?
+    let selected_elapsed = if now_ns < selected_start_ns {
+        0u64
+    } else if now_ns >= selected_end_ns {
+        7u64
+    } else {
+        let today = Medication.local_date_of_epoch_ns(zone, now_ns) catch { _ => fail .InvalidDate }
+        let span = weekly_days(today)? - weekly_days(selected_start)? + 1i64
+        if span < 1i64 {
+            0u64
+        } else if span > 7i64 {
+            7u64
+        } else {
+            span.to_u64()
+        }
+    }
+    let target_start = if shift_days == 0i64 {
+        selected_start.clone()
+    } else {
+        let lower_days = weekly_days("2007-01-01")?
+        let selected_days = weekly_days(selected_start)?
+        if shift_days > selected_days - lower_days { fail .InvalidComparison }
+        let target_days = selected_days - shift_days
+        let upper_days = weekly_days("2099-12-21")?
+        if target_days < lower_days || target_days > upper_days { fail .InvalidComparison }
+        Medication.date_from_days(target_days) catch { _ => fail .InvalidComparison }
+    }
+    let target_end = Medication.add_days(target_start, selected_elapsed.to_i64()) catch { _ => fail .InvalidComparison }
+    let target_sunday = Medication.add_days(target_start, 6i64) catch { _ => fail .InvalidComparison }
+    let start_ns = weekly_midnight_ns(zone, target_start)?
+    let end_ns = weekly_midnight_ns(zone, target_end)?
+    WeeklyWindow {
+        start: target_start,
+        end: target_end,
+        sunday: target_sunday,
+        zone: zone.clone(),
+        start_ns,
+        end_ns,
+        now_ns,
+        elapsed: selected_elapsed,
+        shift_days,
+        partial: now_ns >= selected_start_ns && now_ns < selected_end_ns,
+    }
+}
+
+pub fn Weekly.shift(date: str, days: i64) -> str fails { Weekly.Error } {
+    Medication.add_days(date, days) catch { _ => fail .InvalidDate }
+}
+
+pub fn Weekly.days_between(earlier: str, later: str) -> i64 fails { Weekly.Error } {
+    weekly_days(later)? - weekly_days(earlier)?
+}

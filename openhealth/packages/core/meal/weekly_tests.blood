@@ -1,0 +1,469 @@
+namespace core
+
+priv fn meal_week_dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } {
+    decimal.Decimal.parse(s)?
+}
+
+priv fn meal_week_food(name: str, kcal: str, protein: str, carbs: str, fat: str)
+    -> Meal.Ingredient fails { std.Malformed, std.Overflow } {
+    Meal.Ingredient {
+        name: name.clone(),
+        nutrition: Meal.Nutrition {
+            kcal: meal_week_dec(kcal)?,
+            protein: meal_week_dec(protein)?,
+            carbs: meal_week_dec(carbs)?,
+            fat: meal_week_dec(fat)?,
+            fiber: .None,
+            sugar: .None,
+            saturated_fat: .None,
+            salt: .None,
+        },
+        source: Meal.Source { origin: .ProductLabel, note: .None },
+        brand: .None,
+        aliases: [],
+        portions: [],
+        density_g_per_ml: .None,
+        density_estimated: .None,
+    }
+}
+
+priv fn meal_week_grams(id: str, grams: str) -> Meal.Item fails { std.Malformed, std.Overflow } {
+    Meal.Item.Ingredient {
+        ingredient_id: id.clone(),
+        revision: .None,
+        quantity: .Grams { amount: meal_week_dec(grams)? },
+    }
+}
+
+priv fn meal_week_recipe_grams(id: str, grams: str) -> Meal.Item fails { std.Malformed, std.Overflow } {
+    Meal.Item.Recipe {
+        recipe_id: id.clone(),
+        revision: .None,
+        quantity: .Grams { amount: meal_week_dec(grams)? },
+    }
+}
+
+priv fn meal_week_log(person: str, request: str, kind: Meal.Kind, eaten_at: str,
+    items: Vec<Meal.Item>) -> Meal.Record needs { Meal } fails { Meal.Error } {
+    Meal.write(person, request, .Log {
+        previous: .None,
+        entry: Meal.Entry { kind, eaten_at: eaten_at.clone(), items: items.clone() },
+    })?
+}
+
+priv fn meal_week_one(person: str, request: str, kind: Meal.Kind, eaten_at: str,
+    id: str, grams: str) -> Meal.Record
+    needs { Meal } fails { Meal.Error, std.Malformed, std.Overflow } {
+    let items: Vec<Meal.Item> = []
+    items.push(meal_week_grams(id, grams)?)
+    meal_week_log(person, request, kind, eaten_at, items)?
+}
+
+priv fn meal_week_window(date: str, zone: str, now_date: str, now_time: str)
+    -> WeeklyWindow fails { Medication.Error, Weekly.Error } {
+    let now = Medication.resolve_local(zone, now_date, now_time)?
+    Weekly.window(date, zone, now.ns, 0i64)?
+}
+
+priv fn meal_week_close(a: f64, b: f64) -> bool {
+    let diff = if a > b { a - b } else { b - a }
+    diff < 0.000001
+}
+
+priv fn meal_week_id(record: Meal.Record) -> str fails { Meal.Error } {
+    match record {
+        .Logged { id, .. } => id.clone()
+        _ => fail .Storage
+    }
+}
+
+test "meal weekly sums nutrients, preserves unknown optionals, averages and daily counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/weekly.db") } {
+        let oats = meal_week_food("Oats", "300", "10", "50", "10")?
+        oats.nutrition.fiber = .Some(meal_week_dec("8")?)
+        oats.nutrition.sugar = .Some(meal_week_dec("2")?)
+        oats.nutrition.salt = .Some(meal_week_dec("0.5")?)
+        let _ = Meal.write("p", "food-oats", .Ingredient { previous: .None, ingredient: oats })?
+        let milk = meal_week_food("Milk", "50", "5", "5", "2")?
+        milk.source.origin = .LlmEstimate
+        milk.nutrition.sugar = .Some(meal_week_dec("5")?)
+        let _ = Meal.write("p", "food-milk", .Ingredient { previous: .None, ingredient: milk })?
+
+        let monday_breakfast: Vec<Meal.Item> = []
+        monday_breakfast.push(meal_week_grams("1", "100")?)
+        monday_breakfast.push(meal_week_grams("2", "200")?)
+        let _ = meal_week_log("p", "m1", .Breakfast, "2026-03-23T08:00:00+01:00", monday_breakfast)?
+        let _ = meal_week_one("p", "m2", .Lunch, "2026-03-23T13:00:00+01:00", "1", "100")?
+        let _ = meal_week_one("p", "m3", .Breakfast, "2026-03-25T09:00:00+01:00", "1", "200")?
+        let _ = meal_week_one("p", "m4", .Breakfast, "2026-03-27T08:00:00+01:00", "1", "100")?
+        let friday_dinner: Vec<Meal.Item> = []
+        friday_dinner.push(meal_week_grams("1", "100")?)
+        friday_dinner.push(meal_week_grams("2", "200")?)
+        let _ = meal_week_log("p", "m5", .Dinner, "2026-03-27T19:00:00+01:00", friday_dinner)?
+        let _ = meal_week_one("p", "m6", .Lunch, "2026-03-29T12:00:00+02:00", "1", "100")?
+
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 6u64
+        assert weekly.days == 4u64
+        assert weekly.elapsed_days == 7u64
+        assert weekly.estimated
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.kcal == meal_week_dec("2300")?
+        assert total.nutrition.protein == meal_week_dec("90")?
+        assert total.nutrition.carbs == meal_week_dec("370")?
+        assert total.nutrition.fat == meal_week_dec("78")?
+        assert total.nutrition.fiber.is_none()
+        assert total.nutrition.sugar == .Some(meal_week_dec("34")?)
+        assert total.nutrition.salt.is_none()
+        assert total.estimated
+        let .Some(average_kcal) = weekly.average_kcal else { assert false; return }
+        let .Some(average_protein) = weekly.average_protein else { assert false; return }
+        let .Some(average_carbs) = weekly.average_carbs else { assert false; return }
+        let .Some(average_fat) = weekly.average_fat else { assert false; return }
+        assert meal_week_close(average_kcal, 575.0)
+        assert meal_week_close(average_protein, 22.5)
+        assert meal_week_close(average_carbs, 92.5)
+        assert meal_week_close(average_fat, 19.5)
+        assert weekly.calendar_average_kcal.is_none()
+        assert weekly.calendar_average_protein.is_none()
+        assert weekly.calendar_average_carbs.is_none()
+        assert weekly.calendar_average_fat.is_none()
+        let .Some(macros) = weekly.macros else { assert false; return }
+        assert macros.approximate
+        let expected_protein = 360.0 / 2542.0 * 100.0
+        let expected_carbs = 1480.0 / 2542.0 * 100.0
+        let expected_fat = 702.0 / 2542.0 * 100.0
+        assert meal_week_close(macros.protein_percent, expected_protein)
+        assert meal_week_close(macros.carbs_percent, expected_carbs)
+        assert meal_week_close(macros.fat_percent, expected_fat)
+
+        assert weekly.frequencies.len() == 2u64
+        assert weekly.frequencies[0].name == "Oats"
+        assert weekly.frequencies[0].stream == .Ingredient
+        assert weekly.frequencies[0].id == "1"
+        assert weekly.frequencies[0].revision == 1i64
+        assert weekly.frequencies[0].meals == 6u64
+        assert weekly.frequencies[0].days == 4u64
+        assert weekly.frequencies[1].name == "Milk"
+        assert weekly.frequencies[1].meals == 2u64
+        assert weekly.frequencies[1].days == 2u64
+
+        assert weekly.daily.len() == 7u64
+        assert weekly.daily[0].date == "2026-03-23"
+        assert weekly.daily[0].meals == 2u64
+        assert meal_week_close(weekly.daily[0].kcal ?? 0.0, 700.0)
+        assert meal_week_close(weekly.daily[0].protein ?? 0.0, 30.0)
+        assert weekly.daily[0].estimated
+        let .Some(monday_total) = weekly.daily[0].total else { assert false; return }
+        assert monday_total.nutrition.fiber.is_none()
+        assert weekly.daily[1].date == "2026-03-24"
+        assert weekly.daily[1].meals == 0u64
+        assert weekly.daily[1].total.is_none()
+        assert weekly.daily[1].kcal.is_none()
+        assert !weekly.daily[1].estimated
+        assert weekly.daily[2].date == "2026-03-25"
+        assert weekly.daily[2].meals == 1u64
+        assert meal_week_close(weekly.daily[2].kcal ?? 0.0, 600.0)
+        assert !weekly.daily[2].estimated
+        assert weekly.daily[4].meals == 2u64
+        assert weekly.daily[6].date == "2026-03-29"
+        assert weekly.daily[6].meals == 1u64
+        assert weekly.refs.len() == 6u64
+        assert !weekly.refs_truncated
+        assert weekly.refs[0].date == "2026-03-23"
+        assert weekly.refs[0].kind == .Breakfast
+        assert weekly.refs[0].eaten_at == "2026-03-23T08:00:00+01:00"
+        assert weekly.refs[2].date == "2026-03-25"
+        assert weekly.refs[5].date == "2026-03-29"
+        let encoded = std.json.encode(weekly)
+        assert encoded.contains(r#""averageKcal":"#)
+        assert encoded.contains(r#""calendarAverageKcal":null"#)
+        assert encoded.contains(r#""proteinPercent":"#)
+        assert encoded.contains(r#""eatenAt":"#)
+        assert !encoded.contains("average_kcal")
+    }
+}
+
+test "meal weekly partial and comparison windows use only elapsed days" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/partial.db") } {
+        let food = meal_week_food("Rice", "100", "10", "0", "0")?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })?
+        let _ = meal_week_one("p", "mon", .Lunch, "2026-01-05T08:00:00Z", "1", "100")?
+        let _ = meal_week_one("p", "wed", .Lunch, "2026-01-07T08:00:00Z", "1", "200")?
+        let _ = meal_week_one("p", "thu", .Lunch, "2026-01-08T08:00:00Z", "1", "300")?
+        let _ = meal_week_one("p", "sun", .Lunch, "2026-01-11T08:00:00Z", "1", "100")?
+        let window = meal_week_window("2026-01-05", "UTC", "2026-01-07", "10:00")?
+        assert window.elapsed == 3u64 && window.partial
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 2u64
+        assert weekly.days == 2u64
+        assert weekly.elapsed_days == 3u64
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.kcal == meal_week_dec("300")?
+        assert meal_week_close(weekly.average_kcal ?? 0.0, 150.0)
+        assert weekly.calendar_average_kcal.is_none()
+        assert weekly.calendar_average_protein.is_none()
+        assert weekly.calendar_average_carbs.is_none()
+        assert weekly.calendar_average_fat.is_none()
+        assert weekly.daily.len() == 7u64
+        assert weekly.daily[0].meals == 1u64
+        assert meal_week_close(weekly.daily[0].kcal ?? 0.0, 100.0)
+        assert weekly.daily[1].meals == 0u64
+        assert weekly.daily[1].kcal.is_none()
+        assert weekly.daily[2].meals == 1u64
+        assert meal_week_close(weekly.daily[2].kcal ?? 0.0, 200.0)
+        assert weekly.daily[3].meals == 0u64
+        assert weekly.daily[3].kcal.is_none()
+        assert weekly.daily[6].meals == 0u64
+        assert weekly.refs.len() == 2u64
+        assert weekly.refs[0].date == "2026-01-05"
+        assert weekly.refs[1].date == "2026-01-07"
+        assert !weekly.refs_truncated
+        let future = meal_week_window("2026-01-12", "UTC", "2026-01-07", "10:00")?
+        assert future.elapsed == 0u64
+        let empty = Meal.weekly("p", future)?
+        assert empty.meals == 0u64 && empty.days == 0u64
+        assert empty.total.is_none()
+        assert empty.average_kcal.is_none()
+        assert empty.macros.is_none()
+        assert empty.daily.len() == 7u64
+        assert empty.daily[0].meals == 0u64 && empty.daily[0].kcal.is_none()
+        assert empty.refs.is_empty()
+    }
+}
+
+test "meal weekly calendar average requires every elapsed day and zero macros are unavailable" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/coverage.db") } {
+        let food = meal_week_food("Rice", "100", "10", "0", "0")?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })?
+        let _ = meal_week_one("p", "mon", .Lunch, "2026-01-05T08:00:00Z", "1", "100")?
+        let _ = meal_week_one("p", "tue", .Lunch, "2026-01-06T08:00:00Z", "1", "200")?
+        let _ = meal_week_one("p", "wed", .Lunch, "2026-01-07T08:00:00Z", "1", "300")?
+        let window = meal_week_window("2026-01-05", "UTC", "2026-01-07", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 3u64
+        assert weekly.days == 3u64
+        assert weekly.elapsed_days == 3u64
+        assert meal_week_close(weekly.average_kcal ?? 0.0, 200.0)
+        assert meal_week_close(weekly.calendar_average_kcal ?? 0.0, 200.0)
+        assert meal_week_close(weekly.calendar_average_protein ?? 0.0, 20.0)
+        assert meal_week_close(weekly.calendar_average_carbs ?? 1.0, 0.0)
+        assert meal_week_close(weekly.calendar_average_fat ?? 1.0, 0.0)
+        let .Some(macros) = weekly.macros else { assert false; return }
+        assert meal_week_close(macros.protein_percent, 100.0)
+        assert meal_week_close(macros.carbs_percent, 0.0)
+        assert meal_week_close(macros.fat_percent, 0.0)
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/zero-macros.db") } {
+        let food = meal_week_food("Zero", "100", "0", "0", "0")?
+        food.nutrition.fiber = .Some(meal_week_dec("0")?)
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })?
+        let _ = meal_week_one("p", "meal", .Snack, "2026-01-05T08:00:00Z", "1", "100")?
+        let window = meal_week_window("2026-01-05", "UTC", "2026-01-12", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 1u64 && weekly.days == 1u64
+        assert weekly.macros.is_none()
+        assert meal_week_close(weekly.average_protein ?? 1.0, 0.0)
+        assert meal_week_close(weekly.average_carbs ?? 1.0, 0.0)
+        assert meal_week_close(weekly.average_fat ?? 1.0, 0.0)
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.fiber == .Some(meal_week_dec("0")?)
+    }
+}
+
+test "meal weekly reflects corrections, retractions and profile isolation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/corrections.db") } {
+        let food = meal_week_food("Oats", "300", "10", "50", "10")?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food.clone() })?
+        let first = meal_week_one("p", "first", .Breakfast, "2026-03-23T08:00:00+01:00", "1", "100")?
+        let second = meal_week_one("p", "second", .Lunch, "2026-03-23T12:00:00+01:00", "1", "100")?
+        let first_id = meal_week_id(first)?
+        let second_id = meal_week_id(second)?
+        let corrected_items: Vec<Meal.Item> = []
+        corrected_items.push(meal_week_grams("1", "200")?)
+        let corrected = Meal.write("p", "second-fix", .Log {
+            previous: .Some(Meal.Version { id: second_id.clone(), revision: 1 }),
+            entry: Meal.Entry { kind: .Lunch, eaten_at: "2026-03-25T08:00:00+01:00", items: corrected_items },
+        })?
+        let encoded = std.json.encode(corrected)
+        assert encoded.contains(r#""revision":2"#)
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 2u64 && weekly.days == 2u64
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.kcal == meal_week_dec("900")?
+        assert weekly.daily[0].meals == 1u64
+        assert meal_week_close(weekly.daily[0].kcal ?? 0.0, 300.0)
+        assert weekly.daily[2].meals == 1u64
+        assert meal_week_close(weekly.daily[2].kcal ?? 0.0, 600.0)
+        assert weekly.frequencies.len() == 1u64
+        assert weekly.frequencies[0].meals == 2u64 && weekly.frequencies[0].days == 2u64
+        assert weekly.refs.len() == 2u64
+        assert weekly.refs[0].id == first_id
+        assert weekly.refs[1].id == second_id
+        assert weekly.refs[1].revision == 2i64
+        assert weekly.refs[1].date == "2026-03-25"
+
+        let _ = Meal.write("p", "retract", .Archive {
+            stream: .Diary, previous: Meal.Version { id: first_id, revision: 1 },
+        })?
+        let after = Meal.weekly("p", window)?
+        assert after.meals == 1u64 && after.days == 1u64
+        let .Some(after_total) = after.total else { assert false; return }
+        assert after_total.nutrition.kcal == meal_week_dec("600")?
+        assert after.refs.len() == 1u64 && after.refs[0].id == second_id
+        assert after.frequencies[0].meals == 1u64 && after.frequencies[0].days == 1u64
+
+        let q_food = meal_week_food("Oats", "300", "10", "50", "10")?
+        let q_record = Meal.write("q", "q-food", .Ingredient { previous: .None, ingredient: q_food })?
+        let .Ingredient { id: q_food_id, .. } = q_record else { assert false; return }
+        let _ = meal_week_one("q", "other", .Breakfast, "2026-03-23T08:00:00+01:00", q_food_id, "500")?
+        let p_again = Meal.weekly("p", window)?
+        assert p_again.meals == 1u64
+        let q_weekly = Meal.weekly("q", window)?
+        assert q_weekly.meals == 1u64 && q_weekly.days == 1u64
+        let .Some(q_total) = q_weekly.total else { assert false; return }
+        assert q_total.nutrition.kcal == meal_week_dec("1500")?
+        assert (try Meal.weekly(" ", window)) is .Err(.InvalidInput)
+        let bad_window = WeeklyWindow {
+            start: "not-a-date", end: window.end.clone(), sunday: window.sunday.clone(),
+            zone: window.zone.clone(), start_ns: window.start_ns, end_ns: window.end_ns,
+            now_ns: window.now_ns, elapsed: window.elapsed, shift_days: window.shift_days,
+            partial: window.partial,
+        }
+        assert (try Meal.weekly("p", bad_window)) is .Err(.InvalidTime)
+    }
+}
+
+test "meal weekly paginates completely across record pages" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/pagination.db") } {
+        let food = meal_week_food("Oats", "100", "10", "0", "0")?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })?
+        let items: Vec<Meal.Item> = []
+        items.push(meal_week_grams("1", "10")?)
+        let entry = Meal.Entry { kind: .Snack, eaten_at: "2026-03-23T08:00:00+01:00", items }
+        for i in 1..=105 {
+            let _ = Meal.write("p", "meal-$i", .Log { previous: .None, entry: entry.clone() })?
+        }
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.meals == 105u64
+        assert weekly.days == 1u64
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.kcal == meal_week_dec("1050")?
+        assert meal_week_close(weekly.average_kcal ?? 0.0, 1050.0)
+        assert weekly.daily[0].meals == 105u64
+        assert weekly.refs.len() == 100u64
+        assert weekly.refs_truncated
+        assert weekly.frequencies.len() == 1u64
+        assert weekly.frequencies[0].meals == 105u64
+        assert weekly.frequencies[0].days == 1u64
+        let encoded = std.json.encode(weekly)
+        assert encoded.contains(r#""refsTruncated":true"#)
+        assert encoded.len() <= 524288u64
+    }
+}
+
+test "meal weekly frequency counts pinned top-level items once per meal with deterministic ties" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/frequency.db") } {
+        let oats = meal_week_food("Oats", "300", "10", "50", "10")?
+        let _ = Meal.write("p", "food-oats", .Ingredient { previous: .None, ingredient: oats.clone() })?
+        let _ = Meal.write("p", "food-milk", .Ingredient { previous: .None, ingredient: meal_week_food("Milk", "50", "5", "5", "2")? })?
+        let _ = Meal.write("p", "food-alpha", .Ingredient { previous: .None, ingredient: meal_week_food("Alpha", "100", "10", "0", "0")? })?
+        let _ = Meal.write("p", "food-beta", .Ingredient { previous: .None, ingredient: meal_week_food("Beta", "100", "10", "0", "0")? })?
+        let recipe = std.json.decode<Meal.Recipe>(r#"{
+            "name":"Porridge","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":100}}],
+            "yield":{"grams":100}
+        }"#)?
+        let _ = Meal.write("p", "recipe", .Recipe { previous: .None, recipe })? // id 5
+
+        let first_items: Vec<Meal.Item> = []
+        first_items.push(meal_week_recipe_grams("5", "100")?)
+        first_items.push(meal_week_grams("1", "100")?)
+        first_items.push(meal_week_grams("1", "100")?)
+        first_items.push(meal_week_grams("3", "100")?)
+        first_items.push(meal_week_grams("4", "100")?)
+        let _ = meal_week_log("p", "first", .Lunch, "2026-03-23T12:00:00+01:00", first_items)?
+        let second_items: Vec<Meal.Item> = []
+        second_items.push(meal_week_recipe_grams("5", "100")?)
+        let _ = meal_week_log("p", "second", .Dinner, "2026-03-25T18:00:00+01:00", second_items)?
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.frequencies.len() == 4u64
+        assert weekly.frequencies[0].name == "Porridge"
+        assert weekly.frequencies[0].stream == .Recipe
+        assert weekly.frequencies[0].id == "5"
+        assert weekly.frequencies[0].meals == 2u64
+        assert weekly.frequencies[0].days == 2u64
+        assert weekly.frequencies[1].name == "Alpha"
+        assert weekly.frequencies[2].name == "Beta"
+        assert weekly.frequencies[3].name == "Oats"
+        assert weekly.frequencies[3].meals == 1u64 && weekly.frequencies[3].days == 1u64
+
+        let renamed = oats
+        renamed.name = "Oats renamed"
+        let _ = Meal.write("p", "oats-edit", .Ingredient {
+            previous: .Some(Meal.Version { id: "1", revision: 1 }), ingredient: renamed,
+        })?
+        let _ = meal_week_one("p", "third", .Breakfast, "2026-03-27T08:00:00+01:00", "1", "100")?
+        let updated = Meal.weekly("p", window)?
+        assert updated.frequencies.len() == 5u64
+        let saw_old = false
+        let saw_new = false
+        for item in updated.frequencies {
+            if item.name == "Oats" && item.revision == 1i64 {
+                saw_old = true
+                assert item.meals == 1u64
+            }
+            if item.name == "Oats renamed" && item.revision == 2i64 {
+                saw_new = true
+                assert item.meals == 1u64
+            }
+        }
+        assert saw_old && saw_new
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/top-ten.db") } {
+        for i in 1..=12u64 {
+            let name = "Food ${i}"
+            let food = meal_week_food(name, "100", "10", "0", "0")?
+            let request = "food-${i}"
+            let _ = Meal.write("p", request, .Ingredient { previous: .None, ingredient: food })?
+        }
+        let items: Vec<Meal.Item> = []
+        for i in 1..=12u64 {
+            let id = "${i}"
+            items.push(meal_week_grams(id, "10")?)
+        }
+        let _ = meal_week_log("p", "all", .Dinner, "2026-03-23T18:00:00+01:00", items)?
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        assert weekly.frequencies.len() == 10u64
+        assert weekly.frequencies[0].name == "Food 1"
+        assert weekly.frequencies[9].name == "Food 7"
+        let saw_eight = false
+        let saw_nine = false
+        for item in weekly.frequencies {
+            if item.name == "Food 8" { saw_eight = true }
+            if item.name == "Food 9" { saw_nine = true }
+        }
+        assert !saw_eight && !saw_nine
+    }
+}
+
+test "meal weekly rounds only once for display" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/rounding.db") } {
+        let food = meal_week_food("Thin", "1", "1", "1", "1")?
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })?
+        let _ = meal_week_one("p", "one", .Breakfast, "2026-03-23T08:00:00+01:00", "1", "33.333")?
+        let _ = meal_week_one("p", "two", .Lunch, "2026-03-23T12:00:00+01:00", "1", "33.333")?
+        let _ = meal_week_one("p", "three", .Dinner, "2026-03-23T18:00:00+01:00", "1", "33.333")?
+        let window = meal_week_window("2026-03-23", "Europe/Budapest", "2026-03-30", "10:00")?
+        let weekly = Meal.weekly("p", window)?
+        let .Some(total) = weekly.total else { assert false; return }
+        assert total.nutrition.kcal == meal_week_dec("1")?
+        let .Some(day_total) = weekly.daily[0].total else { assert false; return }
+        assert day_total.nutrition.kcal == meal_week_dec("1")?
+        assert weekly.daily[0].meals == 3u64
+    }
+}

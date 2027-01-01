@@ -73,6 +73,270 @@ test "pages exclude corrections and logs added after the cursor" {
 }
 
 
+priv fn weight_clock_at(zone: str, date: str, time: str)
+    needs { std.sys.Clock.TestControl } fails { core.Medication.Error } {
+    let resolved = core.Medication.resolve_local(zone, date, time)?
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.nanos(resolved.ns.to_u64()))
+}
+
+test "weekly averages daily means and exposes chronological raw extremes and refs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly.db") } {
+        let zone = "Europe/Budapest"
+        weight_clock_at(zone, "2026-03-23", "08:00")?
+        let monday_morning = Weight.log("a", 70.0)?
+        weight_clock_at(zone, "2026-03-23", "20:00")?
+        let monday_evening = Weight.log("a", 72.0)?
+        weight_clock_at(zone, "2026-03-25", "08:00")?
+        let wednesday = Weight.log("a", 70.0)?
+        weight_clock_at(zone, "2026-03-27", "08:00")?
+        let friday = Weight.log("a", 69.0)?
+        weight_clock_at(zone, "2026-03-29", "08:00")?
+        let sunday = Weight.log("a", 70.0)?
+        let now = core.Medication.resolve_local(zone, "2026-03-30", "10:00")?.ns
+        let window = core.Weekly.window("2026-03-23", zone, now, 0i64)?
+        let weekly = Weight.weekly("a", window)?
+        assert weekly.count == 5u64
+        assert weekly.days == 4u64
+        let .Some(average) = weekly.average_kg else { assert false; return }
+        assert average == 70.0
+        let .Some(change) = weekly.change_kg else { assert false; return }
+        assert change == 0.0
+        assert weekly.daily.len() == 4u64
+        assert weekly.daily[0].date == "2026-03-23"
+        assert weekly.daily[0].average_kg == 71.0
+        assert weekly.daily[0].count == 2u64
+        assert weekly.daily[0].refs.len() == 2u64
+        assert weekly.daily[1].date == "2026-03-25"
+        assert weekly.daily[1].average_kg == 70.0
+        assert weekly.daily[2].date == "2026-03-27"
+        assert weekly.daily[2].average_kg == 69.0
+        assert weekly.daily[3].date == "2026-03-29"
+        assert weekly.daily[3].average_kg == 70.0
+        let .Some(first) = weekly.first else { assert false; return }
+        let .Some(last) = weekly.last else { assert false; return }
+        let .Some(lowest) = weekly.lowest else { assert false; return }
+        let .Some(highest) = weekly.highest else { assert false; return }
+        assert first.id == monday_morning.id
+        assert first.logged_at_ms == monday_morning.logged_at_ms
+        assert last.id == sunday.id
+        assert last.logged_at_ms == sunday.logged_at_ms
+        assert lowest.id == friday.id
+        assert lowest.kg == 69.0
+        assert highest.id == monday_evening.id
+        assert highest.kg == 72.0
+        assert weekly.refs.len() == 5u64
+        assert !weekly.refs_truncated
+        assert !weekly.daily[0].refs_truncated
+        assert weekly.refs[0] == monday_morning.id
+        assert weekly.refs[1] == monday_evening.id
+        assert weekly.refs[2] == wednesday.id
+        assert weekly.refs[3] == friday.id
+        assert weekly.refs[4] == sunday.id
+        let encoded = std.json.encode(weekly)
+        assert encoded.contains("\"averageKg\":")
+        assert encoded.contains("\"changeKg\":")
+        assert encoded.contains("\"loggedAtMs\":")
+        assert !encoded.contains("average_kg")
+    }
+}
+
+test "weekly empty and future windows are unavailable rather than zero" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly-empty.db") } {
+        let zone = "UTC"
+        weight_clock_at(zone, "2026-01-04", "12:00")?
+        let _ = Weight.log("a", 80.0)?
+        let future_now = core.Medication.resolve_local(zone, "2025-12-28", "12:00")?.ns
+        let future = core.Weekly.window("2025-12-29", zone, future_now, 0i64)?
+        let empty = Weight.weekly("a", future)?
+        assert empty.count == 0u64
+        assert empty.days == 0u64
+        assert empty.average_kg.is_none()
+        assert empty.daily.is_empty()
+        assert empty.first.is_none()
+        assert empty.last.is_none()
+        assert empty.lowest.is_none()
+        assert empty.highest.is_none()
+        assert empty.change_kg.is_none()
+        assert empty.refs.is_empty()
+
+        let completed_now = core.Medication.resolve_local(zone, "2026-01-12", "12:00")?.ns
+        let quiet = core.Weekly.window("2026-01-05", zone, completed_now, 0i64)?
+        let quiet_week = Weight.weekly("a", quiet)?
+        assert quiet_week.count == 0u64
+        assert quiet_week.average_kg.is_none()
+
+        let one_now = core.Medication.resolve_local(zone, "2026-01-12", "12:00")?.ns
+        let month_start = core.Weekly.window("2025-12-29", zone, one_now, 0i64)?
+        let single = Weight.weekly("a", month_start)?
+        assert single.count == 1u64
+        assert single.days == 1u64
+        let .Some(avg) = single.average_kg else { assert false; return }
+        assert avg == 80.0
+        assert single.change_kg.is_none()
+    }
+}
+
+test "weekly partial and comparison windows use only elapsed days" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly-partial.db") } {
+        let zone = "Europe/Budapest"
+        weight_clock_at(zone, "2026-01-05", "08:00")?
+        let _ = Weight.log("a", 70.0)?
+        weight_clock_at(zone, "2026-01-06", "08:00")?
+        let _ = Weight.log("a", 71.0)?
+        weight_clock_at(zone, "2026-01-07", "08:00")?
+        let _ = Weight.log("a", 72.0)?
+        weight_clock_at(zone, "2026-01-08", "08:00")?
+        let _ = Weight.log("a", 99.0)?
+        weight_clock_at(zone, "2026-01-12", "08:00")?
+        let _ = Weight.log("a", 80.0)?
+        weight_clock_at(zone, "2026-01-13", "08:00")?
+        let _ = Weight.log("a", 81.0)?
+        weight_clock_at(zone, "2026-01-14", "08:00")?
+        let _ = Weight.log("a", 82.0)?
+        weight_clock_at(zone, "2026-01-15", "08:00")?
+        let _ = Weight.log("a", 99.0)?
+        let now = core.Medication.resolve_local(zone, "2026-01-14", "10:00")?.ns
+        let selected_window = core.Weekly.window("2026-01-14", zone, now, 0i64)?
+        assert selected_window.elapsed == 3u64
+        assert selected_window.partial
+        let selected = Weight.weekly("a", selected_window)?
+        assert selected.count == 3u64
+        assert selected.days == 3u64
+        let .Some(avg) = selected.average_kg else { assert false; return }
+        assert avg == 81.0
+        assert selected.daily.len() == 3u64
+        assert selected.daily[0].date == "2026-01-12"
+        assert selected.daily[2].date == "2026-01-14"
+        let previous_window = core.Weekly.window("2026-01-14", zone, now, 7i64)?
+        assert previous_window.start == "2026-01-05"
+        assert previous_window.elapsed == 3u64
+        let previous = Weight.weekly("a", previous_window)?
+        assert previous.count == 3u64
+        assert previous.days == 3u64
+        let .Some(prev_avg) = previous.average_kg else { assert false; return }
+        assert prev_avg == 71.0
+        assert previous.daily[0].date == "2026-01-05"
+        assert previous.daily[2].date == "2026-01-07"
+    }
+}
+
+test "weekly buckets by reporting zone and reflects corrections at original time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly-zone.db") } {
+        let utc = "UTC"
+        weight_clock_at(utc, "2026-01-05", "00:30")?
+        let early = Weight.log("a", 70.0)?
+        weight_clock_at(utc, "2026-01-05", "23:30")?
+        let late = Weight.log("a", 72.0)?
+        weight_clock_at(utc, "2026-01-06", "12:00")?
+        let _ = Weight.log("b", 100.0)?
+        let now = core.Medication.resolve_local(utc, "2026-01-12", "12:00")?.ns
+        let utc_window = core.Weekly.window("2026-01-05", utc, now, 0i64)?
+        let utc_week = Weight.weekly("a", utc_window)?
+        assert utc_week.count == 2u64
+        assert utc_week.days == 1u64
+        assert utc_week.daily[0].date == "2026-01-05"
+        assert utc_week.daily[0].average_kg == 71.0
+        let budapest_window = core.Weekly.window("2026-01-05", "Europe/Budapest", now, 0i64)?
+        let budapest_week = Weight.weekly("a", budapest_window)?
+        assert budapest_week.count == 2u64
+        assert budapest_week.days == 2u64
+        assert budapest_week.daily[0].date == "2026-01-05"
+        assert budapest_week.daily[0].average_kg == 70.0
+        assert budapest_week.daily[1].date == "2026-01-06"
+        assert budapest_week.daily[1].average_kg == 72.0
+        let .Some(iso) = budapest_week.average_kg else { assert false; return }
+        assert iso == 71.0
+
+        weight_clock_at(utc, "2026-02-01", "12:00")?
+        let corrected = Weight.adjust("a", early.id, 74.0)?
+        assert corrected.id == early.id
+        assert corrected.logged_at_ms == early.logged_at_ms
+        let after_correction = Weight.weekly("a", utc_window)?
+        assert after_correction.count == 2u64
+        let .Some(avg) = after_correction.average_kg else { assert false; return }
+        assert avg == 73.0
+        let .Some(first) = after_correction.first else { assert false; return }
+        assert first.id == early.id
+        assert first.kg == 74.0
+        assert first.logged_at_ms == early.logged_at_ms
+        assert late.id != early.id
+        assert Weight.weekly("b", utc_window)?.count == 1u64
+        assert Weight.list("a", .None)?.items.len() == 2u64
+        assert (try Weight.weekly(" a", utc_window)) is .Err(.InvalidPerson)
+    }
+}
+
+test "weekly range paginates and keeps daily averaging across pages" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly-pages.db") } {
+        weight_clock_at("UTC", "2026-01-07", "12:00")?
+        for index in 0..105 {
+            let _ = Weight.log("a", 60.0 + index.to_f64())?
+        }
+        let _ = Weight.log("b", 200.0)?
+        let now = core.Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+        let window = core.Weekly.window("2026-01-05", "UTC", now, 0i64)?
+        let weekly = Weight.weekly("a", window)?
+        assert weekly.count == 105u64
+        assert weekly.days == 1u64
+        assert weekly.daily.len() == 1u64
+        assert weekly.daily[0].count == 105u64
+        assert weekly.daily[0].refs.len() == 100u64
+        assert weekly.daily[0].refs_truncated
+        assert weekly.refs.len() == 100u64
+        assert weekly.refs_truncated
+        let .Some(avg) = weekly.average_kg else { assert false; return }
+        assert avg == 112.0
+        let daily_avg = weekly.daily[0].average_kg
+        assert daily_avg == 112.0
+        let .Some(first) = weekly.first else { assert false; return }
+        let .Some(last) = weekly.last else { assert false; return }
+        assert first.kg == 60.0
+        assert last.kg == 164.0
+        let .Some(lowest) = weekly.lowest else { assert false; return }
+        let .Some(highest) = weekly.highest else { assert false; return }
+        assert lowest.kg == 60.0
+        assert highest.kg == 164.0
+        assert weekly.refs[0] == first.id
+        assert weekly.daily[0].refs[0] == first.id
+        assert weekly.refs[99] == weekly.daily[0].refs[99]
+        assert weekly.refs[99] != last.id
+    }
+}
+
+test "weekly bounds weekly and daily refs independently across days" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Sqlite("/weekly-ref-bound.db") } {
+        weight_clock_at("UTC", "2026-01-05", "08:00")?
+        for index in 0..51 {
+            let _ = Weight.log("a", 60.0 + index.to_f64())?
+        }
+        weight_clock_at("UTC", "2026-01-06", "08:00")?
+        for index in 0..50 {
+            let _ = Weight.log("a", 111.0 + index.to_f64())?
+        }
+        let now = core.Medication.resolve_local("UTC", "2026-01-12", "12:00")?.ns
+        let window = core.Weekly.window("2026-01-05", "UTC", now, 0i64)?
+        let weekly = Weight.weekly("a", window)?
+        assert weekly.count == 101u64
+        assert weekly.days == 2u64
+        assert weekly.refs.len() == 100u64
+        assert weekly.refs_truncated
+        assert weekly.daily.len() == 2u64
+        assert weekly.daily[0].count == 51u64
+        assert weekly.daily[0].refs.len() == 51u64
+        assert !weekly.daily[0].refs_truncated
+        assert weekly.daily[0].average_kg == 85.0
+        assert weekly.daily[1].count == 50u64
+        assert weekly.daily[1].refs.len() == 50u64
+        assert !weekly.daily[1].refs_truncated
+        assert weekly.daily[1].average_kg == 135.5
+        let .Some(avg) = weekly.average_kg else { assert false; return }
+        assert avg == 110.25
+        let encoded = std.json.encode(weekly)
+        assert encoded.contains("\"refsTruncated\":true")
+    }
+}
+
 priv layer FailingSql: core.Sql {
     fn query(sql: str, params: Vec<bsqlite.OwnedVal>, shape: str) -> core.SqlRows fails { core.SqlError } {
         fail .Storage
@@ -297,6 +561,8 @@ test "legacy weight tables migrate in place preserving events and request receip
 }
 
 test "weight storage failures map to Storage" {
+    let now = core.Medication.resolve_local("UTC", "2026-01-07", "12:00")?.ns
+    let window = core.Weekly.window("2026-01-05", "UTC", now, 0i64)?
     provide { FailingSql, Events } {
         assert (try Weight.log("a", 70.0)) is .Err(.Storage)
         assert (try Weight.log("a", 70.0, .Some("request"))) is .Err(.Storage)
@@ -304,6 +570,7 @@ test "weight storage failures map to Storage" {
         assert (try Weight.adjust("a", 1, 70.0, .Some("request"))) is .Err(.Storage)
         assert (try Weight.getLatest("a")) is .Err(.Storage)
         assert (try Weight.list("a", .None)) is .Err(.Storage)
+        assert (try Weight.weekly("a", window)) is .Err(.Storage)
     }
 }
 
