@@ -4,24 +4,50 @@ pub fn workout_schema() -> str {
     """
         CREATE TABLE IF NOT EXISTS workout_events (
             seq INTEGER PRIMARY KEY,
-            person TEXT NOT NULL,
+            person TEXT NOT NULL CHECK (length(trim(person)) > 0),
             person_seq INTEGER NOT NULL CHECK (person_seq > 0),
-            request TEXT NOT NULL,
+            request TEXT NOT NULL CHECK (length(trim(request)) > 0),
             command TEXT NOT NULL,
-            entity TEXT NOT NULL,
+            entity TEXT NOT NULL CHECK (entity GLOB '[1-9]*'
+                AND entity NOT GLOB '*[^0-9]*'
+                AND length(entity) <= 19
+                AND CAST(CAST(entity AS INTEGER) AS TEXT) = entity),
             revision INTEGER NOT NULL CHECK (revision > 0),
             recorded_ns INTEGER NOT NULL,
             day TEXT,
-            retracted INTEGER NOT NULL DEFAULT 0,
+            retracted INTEGER NOT NULL DEFAULT 0 CHECK (retracted IN (0,1)),
             body TEXT NOT NULL,
+            entity_num INTEGER GENERATED ALWAYS AS (CAST(entity AS INTEGER)) STORED,
             UNIQUE(person, person_seq),
             UNIQUE(person, request),
             UNIQUE(person, entity, revision),
-            CHECK (retracted = 1 OR day IS NOT NULL)
+            CHECK ((retracted = 1 AND day IS NULL) OR (retracted = 0 AND day IS NOT NULL)),
+            CHECK (day IS NULL OR (length(day) = 10
+                AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                AND date(day) IS NOT NULL AND date(day) = day)),
+            CHECK (CASE WHEN json_valid(command) THEN
+                json_type(command) = 'object'
+                AND ((json_extract(command,'$.type') IS 'log' AND revision = 1)
+                  OR ((json_extract(command,'$.type') IS 'correct'
+                       OR json_extract(command,'$.type') IS 'retract')
+                      AND json_extract(command,'$.id') IS entity
+                      AND json_extract(command,'$.revision') IS revision - 1))
+                ELSE 0 END),
+            CHECK (CASE WHEN json_valid(body) THEN
+                json_type(body) = 'object'
+                AND json_extract(body,'$.id') IS entity
+                AND json_extract(body,'$.revision') IS revision
+                AND (json_extract(body,'$.retracted') IS 0 OR json_extract(body,'$.retracted') IS 1)
+                AND json_extract(body,'$.retracted') IS retracted
+                AND (retracted = 1 OR json_extract(body,'$.workout.day') IS day)
+                ELSE 0 END)
         );
         CREATE INDEX IF NOT EXISTS workout_day ON workout_events(person, day, entity, seq);
         CREATE INDEX IF NOT EXISTS workout_entity ON workout_events(person, entity, revision);
         CREATE INDEX IF NOT EXISTS workout_history ON workout_events(person, person_seq);
+        CREATE INDEX IF NOT EXISTS workout_entity_num ON workout_events(person, entity_num);
+        CREATE INDEX IF NOT EXISTS workout_entity_history ON workout_events(person, entity, person_seq);
+        CREATE INDEX IF NOT EXISTS workout_day_num ON workout_events(person, day, retracted, entity_num);
         """
 }
 
@@ -29,7 +55,7 @@ priv fn open_workouts(path: str) -> std.sync.Mutex<bsqlite.Database>
     needs { std.sys.Fs, std.sys.Clock } fails { Workout.Error } {
     let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(workout_schema()) catch { _ => fail .Storage }
+    let _ = core.internal.migrate(mut db, "workout_events", workout_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -66,7 +92,7 @@ priv fn replay_workout(person: str, request: str, command: str) -> Option<Workou
 
 priv fn next_workout_id(person: str) -> str needs { Sql } fails { Workout.Error } {
     let rows = workout_rows("i", """
-        SELECT COALESCE(MAX(CAST(entity AS INTEGER)),0)+1
+        SELECT COALESCE(MAX(entity_num),0)+1
         FROM workout_events WHERE person=?
         """, [bsqlite.OwnedVal.text(person)])?
     let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail .Storage }
@@ -109,9 +135,10 @@ priv fn append_workout(person: str, request: str, entity: str, revision: i64,
         bsqlite.OwnedVal.text(body),
     ]
     Sql.execute("""
-        INSERT OR IGNORE INTO workout_events
+        INSERT INTO workout_events
         (person,person_seq,request,command,entity,revision,recorded_ns,day,retracted,body)
         VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT DO NOTHING
         """, params) catch { _ => fail .Storage }
 }
 
@@ -139,17 +166,20 @@ priv fn workout_review(person: str, day: str, cursor: Option<str>, limit: u64)
             LEFT JOIN workout_events newer
               ON newer.person=e.person AND newer.entity=e.entity AND newer.revision>e.revision
             WHERE e.person=?1 AND e.day=?2 AND e.retracted=0 AND newer.seq IS NULL
-              AND CAST(e.entity AS INTEGER) > ?3
-            ORDER BY CAST(e.entity AS INTEGER) ASC LIMIT 16
+              AND e.entity_num > ?3
+            ORDER BY e.entity_num ASC LIMIT 16
             """, [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(day), .Int(next_after)])?
         if rows.is_empty() { break }
         let fetched = rows.len()
         for row in rows.rows {
+            if items.len() == limit {
+                return Workout.Page { items, next_cursor: last }
+            }
             let .Some(id) = row.vals[0].as_str() else { fail .Storage }
             let id_number = std.num.parse_i64(id) catch { _ => fail .Storage }
             let record = decode_workout_cell(row.vals[1])?
             let size = std.json.encode(record).len()
-            if items.len() == limit || (!items.is_empty() && bytes + size > 524288u64) {
+            if !items.is_empty() && bytes + size > 524288u64 {
                 return Workout.Page { items, next_cursor: last }
             }
             last = .Some(workout_cursor(scope, id_number))
@@ -194,28 +224,33 @@ priv fn workout_history(person: str, id: Option<str>, include_retracted: bool,
     let last: Option<str> = .None
     let bytes: u64 = 0u64
     let next_before: i64 = before
-    let filter_cell = workout_opt_text(id)
     while true {
-        let rows = workout_rows("is", """
-            SELECT e.person_seq,e.body FROM workout_events e
-            WHERE e.person=?1
-              AND (?2 IS NULL OR e.entity=?2)
-              AND (?3 = 1 OR e.retracted = 0)
-              AND (?4 = 0 OR e.person_seq < ?4)
-            ORDER BY e.person_seq DESC LIMIT 16
-            """, [
-                bsqlite.OwnedVal.text(person),
-                filter_cell.clone(),
-                .Int(include),
-                .Int(next_before),
-            ])?
+        let sql_parts: Vec<str> = []
+        sql_parts.push("SELECT e.person_seq,e.body FROM workout_events e WHERE e.person=?")
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+        if id is .Some(wanted) {
+            sql_parts.push("AND e.entity=?")
+            params.push(bsqlite.OwnedVal.text(wanted))
+        }
+        if !include_retracted {
+            sql_parts.push("AND e.retracted=0")
+        }
+        if next_before > 0 {
+            sql_parts.push("AND e.person_seq < ?")
+            params.push(.Int(next_before))
+        }
+        sql_parts.push("ORDER BY e.person_seq DESC LIMIT 16")
+        let rows = workout_rows("is", std.text.join(sql_parts, " "), params)?
         if rows.is_empty() { break }
         let fetched = rows.len()
         for row in rows.rows {
+            if items.len() == limit {
+                return Workout.Page { items, next_cursor: last }
+            }
             let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
             let record = decode_workout_cell(row.vals[1])?
             let size = std.json.encode(record).len()
-            if items.len() == limit || (!items.is_empty() && bytes + size > 524288u64) {
+            if !items.is_empty() && bytes + size > 524288u64 {
                 return Workout.Page { items, next_cursor: last }
             }
             last = .Some(workout_cursor(scope, seq))
@@ -298,15 +333,18 @@ pub layer Workout.Events: Workout needs { Sql } {
         if revision is .Some(value) {
             if value < 1i64 { fail .InvalidInput }
         }
-        let rows = workout_rows("s", """
-            SELECT body FROM workout_events
-            WHERE person=?1 AND entity=?2 AND (?3 IS NULL OR revision=?3)
-            ORDER BY revision DESC LIMIT 1
-            """, [
-                bsqlite.OwnedVal.text(person),
-                bsqlite.OwnedVal.text(id),
-                if revision is .Some(value) { .Int(value) } else { .Null },
-            ])?
+        let sql_parts: Vec<str> = []
+        sql_parts.push("SELECT body FROM workout_events WHERE person=? AND entity=?")
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(person),
+            bsqlite.OwnedVal.text(id),
+        ]
+        if revision is .Some(value) {
+            sql_parts.push("AND revision=?")
+            params.push(.Int(value))
+        }
+        sql_parts.push("ORDER BY revision DESC LIMIT 1")
+        let rows = workout_rows("s", std.text.join(sql_parts, " "), params)?
         if rows.is_empty() { fail .NotFound }
         decode_workout_cell(rows.rows[0].vals[0])?
     }

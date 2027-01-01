@@ -22,14 +22,20 @@ function cleanupIssued(db, now, issuer) {
       .prepare(
         `DELETE FROM oauth_credentials
         WHERE kind = 'access' AND expires_at != ?1 AND expires_at <= ?2
-          AND family IN (SELECT id FROM oauth_families WHERE issuer = ?3)`,
+          AND EXISTS (
+            SELECT 1 FROM oauth_families f
+            WHERE f.id = oauth_credentials.family AND f.issuer = ?3
+          )`,
       )
       .bind(NO_EXPIRY, now, issuer),
     db
       .prepare(
         `DELETE FROM oauth_credentials
         WHERE kind = 'code' AND spent_by IS NULL AND expires_at != ?1 AND expires_at <= ?2
-          AND family IN (SELECT id FROM oauth_families WHERE issuer = ?3)`,
+          AND EXISTS (
+            SELECT 1 FROM oauth_families f
+            WHERE f.id = oauth_credentials.family AND f.issuer = ?3
+          )`,
       )
       .bind(NO_EXPIRY, now, issuer),
     db
@@ -50,10 +56,11 @@ function cleanupRedeem(db, now, issuer, hash, kind) {
       .prepare(
         `DELETE FROM oauth_credentials
         WHERE kind = 'access' AND expires_at != ?1 AND expires_at <= ?2
-          AND family IN (
-            SELECT c.family FROM oauth_credentials c
+          AND EXISTS (
+            SELECT 1 FROM oauth_credentials c
             JOIN oauth_families f ON f.id = c.family
             WHERE c.hash = ?3 AND c.kind = ?4 AND f.issuer = ?5
+              AND c.family = oauth_credentials.family
           )`,
       )
       .bind(NO_EXPIRY, now, hash, kind, issuer),
@@ -61,10 +68,11 @@ function cleanupRedeem(db, now, issuer, hash, kind) {
       .prepare(
         `DELETE FROM oauth_families
         WHERE issuer = ?1 AND expires_at != ?2 AND expires_at <= ?3
-          AND id IN (
-            SELECT c.family FROM oauth_credentials c
+          AND EXISTS (
+            SELECT 1 FROM oauth_credentials c
             JOIN oauth_families f ON f.id = c.family
             WHERE c.hash = ?4 AND c.kind = ?5 AND f.issuer = ?1
+              AND c.family = oauth_families.id
           )`,
       )
       .bind(issuer, NO_EXPIRY, now, hash, kind),
@@ -76,21 +84,29 @@ export async function issueCode(env, email, challenge) {
   const now = Date.now();
   const id = crypto.randomUUID();
   const code = secret();
-  await db.batch([
-    ...cleanupIssued(db, now, env.AUTH_ORIGIN),
+  const cleanup = cleanupIssued(db, now, env.AUTH_ORIGIN);
+  const results = await db.batch([
+    ...cleanup,
     db
       .prepare(
         `INSERT INTO oauth_families (id, issuer, email, expires_at)
-      VALUES (?, ?, ?, ?)`,
+      SELECT ?1, ?2, ?3, ?4
+      WHERE EXISTS (SELECT 1 FROM memberships m WHERE m.email = ?3)
+        AND EXISTS (SELECT 1 FROM auth_invites i WHERE i.email = ?3)`,
       )
       .bind(id, env.AUTH_ORIGIN, email, NO_EXPIRY),
     db
       .prepare(
         `INSERT INTO oauth_credentials (hash, family, kind, challenge, expires_at)
-      VALUES (?, ?, 'code', ?, ?)`,
+      SELECT ?1, ?2, 'code', ?3, ?4
+      WHERE EXISTS (
+        SELECT 1 FROM oauth_families f WHERE f.id = ?2 AND f.email = ?5
+      )`,
       )
-      .bind(await digest(code), id, challenge, now + 60_000),
+      .bind(await digest(code), id, challenge, now + 60_000, email),
   ]);
+  if (results?.[cleanup.length]?.meta?.changes !== 1) return null;
+  if (results?.[cleanup.length + 1]?.meta?.changes !== 1) return null;
   return code;
 }
 

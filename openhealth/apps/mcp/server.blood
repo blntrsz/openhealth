@@ -4,10 +4,10 @@ priv const SERVER_VERSION: str = "0.1.0"
 
 priv fn new_session(t: i18n.Labels) -> mcp.Session fails { mcp.Error } {
     let log = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","kg"],"additionalProperties":false}"#,
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"kg":{"type":"number","exclusiveMinimum":0},"requestId":{"type":"string","minLength":1}},"required":["personId","kg"],"additionalProperties":false}"#,
     )?
     let adjust = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"id":{"type":"integer","minimum":1},"kg":{"type":"number","exclusiveMinimum":0}},"required":["personId","id","kg"],"additionalProperties":false}"#,
+        r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1},"id":{"type":"integer","minimum":1},"kg":{"type":"number","exclusiveMinimum":0},"requestId":{"type":"string","minLength":1}},"required":["personId","id","kg"],"additionalProperties":false}"#,
     )?
     let latest = mcp.Schema.parse(
         r#"{"type":"object","properties":{"personId":{"type":"string","minLength":1}},"required":["personId"],"additionalProperties":false}"#,
@@ -73,7 +73,9 @@ priv fn handle(mut session: mcp.Session, call: mcp.Tool.Call, t: i18n.Labels)
         mcp.Error { .. } => mcp.Tool.Result.error(t.weight_encode_error.clone())
         core.weight.Error.InvalidPerson => mcp.Tool.Result.error(t.weight_invalid_person.clone())
         core.weight.Error.InvalidWeight => mcp.Tool.Result.error(t.weight_invalid_weight.clone())
+        core.weight.Error.InvalidInput => mcp.Tool.Result.error(t.weight_invalid_input.clone())
         core.weight.Error.NotFound => mcp.Tool.Result.error(t.weight_not_found.clone())
+        core.weight.Error.Conflict => mcp.Tool.Result.error(t.weight_conflict.clone())
         core.weight.Error.InvalidCursor => mcp.Tool.Result.error(t.weight_invalid_cursor.clone())
         core.weight.Error.Storage => mcp.Tool.Result.error(t.weight_storage_error.clone())
     }

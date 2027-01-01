@@ -109,8 +109,8 @@ priv fn sort_occurrences_in_place(mut items: Vec<Medication.Occurrence>) {
     }
 }
 
-// Compatibility: public callers use `?`; sorting itself cannot fail.
-pub fn Medication.sorted_occurrences(items: Vec<Medication.Occurrence>) -> Vec<Medication.Occurrence> fails { Medication.Error } {
+// Sorting occurrences is pure and cannot fail.
+pub fn Medication.sorted_occurrences(items: Vec<Medication.Occurrence>) -> Vec<Medication.Occurrence> {
     let out = items.clone()
     sort_occurrences_in_place(mut out)
     out

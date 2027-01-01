@@ -4,6 +4,21 @@ priv fn example() -> Lab.Report fails { std.json.Bad } {
     std.json.decode<Lab.Report>(r#"{"laboratory":"example","externalId":"sample","collectedAt":"2025-01-02T03:04:05Z","observations":[{"id":"a","biomarker":"marker","source":{"label":"Test","value":">1,230","page":1},"value":{"type":"quantity","amount":"1.230","comparator":">","unit":"mg/L"},"referenceRanges":[{"kind":"reference","high":"1.00"}],"interpretation":"high"},{"id":"b","source":{"label":"Screen","value":"Negative"},"value":{"type":"coded","code":"negative"}}]}"#)?
 }
 
+priv fn lab_test_exec_ok(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn lab_test_exec_rejected(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) {
+        .Ok(_) => false,
+        .Err(.Constraint) => true,
+        .Err(_) => false,
+    }
+}
+
 test "tagged lab results round trip without dropping qualifiers or scale" {
     let report = example()?
     let encoded = std.json.encode(report)
@@ -22,6 +37,8 @@ test "atomic imports, retries, corrections and retractions survive reopening" {
             assert receipt.report_id == "1"
             assert Lab.log("a", report)?.report_id == receipt.report_id
             assert (try Lab.get("b", "1")) is .Err(.NotFound)
+            assert (try Lab.adjust("b", receipt.report_id, 1, report.observations[0].clone(), "cross")) is .Err(.NotFound)
+            assert (try Lab.retract("b", receipt.report_id, 1, "cross")) is .Err(.NotFound)
             let other = report.clone()
             other.notes = .Some("different")
             assert (try Lab.log("a", other)) is .Err(.Conflict)
@@ -295,6 +312,56 @@ test "replaying the original report does not undo corrections or retractions" {
     }
 }
 
+
+test "search pages advance the cursor across event batches without scanning past the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-search.db") } {
+        for i in 0..20u64 {
+            let report = example()?
+            report.external_id = "search-$i"
+            report.observations[0].source.label = if i == 17u64 || i == 0u64 { "Unique needle" } else { "Other" }
+            report.observations[1].source.label = "Screen"
+            let receipt = Lab.log("a", report)?
+            if i == 0u64 { assert receipt.report_id == "1" }
+            if i == 17u64 { assert receipt.report_id == "18" }
+        }
+        let first = Lab.list("a", .Search("needle"), .None, 1)?
+        assert first.items.len() == 1
+        assert first.items[0].report_id == "18"
+        assert first.next_cursor.is_some()
+        let second = Lab.list("a", .Search("needle"), first.next_cursor, 1)?
+        assert second.items.len() == 1
+        assert second.items[0].report_id == "1"
+        assert second.next_cursor.is_none()
+    }
+}
+
+test "lab schema enforces canonical ids, JSON bodies and revision-kind consistency" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let report = example()?
+        let body = std.json.encode(report)
+        let db = core.internal.open_database("/lab-schema.db") catch { _ => { assert false; return } }
+        let _ = db.exec(lab_schema()) catch { _ => { assert false; return } }
+        let insert = "INSERT INTO lab_events (id,person,laboratory,external_id,revision,collected_ns,recorded_ns,kind,reason,body) VALUES "
+        let good_sql = "$insert (1,'a','example','sample',1,1,1,'recorded',NULL,'$body')"
+        assert lab_test_exec_ok(mut db, good_sql)
+        let bad_sqls: Vec<str> = [
+            "$insert (0,'a','example','zero',1,1,1,'recorded',NULL,'$body')",
+            "$insert (2,'b','example','nonjson',1,1,1,'recorded',NULL,'not-json')",
+            "$insert (3,'a','example','array',1,1,1,'recorded',NULL,'[]')",
+            "$insert (4,'a','example','mismatch',1,1,1,'recorded',NULL,'$body')",
+            "$insert (5,'a','example','sample',2,1,1,'recorded',NULL,'$body')",
+            "$insert (6,'a','example','sample',2,1,1,'retracted',NULL,'$body')",
+            "$insert (7,'a','   ','blank',1,1,1,'recorded',NULL,'$body')",
+            "$insert (8,'a','example','early',1,1,1,'corrected',NULL,'$body')",
+            "$insert (10,'a','example','emptyobj',1,1,1,'recorded',NULL,'{}')",
+        ]
+        for sql in bad_sqls {
+            assert lab_test_exec_rejected(mut db, sql)
+        }
+        assert lab_test_exec_ok(mut db, "$insert (9,'a','example','sample',2,1,1,'retracted','done',NULL)")
+        bsqlite.Database.close(move db)
+    }
+}
 
 test "lab transaction faults poison session while preserving primary errors" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {

@@ -77,22 +77,57 @@ test("cloud OAuth grants: non-expiring authorizations and legacy caps", async (t
       assert.equal((await credential(again.refresh_token, "refresh")).family_expires_at, -1);
     });
 
-    await t.test("authorization codes expire after 60 seconds and expired codes never revive", async () => {
+    await t.test("authorization codes expire after 60 seconds, spent codes are retained and cleanup drops expired unspent codes", async () => {
       await resetGrants();
       now = Date.parse("2027-02-01T00:00:00Z");
       const wrongVerifier = await issueCode(env, email, challenge);
       assert.equal(await exchangeCode(env, wrongVerifier, "z".repeat(43)), null);
       assert.ok(await exchangeCode(env, wrongVerifier, verifier));
+      const spentHash = await digest(wrongVerifier);
 
       const expiredCode = await issueCode(env, email, challenge);
+      const expiredHash = await digest(expiredCode);
+      const expiredFamily = await d1
+        .prepare("SELECT family FROM oauth_credentials WHERE hash = ?")
+        .bind(expiredHash)
+        .first();
+      assert.ok(expiredFamily?.family);
       now += 60_000;
       assert.equal(await exchangeCode(env, expiredCode, verifier), null);
       now += DAY;
       assert.equal(await exchangeCode(env, expiredCode, verifier), null);
-      assert.equal(
-        (await d1.prepare("SELECT count(*) AS n FROM oauth_credentials WHERE kind = 'code'").first()).n,
-        0,
+
+      // BR-006: spent codes stay for replay detection. Expired code exchange
+      // denies reuse without deleting the row; the next issuance cleans it up.
+      const retainedSpent = await d1
+        .prepare("SELECT spent_by FROM oauth_credentials WHERE hash = ? AND kind = 'code'")
+        .bind(spentHash)
+        .first();
+      assert.ok(retainedSpent?.spent_by);
+      assert.ok(
+        await d1.prepare("SELECT 1 FROM oauth_credentials WHERE hash = ?").bind(expiredHash).first(),
       );
+
+      const nextCode = await issueCode(env, email, challenge);
+      assert.ok(
+        !(await d1.prepare("SELECT 1 FROM oauth_credentials WHERE hash = ?").bind(expiredHash).first()),
+      );
+      assert.ok(
+        !(await d1.prepare("SELECT 1 FROM oauth_families WHERE id = ?").bind(expiredFamily.family).first()),
+      );
+      assert.ok(
+        await d1
+          .prepare("SELECT spent_by FROM oauth_credentials WHERE hash = ?")
+          .bind(spentHash)
+          .first(),
+      );
+      assert.ok(
+        await d1
+          .prepare("SELECT 1 FROM oauth_credentials WHERE hash = ?")
+          .bind(await digest(nextCode))
+          .first(),
+      );
+      assert.equal(await exchangeCode(env, expiredCode, verifier), null);
     });
 
     await t.test("refresh rotation, code replay and explicit revocation end the grant", async () => {

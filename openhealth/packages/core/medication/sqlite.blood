@@ -7,9 +7,9 @@ pub fn medication_schema() -> str {
             person TEXT NOT NULL,
             request TEXT NOT NULL,
             command TEXT NOT NULL,
-            stream TEXT NOT NULL,
+            stream TEXT NOT NULL CHECK (stream IN ('regimen','record')),
             entity TEXT NOT NULL,
-            revision INTEGER NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
             recorded_ns INTEGER NOT NULL,
             effective_from TEXT,
             local_date TEXT,
@@ -17,16 +17,59 @@ pub fn medication_schema() -> str {
             occurrence_id TEXT,
             regimen_id TEXT,
             state TEXT,
-            retracted INTEGER NOT NULL DEFAULT 0,
+            retracted INTEGER NOT NULL DEFAULT 0 CHECK (retracted IN (0,1)),
             context TEXT,
             body TEXT NOT NULL,
             UNIQUE(person, request),
-            UNIQUE(person, stream, entity, revision)
+            UNIQUE(person, stream, entity, revision),
+            CHECK (entity GLOB '[1-9]*' AND entity NOT GLOB '*[^0-9]*'),
+            CHECK (COALESCE(state IS NULL OR state IN ('taken','skipped'), 0)),
+            CHECK (COALESCE(regimen_id IS NULL OR (regimen_id GLOB '[1-9]*' AND regimen_id NOT GLOB '*[^0-9]*'), 0)),
+            CHECK (COALESCE(context IS NULL OR (CASE WHEN json_valid(context) THEN
+                COALESCE(json_extract(context,'$.occurrenceId') = occurrence_id, 0)
+                AND COALESCE(json_extract(context,'$.regimenId') = regimen_id, 0)
+                AND COALESCE(json_extract(context,'$.localDate') = local_date, 0)
+                ELSE 0 END), 0)),
+            CHECK (COALESCE((stream = 'regimen'
+                AND state IS NULL
+                AND retracted = 0
+                AND effective_from IS NOT NULL
+                AND effective_from GLOB '????-??-??'
+                AND local_date IS NULL
+                AND occurrence_id IS NULL
+                AND regimen_id IS entity
+                AND context IS NULL)
+                OR (stream = 'record'
+                AND COALESCE(state IN ('taken','skipped'), 0)
+                AND effective_from IS NULL
+                AND local_date IS NOT NULL
+                AND local_date GLOB '????-??-??'
+                AND ((occurrence_id IS NULL AND regimen_id IS NULL AND context IS NULL)
+                  OR (occurrence_id IS NOT NULL AND regimen_id IS NOT NULL AND context IS NOT NULL
+                      AND occurrence_id GLOB (regimen_id || ':????-??-??:??:??')
+                      AND substr(occurrence_id, length(regimen_id) + 2, 10) = local_date))), 0)),
+            CHECK (COALESCE(CASE WHEN json_valid(command) THEN
+                (stream = 'regimen' AND COALESCE(json_extract(command,'$.op') IN ('set_regimen','end_regimen'), 0))
+                OR (stream = 'record' AND COALESCE(json_extract(command,'$.op') IN ('record_intake','skip_dose','correct_record'), 0))
+                ELSE 0 END, 0)),
+            CHECK (COALESCE(CASE WHEN json_valid(body) THEN
+                COALESCE(json_extract(body,'$.id') = entity, 0)
+                AND COALESCE(json_extract(body,'$.revision') = revision, 0)
+                AND (stream = 'regimen'
+                    OR (stream = 'record'
+                        AND COALESCE(json_extract(body,'$.state') = state, 0)
+                        AND COALESCE(json_extract(body,'$.retracted') IN (0,1), 0)
+                        AND COALESCE(json_extract(body,'$.retracted') = retracted, 0)
+                        AND COALESCE(json_extract(body,'$.localDate') = local_date, 0)
+                        AND (json_extract(body,'$.occurrenceId') IS occurrence_id)
+                        AND (json_extract(body,'$.regimenId') IS regimen_id)))
+                ELSE 0 END, 0))
         );
         CREATE INDEX IF NOT EXISTS medication_order ON medication_events(person, stream, sort_ns, seq);
         CREATE INDEX IF NOT EXISTS medication_entity ON medication_events(person, stream, entity, revision);
         CREATE INDEX IF NOT EXISTS medication_occurrence ON medication_events(person, occurrence_id, revision);
-        CREATE INDEX IF NOT EXISTS medication_regimen ON medication_events(person, regimen_id, sort_ns);
+        CREATE INDEX IF NOT EXISTS medication_regimen ON medication_events(person, regimen_id, sort_ns, seq);
+        CREATE INDEX IF NOT EXISTS medication_history_date ON medication_events(person, stream, local_date, sort_ns, seq);
         """
 }
 
@@ -159,12 +202,13 @@ priv fn insert_event(person: str, request: str, command: str, stream: MedStream,
         opt_text(context),
         bsqlite.OwnedVal.text(body),
     ]
-    let _ = med_execute("""
+    let written = med_execute("""
         INSERT INTO medication_events
         (person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,
          occurrence_id,regimen_id,state,retracted,context,body)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, params)?
+    if written.changed != 1i64 { fail .Storage }
     ()
 }
 
@@ -187,12 +231,12 @@ priv fn load_latest_regimens(person: str) -> Vec<Medication.RegimenRecord>
           ON newer.person=e.person AND newer.stream='regimen' AND newer.entity=e.entity
           AND newer.revision>e.revision
         WHERE e.person=? AND e.stream='regimen' AND newer.seq IS NULL
-        ORDER BY CAST(e.entity AS INTEGER) ASC
         """, [bsqlite.OwnedVal.text(person)])?
     let out: Vec<Medication.RegimenRecord> = []
     for row in rows.rows {
         out.push(decode_regimen_cell(row.vals[0])?)
     }
+    out.sort_by { a, b => compare_regimen_ids(a.id, b.id) }
     out
 }
 
@@ -214,13 +258,14 @@ priv fn load_all_snapshots(person: str) -> Vec<Medication.RegimenSnapshot>
     needs { Sql } fails { Medication.Error } {
     let rows = med_rows("ss", """
         SELECT effective_from,body FROM medication_events
-        WHERE person=? AND stream='regimen' ORDER BY CAST(entity AS INTEGER) ASC, revision ASC
+        WHERE person=? AND stream='regimen'
         """, [bsqlite.OwnedVal.text(person)])?
     let out: Vec<Medication.RegimenSnapshot> = []
     for row in rows.rows {
         let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
         out.push(decode_regimen_snapshot(effective_from, row.vals[1])?)
     }
+    out.sort_by { a, b => compare_snapshot_order(a, b) }
     out
 }
 
@@ -409,27 +454,17 @@ pub layer Medication.Events: Medication needs { Sql } {
         }
         if matched.is_empty() { return Medication.RegimenList { items: [] } }
         let active = load_active_records(person)?
+        let groups = group_timelines_owned(load_all_snapshots(person)?)
+        let group_index: Map<str, u64> = Map.new()
+        for i in 0..groups.len() { group_index.insert(groups[i].id.clone(), i) }
         let items: Vec<Medication.RegimenView> = []
         let remaining = occurrence_limit()
-        if status == "all" {
-            let groups = group_timelines_owned(load_all_snapshots(person)?)
-            let group_index: Map<str, u64> = Map.new()
-            for i in 0..groups.len() { group_index.insert(groups[i].id.clone(), i) }
-            for record in matched {
-                let .Some(index) = group_index.get_cloned(record.id) else { fail .Storage }
-                let (progress, used) = course_progress_with_budget(groups[index].snapshots, active, now, remaining)?
-                remaining -= used
-                let current_status = regimen_record_status(record, now)?
-                items.push(regimen_view(record, current_status, move progress))
-            }
-        } else {
-            for record in matched {
-                let timeline = load_timeline(person, record.id)?
-                let (progress, used) = course_progress_with_budget(timeline, active, now, remaining)?
-                remaining -= used
-                let current_status = regimen_record_status(record, now)?
-                items.push(regimen_view(record, current_status, move progress))
-            }
+        for record in matched {
+            let .Some(index) = group_index.get_cloned(record.id) else { fail .Storage }
+            let (progress, used) = course_progress_with_budget(groups[index].snapshots, active, now, remaining)?
+            remaining -= used
+            let current_status = regimen_record_status(record, now)?
+            items.push(regimen_view(record, current_status, move progress))
         }
         Medication.RegimenList { items }
     }
@@ -695,30 +730,39 @@ pub layer Medication.Events: Medication needs { Sql } {
             before_sort = .Int(edge_sort)
             before_seq = .Int(n)
         }
-        let include_int: i64 = if include_retracted { 1i64 } else { 0i64 }
-        let params: Vec<bsqlite.OwnedVal> = [
-            bsqlite.OwnedVal.text(person),
-            opt_text(from),
-            opt_text(to),
-            opt_text(regimen_id),
-            .Int(include_int),
-            before_sort,
-            before_seq,
-            .Int((limit + 1u64).to_i64()),
-        ]
-        let rows = med_rows("is", """
+        let sql_parts: Vec<str> = []
+        sql_parts.push("""
             SELECT e.seq,e.body FROM medication_events e
             LEFT JOIN medication_events newer
               ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
               AND newer.revision>e.revision
-            WHERE e.person=?1 AND e.stream='record' AND newer.seq IS NULL
-              AND (?2 IS NULL OR e.local_date >= ?2)
-              AND (?3 IS NULL OR e.local_date <= ?3)
-              AND (?4 IS NULL OR e.regimen_id = ?4)
-              AND (?5 = 1 OR e.retracted = 0)
-              AND (?6 IS NULL OR e.sort_ns < ?6 OR (e.sort_ns = ?6 AND e.seq < ?7))
-            ORDER BY e.sort_ns DESC,e.seq DESC LIMIT ?8
-            """, params)?
+            WHERE e.person=? AND e.stream='record' AND newer.seq IS NULL
+            """)
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+        if from is .Some(value) {
+            sql_parts.push("AND e.local_date >= ?")
+            params.push(bsqlite.OwnedVal.text(value))
+        }
+        if to is .Some(value) {
+            sql_parts.push("AND e.local_date <= ?")
+            params.push(bsqlite.OwnedVal.text(value))
+        }
+        if regimen_id is .Some(value) {
+            sql_parts.push("AND e.regimen_id = ?")
+            params.push(bsqlite.OwnedVal.text(value))
+        }
+        if !include_retracted {
+            sql_parts.push("AND e.retracted = 0")
+        }
+        if cursor is .Some(_) {
+            sql_parts.push("AND (e.sort_ns < ? OR (e.sort_ns = ? AND e.seq < ?))")
+            params.push(before_sort.clone())
+            params.push(before_sort)
+            params.push(before_seq)
+        }
+        sql_parts.push("ORDER BY e.sort_ns DESC,e.seq DESC LIMIT ?")
+        params.push(.Int((limit + 1u64).to_i64()))
+        let rows = med_rows("is", std.text.join(sql_parts, " "), params)?
         let items: Vec<Medication.Record> = []
         let last_seq = 0i64
         let has_more = rows.rows.len() > limit
@@ -752,7 +796,7 @@ priv fn open_medications(path: str) -> std.sync.Mutex<bsqlite.Database>
     needs { std.sys.Fs, std.sys.Clock } fails { Medication.Error } {
     let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(medication_schema()) catch { _ => fail .Storage }
+    let _ = core.internal.migrate(mut db, "medication_events", medication_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 

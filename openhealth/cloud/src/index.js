@@ -36,12 +36,40 @@ function securityHeaders(extra = {}) {
   return { ...extra, ...API_SECURITY_HEADERS };
 }
 
-function jsonResponse(value, status = 200) {
-  return Response.json(value, { status, headers: securityHeaders() });
+const TRANSIENT_STORAGE_PATTERNS = [
+  /database is locked/i,
+  /sqlite_busy/i,
+  /sqlite_locked/i,
+  /too many requests/i,
+  /overloaded/i,
+  /temporarily unavailable/i,
+  /service unavailable/i,
+  /\b(?:request|operation|connection) timed out\b/i,
+  /\btimeout\b/i,
+  /connection (?:reset|refused|closed|lost)/i,
+  /network (?:error|connection|timeout)/i,
+  /fetch failed/i,
+  /durable object.*(?:reset|unavailable|overloaded)/i,
+  /storage (?:operation )?(?:failed|unavailable)/i,
+  /d1_error:.*(?:internal|temporary|transient|busy|locked|timeout)/i,
+];
+
+function isTransientStorageError(error) {
+  if (!error || typeof error !== "object") return false;
+  if (error.retryable === true || error.transient === true) return true;
+  if (error.status === 429 || error.status === 503 || error.status === 504) return true;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return true;
+  const message = typeof error.message === "string" ? error.message : "";
+  return TRANSIENT_STORAGE_PATTERNS.some((pattern) => pattern.test(message));
 }
 
-function errorResponse(status, error) {
-  return jsonResponse({ error }, status);
+function jsonResponse(value, status = 200, headers = {}) {
+  return Response.json(value, { status, headers: securityHeaders(headers) });
+}
+
+function errorResponse(status, error, headers = {}) {
+  const extra = status === 503 ? { "Retry-After": "1", ...headers } : headers;
+  return jsonResponse({ error }, status, extra);
 }
 
 function withHeaders(response, headers) {
@@ -217,7 +245,7 @@ async function handleLabFavorite(request, url, stub, person) {
   return jsonResponse({ biomarker: body.biomarker, favorite: body.favorite });
 }
 
-async function handleLanguage(request, env, url, email) {
+async function handleLanguage(request, env, url, email, membership) {
   if (url.search) return errorResponse(400, "InvalidRequest");
   if (request.method === "GET") {
     return jsonResponse({ language: await getLanguage(env.REGISTRY, email) });
@@ -228,7 +256,10 @@ async function handleLanguage(request, env, url, email) {
     return errorResponse(403, "Forbidden");
   }
   const language = await readLanguage(request);
-  await setLanguage(env.REGISTRY, email, language);
+  await setLanguage(env.REGISTRY, email, language, {
+    membership,
+    requireInvite: env.AUTH_MODE === "openhealth",
+  });
   return jsonResponse({ language });
 }
 
@@ -335,7 +366,7 @@ export default {
         return await handleLabFavorite(request, url, stub, person);
       }
       if (url.pathname === "/api/language") {
-        return await handleLanguage(request, env, url, email);
+        return await handleLanguage(request, env, url, email, membership);
       }
       if (url.pathname === "/mcp") {
         const language = await getLanguage(env.REGISTRY, email);
@@ -352,6 +383,9 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) {
         return errorResponse(error.status, error.code);
+      }
+      if (isTransientStorageError(error)) {
+        return errorResponse(503, "Storage");
       }
       return errorResponse(500, "Internal");
     }

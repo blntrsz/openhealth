@@ -1,5 +1,18 @@
 namespace core.weight
 
+priv fn latest_event_id(connection: std.sync.Mutex<bsqlite.Database>, person: str) -> i64
+    needs { std.sys.Fs } {
+    connection.with { mut current =>
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
+        match (try current.query_params("SELECT MAX(id) FROM weight_events WHERE person = ?", params.view_of())) {
+            .Ok(rows) => {
+                if rows.rows.is_empty() { 0 } else { rows.rows[0].vals[0].as_i64() ?? 0 }
+            }
+            .Err(_) => { assert false; 0 }
+        }
+    }
+}
+
 test "corrections survive reopening without reordering logs" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         provide { Sqlite("/weight.db") } {
@@ -102,18 +115,61 @@ test "correction ids are rejected as cursors" {
     }
 }
 
-test "foreign keys reject orphan targets while service rejects other people" {
+test "foreign keys reject orphan, cross-person and correction targets" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let db = core.internal.open_database("/fk.db") catch { _ => { assert false; return } }
         let _ = db.exec(weight_schema()) catch { _ => { assert false; return } }
         let connection = std.sync.Mutex.new(db)
-        let params: Vec<bsqlite.OwnedVal> = [
+        let orphan_params: Vec<bsqlite.OwnedVal> = [
             bsqlite.OwnedVal.text("a"), .Int(999), .Real(70.0), .Int(1),
         ]
-        let result: Result<i64, bsqlite.Error> = connection.with { mut current =>
-            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", params.view_of())
+        let orphan: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", orphan_params.view_of())
         }
-        assert result is .Err(.Constraint)
+        assert orphan is .Err(.Constraint)
+
+        let infinite_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Null, .Real(std.f64.INFINITY), .Int(1),
+        ]
+        let infinite: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", infinite_params.view_of())
+        }
+        assert infinite is .Err(.Constraint)
+
+        let log_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Null, .Real(70.0), .Int(1),
+        ]
+        let log: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", log_params.view_of())
+        }
+        if log is .Err(_) { assert false; return }
+        let log_id = latest_event_id(connection, "a")
+
+        let cross_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("b"), .Int(log_id), .Real(80.0), .Int(2),
+        ]
+        let cross: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", cross_params.view_of())
+        }
+        assert cross is .Err(.Constraint)
+
+        let correction_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Int(log_id), .Real(71.0), .Int(2),
+        ]
+        let correction: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", correction_params.view_of())
+        }
+        if correction is .Err(_) { assert false; return }
+        let correction_id = latest_event_id(connection, "a")
+
+        let chained_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Int(correction_id), .Real(72.0), .Int(3),
+        ]
+        let chained: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", chained_params.view_of())
+        }
+        assert chained is .Err(.Constraint)
+
         bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
         provide { Sqlite("/fk.db") } {
             let entry = Weight.log("a", 70.0)?
@@ -122,10 +178,130 @@ test "foreign keys reject orphan targets while service rejects other people" {
     }
 }
 
+test "request ids replay receipts and reject conflicting weight writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight-requests.db") } {
+        let logged = Weight.log("a", 70.0, .Some("log-1"))?
+        let replay = Weight.log("a", 70.0, .Some("log-1"))?
+        assert replay.id == logged.id
+        assert replay.kg == logged.kg
+        assert replay.logged_at_ms == logged.logged_at_ms
+        assert Weight.list("a", .None)?.items.len() == 1
+        assert (try Weight.log("a", 71.0, .Some("log-1"))) is .Err(.Conflict)
+        assert (try Weight.adjust("a", logged.id, 71.0, .Some("log-1"))) is .Err(.Conflict)
+
+        let adjusted = Weight.adjust("a", logged.id, 71.0, .Some("adjust-1"))?
+        let adjusted_replay = Weight.adjust("a", logged.id, 71.0, .Some("adjust-1"))?
+        assert adjusted_replay.id == adjusted.id
+        assert adjusted_replay.kg == adjusted.kg
+        assert adjusted_replay.logged_at_ms == logged.logged_at_ms
+        assert (try Weight.adjust("a", logged.id, 72.0, .Some("adjust-1"))) is .Err(.Conflict)
+        assert (try Weight.log("a", 71.0, .Some("adjust-1"))) is .Err(.Conflict)
+
+        let other = Weight.log("b", 80.0, .Some("log-1"))?
+        assert other.kg == 80.0
+        assert Weight.list("b", .None)?.items.len() == 1
+        assert Weight.list("a", .None)?.items.len() == 1
+    }
+}
+
+test "delayed correction retries keep the original receipt without superseding newer corrections" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight-delayed.db") } {
+        let logged = Weight.log("a", 70.0, .Some("log"))?
+        let first = Weight.adjust("a", logged.id, 71.0, .Some("adjust-1"))?
+        assert first.kg == 71.0
+        let second = Weight.adjust("a", logged.id, 72.0, .Some("adjust-2"))?
+        assert second.kg == 72.0
+        let delayed = Weight.adjust("a", logged.id, 71.0, .Some("adjust-1"))?
+        assert delayed.id == logged.id
+        assert delayed.kg == 71.0
+        assert delayed.logged_at_ms == logged.logged_at_ms
+        let .Some(latest) = Weight.getLatest("a")? else { assert false; return }
+        assert latest.kg == 72.0
+        let page = Weight.list("a", .None)?
+        assert page.items.len() == 1
+        assert page.items[0].kg == 72.0
+    }
+}
+
+test "omitted request ids remain backward compatible and invalid keys fail" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Sqlite("/weight-optional.db") } {
+        let first = Weight.log("a", 70.0)?
+        let second = Weight.log("a", 70.0)?
+        assert second.id != first.id
+        assert Weight.list("a", .None)?.items.len() == 2
+        assert (try Weight.log("a", 70.0, .Some(""))) is .Err(.InvalidInput)
+        assert (try Weight.log("a", 70.0, .Some(" a"))) is .Err(.InvalidInput)
+        assert (try Weight.log("a", 70.0, .Some("a "))) is .Err(.InvalidInput)
+        assert (try Weight.log("a", 70.0, .Some("a\0b"))) is .Err(.InvalidInput)
+        assert (try Weight.log("a", 70.0, .Some(std.text.repeat("x", 257)))) is .Err(.InvalidInput)
+        assert (try Weight.adjust("a", first.id, 71.0, .Some(" "))) is .Err(.InvalidInput)
+        assert (try Weight.log("a", 70.0, .Some(std.text.repeat("é", 129)))) is .Err(.InvalidInput)
+        let accepted = Weight.log("a", 70.0, .Some(std.text.repeat("é", 128)))?
+        assert accepted.kg == 70.0
+        assert Weight.list("a", .None)?.items.len() == 3
+    }
+}
+
+test "legacy weight tables migrate in place preserving events and request receipts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = core.internal.open_database("/legacy-weight.db") catch { _ => { assert false; return } }
+        let legacy = """
+            CREATE TABLE weight_events (
+                id INTEGER PRIMARY KEY,
+                person TEXT NOT NULL,
+                target INTEGER REFERENCES weight_events(id),
+                kg REAL NOT NULL CHECK (kg > 0),
+                occurred_ms INTEGER NOT NULL
+            );
+            CREATE INDEX weight_stream ON weight_events(person, target, id);
+            """
+        let _ = db.exec(legacy) catch { _ => { assert false; return } }
+        let connection = std.sync.Mutex.new(db)
+        let log_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Null, .Real(70.0), .Int(1),
+        ]
+        let correction_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("a"), .Int(1), .Real(71.0), .Int(2),
+        ]
+        let inserted: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", log_params.view_of())
+        }
+        assert inserted is .Ok(_)
+        let corrected: Result<i64, bsqlite.Error> = connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", correction_params.view_of())
+        }
+        assert corrected is .Ok(_)
+        bsqlite.Database.close(std.sync.Mutex.into_inner(move connection))
+
+        provide { Sqlite("/legacy-weight.db") } {
+            let .Some(latest) = Weight.getLatest("a")? else { assert false; return }
+            assert latest.id == 1
+            assert latest.kg == 71.0
+            let adjusted = Weight.adjust("a", 1, 72.0, .Some("migrated-request"))?
+            let retried = Weight.adjust("a", 1, 72.0, .Some("migrated-request"))?
+            assert retried.id == adjusted.id
+            assert retried.kg == 72.0
+            assert (try Weight.adjust("a", 1, 73.0, .Some("migrated-request"))) is .Err(.Conflict)
+        }
+        let raw = core.internal.open_database("/legacy-weight.db") catch { _ => { assert false; return } }
+        let raw_connection = std.sync.Mutex.new(raw)
+        let cross_params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("b"), .Int(1), .Real(80.0), .Int(3),
+        ]
+        let cross: Result<i64, bsqlite.Error> = raw_connection.with { mut current =>
+            try current.exec_params("INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES(?, ?, ?, ?)", cross_params.view_of())
+        }
+        assert cross is .Err(.Constraint)
+        bsqlite.Database.close(std.sync.Mutex.into_inner(move raw_connection))
+    }
+}
+
 test "weight storage failures map to Storage" {
     provide { FailingSql, Events } {
         assert (try Weight.log("a", 70.0)) is .Err(.Storage)
+        assert (try Weight.log("a", 70.0, .Some("request"))) is .Err(.Storage)
         assert (try Weight.adjust("a", 1, 70.0)) is .Err(.Storage)
+        assert (try Weight.adjust("a", 1, 70.0, .Some("request"))) is .Err(.Storage)
         assert (try Weight.getLatest("a")) is .Err(.Storage)
         assert (try Weight.list("a", .None)) is .Err(.Storage)
     }

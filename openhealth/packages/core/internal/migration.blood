@@ -1,0 +1,256 @@
+namespace core.internal
+
+// Native schema migrations are versioned in schema_meta. Version 1 is the
+// legacy unversioned layout (existing store without schema_meta or an explicit
+// version 1 stamp). Version 2 enforces the strengthened constraints.
+@derive(Copy)
+pub enum MigrationError { Storage }
+
+@derive(Copy)
+priv enum AttemptError { Busy, Failed }
+
+priv fn quote_ident(name: str) -> str {
+    let escaped = name.replace("\"", "\"\"")
+    "\"${escaped}\""
+}
+
+priv fn table_exists(mut db: bsqlite.Database, table: str) -> bool
+    needs { std.sys.Fs } fails { AttemptError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(table)]
+    let rows = db.query_params(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        params.view_of(),
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    !rows.rows.is_empty()
+}
+
+priv fn read_version(mut db: bsqlite.Database) -> Option<str>
+    needs { std.sys.Fs } fails { AttemptError } {
+    if !table_exists(mut db, "schema_meta")? { return .None }
+    let rows = db.query_params(
+        "SELECT value FROM schema_meta WHERE key = 'version'", [],
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    if rows.rows.is_empty() { fail .Failed }
+    let .Some(value) = rows.rows[0].vals[0].as_str() else { fail .Failed }
+    .Some(value)
+}
+
+priv fn read_table_version(mut db: bsqlite.Database, table: str) -> Option<str>
+    needs { std.sys.Fs } fails { AttemptError } {
+    if !table_exists(mut db, "schema_meta")? { return .None }
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("table:${table}")]
+    let rows = db.query_params(
+        "SELECT value FROM schema_meta WHERE key = ?", params.view_of(),
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    if rows.rows.is_empty() { return .None }
+    let .Some(value) = rows.rows[0].vals[0].as_str() else { fail .Failed }
+    .Some(value)
+}
+
+priv fn run_script(mut db: bsqlite.Database, sql: str) -> ()
+    needs { std.sys.Fs } fails { AttemptError } {
+    let _ = db.exec(sql) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    ()
+}
+
+priv fn rollback_succeeded(mut db: bsqlite.Database) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    loop (attempt: u64 = 0) {
+        match (try db.exec("ROLLBACK")) {
+            .Ok(_) => return true
+            .Err(error) => {
+                if error is .Busy {
+                    if attempt >= 60 { return false }
+                    std.sys.Clock.sleep(std.time.millis(25))
+                    continue(attempt + 1)
+                }
+                return false
+            }
+        }
+    }
+}
+
+priv fn table_columns(mut db: bsqlite.Database, table: str) -> Vec<str>
+    needs { std.sys.Fs } fails { AttemptError } {
+    let rows = db.query_params("PRAGMA table_info(${quote_ident(table)})", []) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    if rows.rows.is_empty() { fail .Failed }
+    let columns: Vec<str> = []
+    for row in rows.rows {
+        let .Some(name) = row.vals[1].as_str() else { fail .Failed }
+        columns.push(quote_ident(name))
+    }
+    columns
+}
+
+priv fn has_referencing_rows(mut db: bsqlite.Database, table: str) -> bool
+    needs { std.sys.Fs } fails { AttemptError } {
+    let tables = db.query_params(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [],
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    for row in tables.rows {
+        let .Some(child) = row.vals[0].as_str() else { fail .Failed }
+        if child == table { continue }
+        let keys = db.query_params("PRAGMA foreign_key_list(${quote_ident(child)})", []) catch {
+            bsqlite.Error.Busy => fail .Busy
+            _ => fail .Failed
+        }
+        let references = false
+        for key in keys.rows {
+            let .Some(parent) = key.vals[2].as_str() else { continue }
+            if parent == table { references = true }
+        }
+        if !references { continue }
+        let present = db.query_params("SELECT 1 FROM ${quote_ident(child)} LIMIT 1", []) catch {
+            bsqlite.Error.Busy => fail .Busy
+            _ => fail .Failed
+        }
+        if !present.rows.is_empty() { return true }
+    }
+    false
+}
+
+// Run inside an already-open immediate transaction. Returns false when another
+// opener already upgraded this table and the transaction was rolled back.
+priv fn migrate_body(mut db: bsqlite.Database, table: str, schema: str) -> bool
+    needs { std.sys.Fs } fails { AttemptError } {
+    match read_version(mut db)? {
+        .Some(version) => {
+            if version != "1" && version != "2" { fail .Failed }
+        }
+        .None => ()
+    }
+    match read_table_version(mut db, table)? {
+        .Some(marker) => {
+            if marker == "2" {
+                run_script(mut db, "ROLLBACK")?
+                return false
+            }
+            if marker != "1" { fail .Failed }
+        }
+        .None => ()
+    }
+
+    if table_exists(mut db, table)? {
+        let legacy = "__legacy_${table}"
+        if table_exists(mut db, legacy)? { fail .Failed }
+        let quoted_table = quote_ident(table)
+        let quoted_legacy = quote_ident(legacy)
+        // Dropping a parent with referencing child rows can cascade-delete or
+        // reject them; fail closed instead of losing data such as requests.
+        if has_referencing_rows(mut db, table)? { fail .Failed }
+        let columns = table_columns(mut db, table)?
+        let column_list = std.text.join(columns, ", ")
+        // Stage only ordinary columns; generated columns are recomputed when
+        // the target schema is recreated. ALTER TABLE and CREATE TABLE AS
+        // SELECT are avoided because bsqlite refuses them here.
+        run_script(mut db, "CREATE TABLE ${quoted_legacy} (${column_list})")?
+        run_script(mut db, "INSERT INTO ${quoted_legacy} (${column_list}) SELECT ${column_list} FROM ${quoted_table}")?
+        run_script(mut db, "DROP TABLE ${quoted_table}")?
+        run_script(mut db, schema)?
+        run_script(mut db, "INSERT INTO ${quoted_table} (${column_list}) SELECT ${column_list} FROM ${quoted_legacy} ORDER BY 1")?
+        run_script(mut db, "DROP TABLE ${quoted_legacy}")?
+    } else {
+        run_script(mut db, schema)?
+    }
+
+    run_script(mut db, "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+    let marker_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text("table:${table}"), bsqlite.OwnedVal.text("2"),
+    ]
+    let _ = db.exec_params(
+        "INSERT INTO schema_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        marker_params.view_of(),
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("2")]
+    let _ = db.exec_params(
+        "INSERT INTO schema_meta(key, value) VALUES ('version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params.view_of(),
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    true
+}
+
+priv fn migrate_attempt(mut db: bsqlite.Database, table: str, schema: str) -> ()
+    needs { std.sys.Fs, std.sys.Clock } fails { AttemptError } {
+    match read_version(mut db)? {
+        .Some(version) => {
+            if version != "1" && version != "2" { fail .Failed }
+            if version == "2" {
+                match read_table_version(mut db, table)? {
+                    .Some(marker) => {
+                        if marker == "2" { return }
+                        if marker != "1" { fail .Failed }
+                    }
+                    .None => ()
+                }
+            }
+        }
+        .None => ()
+    }
+
+    run_script(mut db, "BEGIN IMMEDIATE")?
+    let changed = match (try migrate_body(mut db, table, schema)) {
+        .Ok(value) => value,
+        .Err(error) => {
+            if rollback_succeeded(mut db) {
+                if error is .Busy { fail .Busy }
+            }
+            fail .Failed
+        }
+    }
+    if !changed { return }
+
+    let committed = match (try run_script(mut db, "COMMIT")) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    if !committed {
+        // A failed COMMIT has an uncertain outcome; never retry it.
+        let _ = rollback_succeeded(mut db)
+        fail .Failed
+    }
+}
+
+// Atomic versioned upgrade for one schema slice. Busy errors during open or a
+// rolled-back initialization attempt are retried a bounded number of times;
+// commit failures and domain writes are never retried.
+pub fn migrate(mut db: bsqlite.Database, table: str, schema: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { MigrationError } {
+    loop (attempt: u64 = 0) {
+        let result = try migrate_attempt(mut db, table, schema)
+        match result {
+            .Ok(_) => return,
+            .Err(error) => match error {
+                .Busy => {
+                    if attempt >= 60 { fail .Storage }
+                    std.sys.Clock.sleep(std.time.millis(25))
+                    continue(attempt + 1)
+                }
+                .Failed => fail .Storage
+            }
+        }
+    }
+}

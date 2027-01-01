@@ -799,3 +799,219 @@ test "sqlite regimen status filters match all and preserve id order" {
         assert only_upcoming.items[0].id == "3"
     }
 }
+
+priv fn med_raw_exec(db: std.sync.Mutex<bsqlite.Database>, sql: str) -> Result<bsqlite.Outcome, bsqlite.Error>
+    needs { std.sys.Fs } {
+    db.with { mut connection =>
+        try connection.exec(sql)
+    }
+}
+
+test "medication schema enforces variant flag revision JSON and canonical constraints" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        med_clock_at("2026-01-02T12:00:00Z")?
+        provide { Medication.Sqlite("/medication_constraints.db") } {
+            let regimen = med_test_regimen("Synthetic", ["08:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+            let _ = Medication.set_regimen("p", "create", .None, .None, regimen)?
+            let occ = "1:2026-01-01:08:00"
+            let _ = Medication.record_intake("p", "intake", .Some(occ), .None, "2026-01-01T08:05:00Z", .None)?
+            let _ = Medication.skip_dose("p", "skip", "1:2026-01-02:08:00")?
+        }
+        let connection = open_medications("/medication_constraints.db")?
+        let names = connection.with { mut current =>
+            let params: Vec<bsqlite.OwnedVal> = []
+            let rows = current.query_params("PRAGMA table_info(medication_events)", params.view_of()) catch {
+                _ => { assert false; return Vec.new<str>() }
+            }
+            let out: Vec<str> = []
+            for row in rows.rows {
+                if row.vals[1].as_str() is .Some(name) { out.push(name.clone()) }
+            }
+            out
+        }
+        assert names == [
+            "seq", "person", "request", "command", "stream", "entity", "revision",
+            "recorded_ns", "effective_from", "local_date", "sort_ns", "occurrence_id",
+            "regimen_id", "state", "retracted", "context", "body",
+        ]
+        assert med_raw_exec(connection, "UPDATE medication_events SET stream='bogus' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET revision=0 WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET retracted=2 WHERE stream='record'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET state='bogus' WHERE stream='record'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET state='skipped' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET body='{bad' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET command='{bad' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET context='{bad' WHERE stream='record' AND context IS NOT NULL") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET entity='01' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET regimen_id='9' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET occurrence_id='1:2026-01-02:08:00' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET command='{}' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET command='{}' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET body='{}' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET body='{}' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET context='{}' WHERE stream='record' AND context IS NOT NULL") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET context='{\"occurrenceId\":\"1:2026-01-01:08:00\",\"regimenId\":\"1\"}' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET body='{\"id\":\"2\",\"revision\":1,\"state\":\"taken\",\"retracted\":false,\"localDate\":\"2026-01-01\",\"regimenId\":\"1\"}' WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET regimen_id=NULL WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET state=NULL WHERE stream='record' AND state='taken'") is .Err(.Constraint)
+        close_medications(move connection)
+    }
+}
+
+test "cross-person request ids identifiers cursors and filters are isolated" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/medication_cross.db") } {
+        med_clock_at("2026-01-02T12:00:00Z")?
+        let alice_regimen = med_test_regimen("Alice", ["08:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+        let bob_regimen = med_test_regimen("Bob", ["09:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+        let alice = Medication.set_regimen("alice", "shared-request", .None, .None, alice_regimen)?
+        let bob = Medication.set_regimen("bob", "shared-request", .None, .None, bob_regimen)?
+        assert bob.id != alice.id
+        assert bob.revision == 1i64
+        assert bob.name == "Bob"
+        assert (try Medication.set_regimen("bob", "edit-alice", .Some(alice.id.clone()), .Some(1), bob_regimen)) is .Err(.NotFound)
+        assert (try Medication.end_regimen("bob", "end-alice", alice.id, 1, .Some("2026-01-02"))) is .Err(.NotFound)
+        assert (try Medication.end_regimen("alice", "end-bob", bob.id, 1, .Some("2026-01-02"))) is .Err(.NotFound)
+        let alice_occ = Medication.occurrence_id(alice.id, "2026-01-01", "08:00")
+        assert (try Medication.record_intake("bob", "bob-occ", .Some(alice_occ.clone()), .None,
+            "2026-01-01T08:05:00Z", .None)) is .Err(.NotFound)
+        assert (try Medication.skip_dose("bob", "bob-skip", alice_occ)) is .Err(.NotFound)
+        let alice_record = Medication.record_intake("alice", "alice-intake", .Some(alice_occ), .None,
+            "2026-01-01T08:05:00Z", .None)?
+        assert (try Medication.correct_record("bob", "bob-correct", alice_record.id, 1, .None, .None)) is .Err(.NotFound)
+        assert (try Medication.history("bob", .None, .None, .Some(alice.id.clone()), false, .None, 10)) is .Err(.NotFound)
+        assert (try Medication.adherence("bob", "2026-01-01", "2026-01-03", .Some(alice.id.clone()))) is .Err(.NotFound)
+        assert (try Medication.schedule("bob", "2026-01-01", "2026-01-03", .Some(alice.id.clone()))) is .Err(.NotFound)
+        let _ = Medication.record_intake("alice", "alice-standalone-1", .None, .None,
+            "2026-01-01T10:00:00Z", .Some(med_test_standalone("A", med_test_dose(1, "drop"))))?
+        let _ = Medication.record_intake("alice", "alice-standalone-2", .None, .None,
+            "2026-01-02T10:00:00Z", .Some(med_test_standalone("B", med_test_dose(1, "drop"))))?
+        let page = Medication.history("alice", .None, .None, .None, false, .None, 2)?
+        let .Some(cursor) = page.next_cursor else { assert false; return }
+        assert (try Medication.history("bob", .None, .None, .None, false, .Some(cursor), 2)) is .Err(.InvalidCursor)
+        assert (try Medication.history("alice", .None, .None, .None, false, .Some(alice.id.clone()), 2)) is .Err(.InvalidCursor)
+        assert Medication.regimens("bob", "all")?.items.len() == 1u64
+        assert Medication.regimens("alice", "all")?.items.len() == 1u64
+    }
+}
+
+test "regimen status views bulk load revisions for every filter" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Medication.Sqlite("/medication_status_revisions.db") } {
+        med_clock_at("2026-01-05T12:00:00Z")?
+        let ended = med_test_regimen("Ended", ["08:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+        let _ = Medication.set_regimen("p", "ended", .None, .None, ended)?
+        let moved = med_test_regimen("Ended v2", ["09:00"], "2026-01-01", .Some("2026-01-03"), "UTC")
+        let _ = Medication.set_regimen("p", "ended-v2", .Some("1"), .Some(1), moved)?
+        let active = med_test_regimen("Active", ["08:00"], "2026-01-01", .Some("2026-01-10"), "UTC")
+        let active_created = Medication.set_regimen("p", "active", .None, .None, active)?
+        let active_moved = med_test_regimen("Active v2", ["10:00"], "2026-01-01", .Some("2026-01-10"), "UTC")
+        let _ = Medication.set_regimen("p", "active-v2", .Some(active_created.id.clone()), .Some(1), active_moved)?
+        let upcoming = med_test_regimen("Upcoming", ["08:00"], "2026-01-06", .None, "UTC")
+        let _ = Medication.set_regimen("p", "upcoming", .None, .None, upcoming)?
+        let ended_views = Medication.regimens("p", "ended")?
+        assert ended_views.items.len() == 1u64
+        assert ended_views.items[0].revision == 2i64
+        assert ended_views.items[0].name == "Ended v2"
+        assert ended_views.items[0].progress.total_expected == .Some(3u64)
+        let active_views = Medication.regimens("p", "active")?
+        assert active_views.items.len() == 1u64
+        assert active_views.items[0].revision == 2i64
+        assert active_views.items[0].name == "Active v2"
+        assert active_views.items[0].progress.total_expected == .Some(10u64)
+        assert active_views.items[0].progress.elapsed_expected == 5u64
+        let upcoming_views = Medication.regimens("p", "upcoming")?
+        assert upcoming_views.items.len() == 1u64
+        assert upcoming_views.items[0].progress.elapsed_expected == 0u64
+        let all_views = Medication.regimens("p", "all")?
+        assert all_views.items.len() == 3u64
+        assert all_views.items[0].progress.total_expected == .Some(3u64)
+        assert all_views.items[1].progress.total_expected == .Some(10u64)
+        assert all_views.items[2].progress.elapsed_expected == 0u64
+    }
+}
+
+test "legacy valid medication variants migrate and retain strengthened constraints" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        med_clock_at("2026-01-04T12:00:00Z")?
+        let db = core.internal.open_database("/medication_legacy.db") catch {
+            _ => { assert false; return }
+        }
+        let _ = db.exec("""
+CREATE TABLE medication_events (
+    seq INTEGER PRIMARY KEY,
+    person TEXT NOT NULL,
+    request TEXT NOT NULL,
+    command TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    recorded_ns INTEGER NOT NULL,
+    effective_from TEXT,
+    local_date TEXT,
+    sort_ns INTEGER NOT NULL,
+    occurrence_id TEXT,
+    regimen_id TEXT,
+    state TEXT,
+    retracted INTEGER NOT NULL DEFAULT 0,
+    context TEXT,
+    body TEXT NOT NULL,
+    UNIQUE(person, request),
+    UNIQUE(person, stream, entity, revision)
+);
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-regimen','{"op":"set_regimen","id":null,"revision":null,"regimen":{"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-01","endsOn":"2026-01-05","timeZone":"UTC"}}','regimen','1',1,1,'2026-01-01',NULL,1,NULL,'1',NULL,0,NULL,'{"id":"1","revision":1,"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"schedule":{"type":"daily","times":["08:00"]},"startsOn":"2026-01-01","endsOn":"2026-01-05","timeZone":"UTC"}');
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-taken','{"op":"record_intake","occurrence_id":"1:2026-01-01:08:00","dose":null,"occurred_at":"2026-01-01T08:05:00Z","standalone":null}','record','2',1,2,NULL,'2026-01-01',2,'1:2026-01-01:08:00','1','taken',0,'{"occurrenceId":"1:2026-01-01:08:00","regimenId":"1","regimenRevision":1,"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"localDate":"2026-01-01","localTime":"08:00","timeZone":"UTC","scheduledAt":"2026-01-01T08:00:00+00:00","state":"unlogged"}','{"id":"2","revision":1,"state":"taken","occurrenceId":"1:2026-01-01:08:00","regimenId":"1","name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"occurredAt":"2026-01-01T08:05:00Z","localDate":"2026-01-01","scheduledAt":"2026-01-01T08:00:00+00:00","retracted":false}');
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-skipped','{"op":"skip_dose","occurrence_id":"1:2026-01-02:08:00"}','record','3',1,3,NULL,'2026-01-02',3,'1:2026-01-02:08:00','1','skipped',0,'{"occurrenceId":"1:2026-01-02:08:00","regimenId":"1","regimenRevision":1,"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"localDate":"2026-01-02","localTime":"08:00","timeZone":"UTC","scheduledAt":"2026-01-02T08:00:00+00:00","state":"unlogged"}','{"id":"3","revision":1,"state":"skipped","occurrenceId":"1:2026-01-02:08:00","regimenId":"1","name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"localDate":"2026-01-02","scheduledAt":"2026-01-02T08:00:00+00:00","retracted":false}');
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-taken4','{"op":"record_intake","occurrence_id":"1:2026-01-03:08:00","dose":null,"occurred_at":"2026-01-03T08:05:00Z","standalone":null}','record','4',1,4,NULL,'2026-01-03',4,'1:2026-01-03:08:00','1','taken',0,'{"occurrenceId":"1:2026-01-03:08:00","regimenId":"1","regimenRevision":1,"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"localDate":"2026-01-03","localTime":"08:00","timeZone":"UTC","scheduledAt":"2026-01-03T08:00:00+00:00","state":"unlogged"}','{"id":"4","revision":1,"state":"taken","occurrenceId":"1:2026-01-03:08:00","regimenId":"1","name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"occurredAt":"2026-01-03T08:05:00Z","localDate":"2026-01-03","scheduledAt":"2026-01-03T08:00:00+00:00","retracted":false}');
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-retracted4','{"op":"correct_record","record_id":"4","revision":1,"reason":"entered in error","replacement":null}','record','4',2,5,NULL,'2026-01-03',4,'1:2026-01-03:08:00','1','taken',1,'{"occurrenceId":"1:2026-01-03:08:00","regimenId":"1","regimenRevision":1,"name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"localDate":"2026-01-03","localTime":"08:00","timeZone":"UTC","scheduledAt":"2026-01-03T08:00:00+00:00","state":"unlogged"}','{"id":"4","revision":2,"state":"taken","occurrenceId":"1:2026-01-03:08:00","regimenId":"1","name":"Legacy","category":"medicine","strength":"500 mg","source":"prescribed","dose":{"amount":"1","unit":"tablet"},"occurredAt":"2026-01-03T08:05:00Z","localDate":"2026-01-03","scheduledAt":"2026-01-03T08:00:00+00:00","retracted":true,"reason":"entered in error"}');
+INSERT INTO medication_events
+(person,request,command,stream,entity,revision,recorded_ns,effective_from,local_date,sort_ns,occurrence_id,regimen_id,state,retracted,context,body)
+VALUES ('p','legacy-standalone','{"op":"record_intake","occurrence_id":null,"dose":null,"occurred_at":"2026-01-04T09:00:00Z","standalone":{"name":"Vitamin D","category":"supplement","strength":"1000 IU","source":"self_directed","dose":{"amount":"1","unit":"drop"}}}','record','5',1,6,NULL,'2026-01-04',6,NULL,NULL,'taken',0,NULL,'{"id":"5","revision":1,"state":"taken","name":"Vitamin D","category":"supplement","strength":"1000 IU","source":"self_directed","dose":{"amount":"1","unit":"drop"},"occurredAt":"2026-01-04T09:00:00Z","localDate":"2026-01-04","retracted":false}');
+""") catch {
+            _ => { assert false; return }
+        }
+        bsqlite.Database.close(move db)
+        provide { Medication.Sqlite("/medication_legacy.db") } {
+            let views = Medication.regimens("p", "all")?
+            assert views.items.len() == 1u64
+            assert views.items[0].name == "Legacy"
+            assert views.items[0].progress.total_expected == .Some(5u64)
+            assert views.items[0].progress.elapsed_expected == 4u64
+            assert views.items[0].progress.taken == 1u64
+            assert views.items[0].progress.skipped == 1u64
+            assert views.items[0].progress.unlogged == 2u64
+            let active_history = Medication.history("p", .None, .None, .None, false, .None, 100)?
+            assert active_history.items.len() == 3u64
+            let full_history = Medication.history("p", .None, .None, .None, true, .None, 100)?
+            assert full_history.items.len() == 4u64
+            let found_retracted = false
+            for item in full_history.items {
+                if item.id == "4" {
+                    assert item.retracted
+                    assert item.revision == 2i64
+                    found_retracted = true
+                }
+            }
+            assert found_retracted
+            let schedule = Medication.schedule("p", "2026-01-01", "2026-01-05")?
+            assert schedule.items.len() == 5u64
+            assert schedule.items[0].state == "taken"
+            assert schedule.items[1].state == "skipped"
+            assert schedule.items[2].state == "unlogged"
+            assert schedule.items[3].state == "unlogged"
+            assert schedule.items[4].state == "upcoming"
+        }
+        let connection = open_medications("/medication_legacy.db")?
+        assert med_raw_exec(connection, "UPDATE medication_events SET body='{}' WHERE stream='regimen'") is .Err(.Constraint)
+        assert med_raw_exec(connection, "UPDATE medication_events SET regimen_id=NULL WHERE stream='regimen'") is .Err(.Constraint)
+        close_medications(move connection)
+    }
+}

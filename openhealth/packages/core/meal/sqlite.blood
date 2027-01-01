@@ -1,23 +1,43 @@
 namespace core
 
+// Two parameters bind person/stream and each pinned reference binds two values,
+// keeping every statement at 2 + 2*45 = 92 bound parameters (DO limit 100).
+const MEAL_LOOKUP_BATCH: u64 = 45u64
+
 pub fn meal_schema() -> str {
     """
         CREATE TABLE IF NOT EXISTS meal_events (
             seq INTEGER PRIMARY KEY,
-            person TEXT NOT NULL, request TEXT NOT NULL, command TEXT NOT NULL,
-            stream TEXT NOT NULL, entity TEXT NOT NULL, revision INTEGER NOT NULL,
-            recorded_ns INTEGER NOT NULL, sort_ns INTEGER NOT NULL, day TEXT,
-            removed INTEGER NOT NULL, body TEXT NOT NULL,
-            UNIQUE(person, request), UNIQUE(person, stream, entity, revision)
+            person TEXT NOT NULL,
+            request TEXT NOT NULL,
+            command TEXT NOT NULL CHECK (json_valid(command) AND json_type(command) = 'object'),
+            stream TEXT NOT NULL CHECK (stream IN ('ingredient','recipe','meal')),
+            entity TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            recorded_ns INTEGER NOT NULL CHECK (typeof(recorded_ns) = 'integer'),
+            sort_ns INTEGER NOT NULL CHECK (typeof(sort_ns) = 'integer'),
+            day TEXT CHECK (day IS NULL OR (length(day) = 10 AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')),
+            removed INTEGER NOT NULL CHECK (removed IN (0,1)),
+            body TEXT NOT NULL CHECK (json_valid(body) AND json_type(body) = 'object'),
+            UNIQUE(person, request), UNIQUE(person, stream, entity, revision),
+            CHECK (json_extract(body, '$.type') IS NOT NULL),
+            CHECK ((stream = 'meal' AND removed = 0) = (day IS NOT NULL)),
+            CHECK ((removed = 1) = (json_extract(body, '$.type') = 'removed')),
+            CHECK (
+                (stream = 'ingredient' AND json_extract(body, '$.type') IN ('ingredient','removed')) OR
+                (stream = 'recipe' AND json_extract(body, '$.type') IN ('recipe','removed')) OR
+                (stream = 'meal' AND json_extract(body, '$.type') IN ('logged','removed'))
+            )
         );
         CREATE INDEX IF NOT EXISTS meal_order ON meal_events(person, stream, sort_ns, seq);
+        CREATE INDEX IF NOT EXISTS meal_day ON meal_events(person, stream, day, sort_ns, seq);
         """
 }
 
 priv fn open_meals(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs, std.sys.Clock } fails { Meal.Error } {
     let db = core.internal.open_database(path) catch { _ => fail .Storage }
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(meal_schema()) catch { _ => fail .Storage }
+    core.internal.migrate(mut db, "meal_events", meal_schema()) catch { _ => fail .Storage }
     std.sync.Mutex.new(move db)
 }
 
@@ -63,16 +83,151 @@ priv fn sum_lines(lines: Vec<Meal.Line>) -> Meal.Total fails { Meal.Error } {
     total
 }
 
+priv struct MealLookup {
+    id: str
+    revision: Option<i64>
+}
+
+priv struct MealLookupRow {
+    entity: str
+    revision: i64
+    body: str
+    latest: bool
+}
+
+// Resolve many references in bounded chunks (well under D1's bound-parameter
+// limit) instead of issuing one catalog query per recipe component or meal item.
+priv fn lookup_rows_latest(person: str, stream: Meal.Stream, ids: Vec<str>)
+    -> Vec<MealLookupRow> needs { Sql } fails { Meal.Error } {
+    let out: Vec<MealLookupRow> = []
+    let start: u64 = 0
+    while start < ids.len() {
+        let end = if start + MEAL_LOOKUP_BATCH < ids.len() { start + MEAL_LOOKUP_BATCH } else { ids.len() }
+        let marks: Vec<str> = []
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(meal_stream(stream)),
+        ]
+        for i in start..end {
+            marks.push("?")
+            params.push(bsqlite.OwnedVal.text(ids[i].clone()))
+        }
+        let parts: Vec<str> = [
+            "SELECT e.entity,e.revision,e.body FROM meal_events e LEFT JOIN meal_events newer",
+            "ON newer.person=e.person AND newer.stream=e.stream AND newer.entity=e.entity AND newer.revision>e.revision",
+            "WHERE e.person=? AND e.stream=? AND e.removed=0 AND newer.seq IS NULL AND e.entity IN (",
+        ]
+        parts.push(std.text.join(marks, ","))
+        parts.push(")")
+        let sql = std.text.join(parts, " ")
+        let rows = meal_rows("sis", sql, params)?
+        for row in rows.rows {
+            let .Some(entity) = row.vals[0].as_str() else { fail .Storage }
+            let .Some(revision) = row.vals[1].as_i64() else { fail .Storage }
+            let .Some(body) = row.vals[2].as_str() else { fail .Storage }
+            out.push(MealLookupRow { entity: entity.clone(), revision, body: body.clone(), latest: true })
+        }
+        start = end
+    }
+    out
+}
+
+priv fn lookup_rows_pinned(person: str, stream: Meal.Stream, ids: Vec<str>, revisions: Vec<i64>)
+    -> Vec<MealLookupRow> needs { Sql } fails { Meal.Error } {
+    let out: Vec<MealLookupRow> = []
+    let start: u64 = 0
+    while start < ids.len() {
+        let end = if start + MEAL_LOOKUP_BATCH < ids.len() { start + MEAL_LOOKUP_BATCH } else { ids.len() }
+        let preds: Vec<str> = []
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(meal_stream(stream)),
+        ]
+        for i in start..end {
+            preds.push("(e.entity=? AND e.revision=?)")
+            params.push(bsqlite.OwnedVal.text(ids[i].clone()))
+            params.push(.Int(revisions[i]))
+        }
+        let parts: Vec<str> = [
+            "SELECT e.entity,e.revision,e.body FROM meal_events e",
+            "WHERE e.person=? AND e.stream=? AND e.removed=0 AND (",
+        ]
+        parts.push(std.text.join(preds, " OR "))
+        parts.push(")")
+        let sql = std.text.join(parts, " ")
+        let rows = meal_rows("sis", sql, params)?
+        for row in rows.rows {
+            let .Some(entity) = row.vals[0].as_str() else { fail .Storage }
+            let .Some(revision) = row.vals[1].as_i64() else { fail .Storage }
+            let .Some(body) = row.vals[2].as_str() else { fail .Storage }
+            out.push(MealLookupRow { entity: entity.clone(), revision, body: body.clone(), latest: false })
+        }
+        start = end
+    }
+    out
+}
+
+priv fn lookup_rows(person: str, stream: Meal.Stream, refs: Vec<MealLookup>)
+    -> Vec<MealLookupRow> needs { Sql } fails { Meal.Error } {
+    let latest_ids: Vec<str> = []
+    let pinned_ids: Vec<str> = []
+    let pinned_revisions: Vec<i64> = []
+    for i in 0..refs.len() {
+        match refs[i].revision {
+            .Some(revision) => {
+                pinned_ids.push(refs[i].id.clone())
+                pinned_revisions.push(revision)
+            }
+            .None => latest_ids.push(refs[i].id.clone()),
+        }
+    }
+    let rows = lookup_rows_latest(person, stream, latest_ids)?
+    let pinned = lookup_rows_pinned(person, stream, pinned_ids, pinned_revisions)?
+    for row in move pinned { rows.push(move row) }
+    rows
+}
+
+priv fn pick_lookup(rows: Vec<MealLookupRow>, id: str, revision: Option<i64>)
+    -> Meal.Record fails { Meal.Error } {
+    meal_key(id)?
+    if revision is .Some(n) {
+        if n < 1 { fail .InvalidInput }
+    }
+    let body: Option<str> = .None
+    for i in 0..rows.len() {
+        if rows[i].entity != id { continue }
+        let matched = match revision {
+            .Some(n) => rows[i].revision == n,
+            .None => rows[i].latest,
+        }
+        if matched {
+            body = .Some(rows[i].body.clone())
+            break
+        }
+    }
+    let .Some(raw) = body else { fail .NotFound }
+    std.json.decode<Meal.Record>(raw) catch { _ => fail .Storage }
+}
+
 priv fn resolve_recipe(person: str, version: Meal.Version, input: Meal.Recipe)
     -> Meal.Record needs { Sql } fails { Meal.Error } {
     validate_recipe(input)?
     let recipe = input.clone()
+    let refs: Vec<MealLookup> = []
+    for i in 0..recipe.ingredients.len() {
+        refs.push(MealLookup {
+            id: recipe.ingredients[i].ingredient_id.clone(),
+            revision: recipe.ingredients[i].revision,
+        })
+    }
+    let rows = lookup_rows(person, .Ingredient, refs)?
     let lines: Vec<Meal.Line> = []
-    for component in mut recipe.ingredients {
-        let record = lookup_meal(person, .Ingredient, component.ingredient_id, component.revision)?
-        let .Ingredient { revision, ingredient, .. } = record else { fail .Storage }
-        component.revision = .Some(revision)
-        lines.push(ingredient_line(ingredient, component.quantity)?)
+    for i in 0..recipe.ingredients.len() {
+        let ingredient_id = recipe.ingredients[i].ingredient_id.clone()
+        let revision = recipe.ingredients[i].revision
+        let quantity = recipe.ingredients[i].quantity.clone()
+        let record = pick_lookup(rows, ingredient_id, revision)?
+        let .Ingredient { revision: pinned, ingredient, .. } = record else { fail .Storage }
+        recipe.ingredients[i].revision = .Some(pinned)
+        lines.push(ingredient_line(ingredient, quantity)?)
     }
     let total = sum_lines(lines)?
     .Recipe { id: version.id.clone(), revision: version.revision, recipe, lines, total }
@@ -82,18 +237,33 @@ priv fn resolve_meal(person: str, input: Meal.Entry)
     -> Meal.Details needs { Sql } fails { Meal.Error } {
     meal_key(person)?
     let _ = meal_time(input)?
-    let entry = Meal.Entry { kind: input.kind, eaten_at: input.eaten_at.clone(), items: [] }
+    let kind = input.kind
+    let eaten_at = input.eaten_at.clone()
+    let refs_source = input.clone()
+    let ingredient_refs: Vec<MealLookup> = []
+    let recipe_refs: Vec<MealLookup> = []
+    for item in refs_source.items {
+        match item {
+            .Ingredient { ingredient_id, revision, .. } =>
+                ingredient_refs.push(MealLookup { id: ingredient_id.clone(), revision }),
+            .Recipe { recipe_id, revision, .. } =>
+                recipe_refs.push(MealLookup { id: recipe_id.clone(), revision }),
+        }
+    }
+    let ingredient_rows = lookup_rows(person, .Ingredient, ingredient_refs)?
+    let recipe_rows = lookup_rows(person, .Recipe, recipe_refs)?
+    let entry = Meal.Entry { kind, eaten_at, items: [] }
     let lines: Vec<Meal.Line> = []
     for item in input.items {
         match item {
             .Ingredient { ingredient_id, revision, quantity } => {
-                let record = lookup_meal(person, .Ingredient, ingredient_id, revision)?
+                let record = pick_lookup(ingredient_rows, ingredient_id, revision)?
                 let .Ingredient { revision: pinned, ingredient, .. } = record else { fail .Storage }
                 lines.push(ingredient_line(ingredient, quantity)?)
                 entry.items.push(.Ingredient { ingredient_id: ingredient_id.clone(), revision: .Some(pinned), quantity: quantity.clone() })
             }
             .Recipe { recipe_id, revision, quantity } => {
-                let record = lookup_meal(person, .Recipe, recipe_id, revision)?
+                let record = pick_lookup(recipe_rows, recipe_id, revision)?
                 let .Recipe { revision: pinned, recipe, total, .. } = record else { fail .Storage }
                 lines.push(recipe_line(recipe, total, quantity)?)
                 entry.items.push(.Recipe { recipe_id: recipe_id.clone(), revision: .Some(pinned), quantity: quantity.clone() })
@@ -173,9 +343,18 @@ priv fn append_meal(person: str, request: str, change: Meal.Change)
         bsqlite.OwnedVal.text(meal_stream(stream)), bsqlite.OwnedVal.text(v.id), .Int(v.revision),
         .Int(now), .Int(sort), move day, .Int(removed), bsqlite.OwnedVal.text(std.json.encode(record))
     ]
-    let _ = Sql.execute("""
+    let write = Sql.execute("""
         INSERT INTO meal_events(person,request,command,stream,entity,revision,recorded_ns,sort_ns,day,removed,body)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(person, request) DO NOTHING
         """, params) catch { _ => fail .Storage }
+    if write.changed == 0 {
+        let rows = meal_rows("ss", "SELECT command,body FROM meal_events WHERE person=? AND request=?",
+            [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(request)])?
+        if rows.is_empty() { fail .Storage }
+        let .Some(prior) = rows.rows[0].vals[0].as_str() else { fail .Storage }
+        if prior != command && !prior_cloud_command(prior, command) { fail .Conflict }
+        return read_record(rows.rows[0].vals[1])?
+    }
     record
 }

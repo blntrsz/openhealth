@@ -1,19 +1,25 @@
+import { HttpError } from "./http.js";
+
 export async function resolveMembership(db, email, requestedPersonId) {
   if (typeof email !== "string") return null;
   const normalized = email.trim().toLowerCase();
   if (!normalized) return null;
+  const hasRequested = requestedPersonId !== null && requestedPersonId !== undefined;
+  if (hasRequested && typeof requestedPersonId !== "string") return null;
 
   const statement = db
     .prepare(
       "SELECT m.tenant_id AS tenant_id, m.person_id AS person_id, m.role AS role, p.tenant_id AS person_tenant_id " +
         "FROM memberships m JOIN persons p ON p.id = m.person_id " +
-        "WHERE m.email = ? AND p.tenant_id = m.tenant_id " +
-        "ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, m.tenant_id, m.person_id",
+        "WHERE m.email = ? AND p.tenant_id = m.tenant_id" +
+        (hasRequested ? " AND m.person_id = ?" : "") +
+        " ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, m.tenant_id, m.person_id LIMIT 1",
     )
-    .bind(normalized);
-  const result = await statement.all();
-  const rows = result && Array.isArray(result.results) ? result.results : [];
-  const hasRequested = requestedPersonId !== null && requestedPersonId !== undefined;
+    .bind(...(hasRequested ? [normalized, requestedPersonId] : [normalized]));
+  const rows =
+    typeof statement.first === "function"
+      ? [await statement.first()].filter(Boolean)
+      : ((await statement.all())?.results ?? []);
 
   for (const row of rows) {
     if (!row) continue;
@@ -53,20 +59,48 @@ export async function getLanguage(db, email) {
   }
 }
 
-export async function setLanguage(db, email, language) {
+export async function setLanguage(db, email, language, options) {
   const normalized = normalizedEmail(email);
   if (!normalized || !LANGUAGES.has(language)) throw new Error("InvalidLanguage");
+  const membership = options?.membership;
+  if (
+    !options ||
+    typeof options !== "object" ||
+    typeof options.requireInvite !== "boolean" ||
+    !membership ||
+    typeof membership !== "object" ||
+    typeof membership.tenantId !== "string" ||
+    typeof membership.personId !== "string" ||
+    !membership.tenantId ||
+    !membership.personId
+  ) {
+    throw new HttpError(403, "Forbidden");
+  }
   const now = Date.now();
-  await db
+  const params = [normalized, language, now, membership.tenantId, membership.personId];
+  // Guard the write with the exact selected active membership in the same D1
+  // statement so a membership revoked after request resolution cannot receive
+  // the update. OpenHealth auth mode also passes requireInvite.
+  let membershipGuard = `EXISTS (
+      SELECT 1 FROM memberships m JOIN persons p ON p.id = m.person_id
+      WHERE m.email = ?1 AND m.tenant_id = ?4 AND m.person_id = ?5
+        AND p.tenant_id = m.tenant_id
+    )`;
+  if (options.requireInvite) {
+    membershipGuard += `\n      AND EXISTS (SELECT 1 FROM auth_invites i WHERE i.email = ?1)`;
+  }
+  const result = await db
     .prepare(
       `INSERT INTO language_preferences (email, language, updated_at)
-      VALUES (?, ?, ?)
+      SELECT ?1, ?2, ?3
+      WHERE ${membershipGuard}
       ON CONFLICT(email) DO UPDATE SET
         language = excluded.language,
         updated_at = excluded.updated_at`,
     )
-    .bind(normalized, language, now)
+    .bind(...params)
     .run();
+  if (result?.meta?.changes !== 1) throw new HttpError(403, "Forbidden");
   return language;
 }
 

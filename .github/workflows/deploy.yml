@@ -4,7 +4,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, labeled, closed]
 
 permissions:
   contents: read
@@ -14,25 +14,71 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CLOUDFLARE_ACCOUNT_ID: ${{ vars.OPENHEALTH_ACCOUNT }}
   PR_NUMBER: ${{ github.event.number }}
   WRANGLER_SEND_METRICS: "false"
 
 jobs:
-  deploy:
-    # A preview can read and write real health records. Only the owner's
-    # branches in this repo are trusted. Never use pull_request_target.
+  verify:
     if: >-
       github.event_name == 'push' ||
-      (github.event.action != 'closed' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.user.login == github.repository_owner &&
-       github.actor == github.repository_owner)
+      github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
         working-directory: openhealth/cloud
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install Blood and LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-18 lld-18
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir blood
+          tar -xzf blood.tar.gz -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Build and test
+        env:
+          BLOOD_WASM_LD: wasm-ld-18
+        run: |
+          (cd .. && blood pkg fetch)
+          npm ci
+          npm run build:wasm
+          node scripts/sync-labels.mjs --check
+          npm run sync:web
+          npm test
+          npm run test:migrations
+
+  deploy:
+    # Production deploys on pushes to main. Preview deployments bind the shared
+    # production D1 registry and EU namespace, so opening a PR never deploys:
+    # an owner must explicitly add the deploy-preview label. Only owner-authored
+    # branches in this repository are trusted. Never use pull_request_target.
+    needs: verify
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+       github.event.action != 'closed' &&
+       github.event.action != 'opened' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner &&
+       github.actor == github.repository_owner &&
+       contains(github.event.pull_request.labels.*.name, 'deploy-preview') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'deploy-preview'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: openhealth/cloud
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.OPENHEALTH_ACCOUNT }}
     environment:
       name: ${{ github.event.number && format('pr-{0}', github.event.number) || 'production' }}
       url: ${{ steps.target.outputs.url }}
@@ -63,6 +109,7 @@ jobs:
           node scripts/sync-labels.mjs --check
           npm run sync:web
           npm test
+          npm run test:migrations
       - id: target
         name: Select shared storage and sign-in origin
         env:
@@ -70,6 +117,11 @@ jobs:
         run: |
           node scripts/deployment.mjs "${PR_NUMBER:-main}"
           node_modules/.bin/wrangler deploy --dry-run -c .wrangler/deploy.json
+      - name: Verify shared D1 migrations (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OPENHEALTH_D1_READ_TOKEN || secrets.OPENHEALTH_WORKERS_TOKEN }}
+        run: |
+          node scripts/check-migrations.mjs --config .wrangler/deploy.json --database REGISTRY --migrations migrations
       - name: Deploy Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.OPENHEALTH_WORKERS_TOKEN }}
@@ -91,6 +143,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login == github.repository_owner
     runs-on: ubuntu-24.04
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.OPENHEALTH_ACCOUNT }}
     steps:
       - name: Delete only the PR Worker
         env:

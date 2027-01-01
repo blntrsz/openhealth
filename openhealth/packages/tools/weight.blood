@@ -5,6 +5,7 @@ namespace tools
 priv struct Log {
     priv person_id: str
     priv kg: f64
+    priv request_id: Option<str>
 }
 
 @derive(std.Json)
@@ -13,6 +14,7 @@ priv struct Adjust {
     priv person_id: str
     priv id: i64
     priv kg: f64
+    priv request_id: Option<str>
 }
 
 @derive(std.Json)
@@ -39,11 +41,11 @@ pub fn weight(name: str, raw: str) -> str
     match name {
         "weight.log" => {
             let args = std.json.decode<Log>(raw)?
-            std.json.encode(core.weight.Weight.log(args.person_id, args.kg)?)
+            std.json.encode(core.weight.Weight.log(args.person_id, args.kg, args.request_id)?)
         }
         "weight.adjust" => {
             let args = std.json.decode<Adjust>(raw)?
-            std.json.encode(core.weight.Weight.adjust(args.person_id, args.id, args.kg)?)
+            std.json.encode(core.weight.Weight.adjust(args.person_id, args.id, args.kg, args.request_id)?)
         }
         "weight.getLatest" => {
             let args = std.json.decode<Latest>(raw)?

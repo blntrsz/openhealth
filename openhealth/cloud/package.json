@@ -6,12 +6,15 @@
     "build:wasm": "sh scripts/build-wasm.sh",
     "sync:web": "node scripts/sync-web.mjs",
     "test": "node --test test/*.test.mjs",
+    "test:migrations": "node scripts/verify-migrations.mjs",
+    "check:migrations": "node scripts/check-migrations.mjs",
     "test:dashboard": "node --test test/browser/dashboard.mjs",
     "dev:auth": "node scripts/dev-auth.mjs",
     "dev": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler dev",
     "deploy": "sh scripts/build-wasm.sh && node scripts/sync-web.mjs && wrangler deploy"
   },
   "devDependencies": {
+    "@cloudflare/workers-utils": "0.67.1",
     "miniflare": "4.20260730.0",
     "playwright-core": "1.64.1",
     "wrangler": "4.177.0"

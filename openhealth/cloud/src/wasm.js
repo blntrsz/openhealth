@@ -87,13 +87,159 @@ export function createWasmRuntime(createInstance) {
   return { call };
 }
 
+const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION_TEXT = String(SCHEMA_VERSION);
+
+function quoteIdentifier(name) {
+  return '"' + String(name).replaceAll('"', '""') + '"';
+}
+
+function tableExists(db, table) {
+  return db.exec(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    table,
+  ).toArray().length > 0;
+}
+
+function storedSchemaVersion(db) {
+  if (!tableExists(db, "schema_meta")) return null;
+  const rows = db.exec("SELECT value FROM schema_meta WHERE key = 'version'").toArray();
+  if (rows.length !== 1 || rows[0].value === null || rows[0].value === undefined) {
+    throw new Error("Unsupported OpenHealth schema");
+  }
+  return String(rows[0].value);
+}
+
+function storedTableVersion(db, table) {
+  const rows = db.exec(
+    "SELECT value FROM schema_meta WHERE key = ?",
+    "table:" + table,
+  ).toArray();
+  if (rows.length === 0) return null;
+  if (rows.length !== 1 || rows[0].value === null || rows[0].value === undefined) {
+    throw new Error("Unsupported OpenHealth schema");
+  }
+  return String(rows[0].value);
+}
+
+function setTableVersion(db, table) {
+  db.exec(
+    "INSERT INTO schema_meta(key, value) VALUES (?, ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "table:" + table,
+    SCHEMA_VERSION_TEXT,
+  );
+}
+
+function eventTableName(ddl) {
+  const tables = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi;
+  let match;
+  while ((match = tables.exec(ddl)) !== null) {
+    if (match[1].endsWith("_events")) return match[1];
+  }
+  throw new Error("OpenHealth schema has no event table");
+}
+
+function tableColumns(db, table) {
+  const rows = db.exec(
+    "PRAGMA table_info(" + quoteIdentifier(table) + ")",
+  ).toArray();
+  if (rows.length === 0) throw new Error("OpenHealth table has no columns");
+  return rows.map((row) => quoteIdentifier(row.name));
+}
+
+function hasReferencingRows(db, table) {
+  const tables = db.exec(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+  ).toArray();
+  for (const row of tables) {
+    const child = String(row.name);
+    if (child === table) continue;
+    const keys = db.exec(
+      "PRAGMA foreign_key_list(" + quoteIdentifier(child) + ")",
+    ).toArray();
+    if (!keys.some((key) => String(key.table) === table)) continue;
+    const present = db.exec(
+      "SELECT 1 AS present FROM " + quoteIdentifier(child) + " LIMIT 1",
+    ).toArray();
+    if (present.length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Upgrade an OpenHealth Durable Object store to the current schema version.
+ * MUST be called inside DurableObjectStorage.transactionSync so the schema and
+ * row rebuild rolls back atomically on any failure.
+ */
+export function migrateStore(db, schemas) {
+  const version = storedSchemaVersion(db);
+  if (version !== null && version !== "1" && version !== SCHEMA_VERSION_TEXT) {
+    throw new Error("Unsupported OpenHealth schema version: " + version);
+  }
+
+  const entries = schemas.map((ddl) => {
+    if (typeof ddl !== "string") throw new Error("Invalid OpenHealth schema");
+    return { ddl, table: eventTableName(ddl) };
+  });
+  const pending = [];
+  for (const entry of entries) {
+    const marker = version === null ? null : storedTableVersion(db, entry.table);
+    if (marker === SCHEMA_VERSION_TEXT) continue;
+    if (marker !== null && marker !== "1") {
+      throw new Error("Unsupported OpenHealth schema version: " + marker);
+    }
+    pending.push(entry);
+  }
+  if (pending.length === 0 && version === SCHEMA_VERSION_TEXT) return;
+
+  db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  for (const { ddl, table } of pending) {
+    if (tableExists(db, table)) {
+      const legacy = "__legacy_" + table;
+      if (tableExists(db, legacy)) throw new Error("Incomplete OpenHealth migration");
+      const quotedTable = quoteIdentifier(table);
+      const quotedLegacy = quoteIdentifier(legacy);
+      // Dropping a parent with referencing child rows can cascade-delete or
+      // reject them; fail closed instead of losing data such as requests.
+      if (hasReferencingRows(db, table)) {
+        throw new Error("OpenHealth migration would affect referencing rows");
+      }
+      const columns = tableColumns(db, table);
+      const columnList = columns.join(", ");
+      // Stage only ordinary columns; generated columns are recomputed when the
+      // target schema is recreated. Free old indexes/triggers via DROP TABLE.
+      db.exec("CREATE TABLE " + quotedLegacy + " (" + columnList + ")");
+      db.exec(
+        "INSERT INTO " + quotedLegacy + " (" + columnList + ")" +
+        " SELECT " + columnList + " FROM " + quotedTable,
+      );
+      db.exec("DROP TABLE " + quotedTable);
+      db.exec(ddl);
+      db.exec(
+        "INSERT INTO " + quotedTable + " (" + columnList + ")" +
+        " SELECT " + columnList + " FROM " + quotedLegacy + " ORDER BY 1",
+      );
+      db.exec("DROP TABLE " + quotedLegacy);
+    } else {
+      db.exec(ddl);
+    }
+    setTableVersion(db, table);
+  }
+  db.exec(
+    "INSERT INTO schema_meta(key, value) VALUES ('version', ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    SCHEMA_VERSION_TEXT,
+  );
+}
+
+// MUST be called inside DurableObjectStorage.transactionSync (as TenantStore
+// does) so migration and store creation are atomic.
 export function createStore(db) {
   const runtime = createWasmRuntime(() => instantiate(db));
   const schema = runtime.call("openhealth_schema", {});
   if (!schema.ok) throw new Error("Cannot load OpenHealth schema");
-  db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  db.exec("INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('version', '1')");
-  for (const ddl of schema.value) db.exec(ddl);
+  migrateStore(db, schema.value);
   return (person, name, args, now = Date.now()) =>
     runtime.call("openhealth_dispatch", {
       name, now, args: JSON.stringify({ ...args, personId: person }),
