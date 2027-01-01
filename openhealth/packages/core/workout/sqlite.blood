@@ -302,8 +302,8 @@ priv fn workout_week_page(person: str, start: str, end: str, after_id: i64, afte
           ON newer.person=e.person AND newer.entity=e.entity AND newer.revision>e.revision
         WHERE e.person=?1 AND e.day>=?2 AND e.day<?3 AND e.retracted=0
           AND newer.seq IS NULL
-          AND (e.day>?4 OR (e.day=?4 AND CAST(e.entity AS INTEGER)>?5))
-        ORDER BY e.day ASC,CAST(e.entity AS INTEGER) ASC LIMIT ?6
+          AND (e.day>?4 OR (e.day=?4 AND e.entity_num>?5))
+        ORDER BY e.day ASC,e.entity_num ASC LIMIT ?6
         """, [
             bsqlite.OwnedVal.text(person),
             bsqlite.OwnedVal.text(start),

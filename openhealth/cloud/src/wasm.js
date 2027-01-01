@@ -89,6 +89,11 @@ export function createWasmRuntime(createInstance) {
 
 const SCHEMA_VERSION = 2;
 const SCHEMA_VERSION_TEXT = String(SCHEMA_VERSION);
+const WEEKLY_INDEX_VERSION = "1";
+const WEEKLY_INDEXES = [
+  { table: "weight_events", index: "weight_time" },
+  { table: "medication_events", index: "medication_snapshot_range" },
+];
 
 function quoteIdentifier(name) {
   return '"' + String(name).replaceAll('"', '""') + '"';
@@ -131,6 +136,27 @@ function setTableVersion(db, table) {
   );
 }
 
+function storedWeeklyIndexVersion(db, table) {
+  const rows = db.exec(
+    "SELECT value FROM schema_meta WHERE key = ?",
+    "weekly-index:" + table,
+  ).toArray();
+  if (rows.length === 0) return null;
+  if (rows.length !== 1 || rows[0].value === null || rows[0].value === undefined) {
+    throw new Error("Unsupported OpenHealth weekly index marker");
+  }
+  return String(rows[0].value);
+}
+
+function setWeeklyIndexVersion(db, table) {
+  db.exec(
+    "INSERT INTO schema_meta(key, value) VALUES (?, ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "weekly-index:" + table,
+    WEEKLY_INDEX_VERSION,
+  );
+}
+
 function eventTableName(ddl) {
   const tables = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)/gi;
   let match;
@@ -167,6 +193,34 @@ function hasReferencingRows(db, table) {
   return false;
 }
 
+function weeklyIndexDDL(ddl, table, index) {
+  const pattern = new RegExp(
+    "CREATE\\s+INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+" + index +
+      "\\s+ON\\s+" + table + "\\s*\\([^)]*\\)\\s*;?",
+    "i",
+  );
+  const match = ddl.match(pattern);
+  if (!match) throw new Error("OpenHealth schema is missing weekly index " + index);
+  return match[0];
+}
+
+function migrateWeeklyIndexes(db, entries, rebuiltTables) {
+  for (const { table, index } of WEEKLY_INDEXES) {
+    const entry = entries.find((candidate) => candidate.table === table);
+    if (!entry) continue;
+    const marker = storedWeeklyIndexVersion(db, table);
+    if (marker === WEEKLY_INDEX_VERSION) continue;
+    if (marker !== null) {
+      throw new Error("Unsupported OpenHealth weekly index version: " + marker);
+    }
+    const ddl = weeklyIndexDDL(entry.ddl, table, index);
+    if (!rebuiltTables.has(table)) {
+      db.exec(ddl);
+    }
+    setWeeklyIndexVersion(db, table);
+  }
+}
+
 /**
  * Upgrade an OpenHealth Durable Object store to the current schema version.
  * MUST be called inside DurableObjectStorage.transactionSync so the schema and
@@ -191,46 +245,49 @@ export function migrateStore(db, schemas) {
     }
     pending.push(entry);
   }
-  if (pending.length === 0 && version === SCHEMA_VERSION_TEXT) return;
-
-  db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  for (const { ddl, table } of pending) {
-    if (tableExists(db, table)) {
-      const legacy = "__legacy_" + table;
-      if (tableExists(db, legacy)) throw new Error("Incomplete OpenHealth migration");
-      const quotedTable = quoteIdentifier(table);
-      const quotedLegacy = quoteIdentifier(legacy);
-      // Dropping a parent with referencing child rows can cascade-delete or
-      // reject them; fail closed instead of losing data such as requests.
-      if (hasReferencingRows(db, table)) {
-        throw new Error("OpenHealth migration would affect referencing rows");
+  const rebuiltTables = new Set();
+  if (pending.length > 0 || version !== SCHEMA_VERSION_TEXT) {
+    db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    for (const { ddl, table } of pending) {
+      if (tableExists(db, table)) {
+        const legacy = "__legacy_" + table;
+        if (tableExists(db, legacy)) throw new Error("Incomplete OpenHealth migration");
+        const quotedTable = quoteIdentifier(table);
+        const quotedLegacy = quoteIdentifier(legacy);
+        // Dropping a parent with referencing child rows can cascade-delete or
+        // reject them; fail closed instead of losing data such as requests.
+        if (hasReferencingRows(db, table)) {
+          throw new Error("OpenHealth migration would affect referencing rows");
+        }
+        const columns = tableColumns(db, table);
+        const columnList = columns.join(", ");
+        // Stage only ordinary columns; generated columns are recomputed when the
+        // target schema is recreated. Free old indexes/triggers via DROP TABLE.
+        db.exec("CREATE TABLE " + quotedLegacy + " (" + columnList + ")");
+        db.exec(
+          "INSERT INTO " + quotedLegacy + " (" + columnList + ")" +
+          " SELECT " + columnList + " FROM " + quotedTable,
+        );
+        db.exec("DROP TABLE " + quotedTable);
+        db.exec(ddl);
+        db.exec(
+          "INSERT INTO " + quotedTable + " (" + columnList + ")" +
+          " SELECT " + columnList + " FROM " + quotedLegacy + " ORDER BY 1",
+        );
+        db.exec("DROP TABLE " + quotedLegacy);
+      } else {
+        db.exec(ddl);
       }
-      const columns = tableColumns(db, table);
-      const columnList = columns.join(", ");
-      // Stage only ordinary columns; generated columns are recomputed when the
-      // target schema is recreated. Free old indexes/triggers via DROP TABLE.
-      db.exec("CREATE TABLE " + quotedLegacy + " (" + columnList + ")");
-      db.exec(
-        "INSERT INTO " + quotedLegacy + " (" + columnList + ")" +
-        " SELECT " + columnList + " FROM " + quotedTable,
-      );
-      db.exec("DROP TABLE " + quotedTable);
-      db.exec(ddl);
-      db.exec(
-        "INSERT INTO " + quotedTable + " (" + columnList + ")" +
-        " SELECT " + columnList + " FROM " + quotedLegacy + " ORDER BY 1",
-      );
-      db.exec("DROP TABLE " + quotedLegacy);
-    } else {
-      db.exec(ddl);
+      rebuiltTables.add(table);
+      setTableVersion(db, table);
     }
-    setTableVersion(db, table);
+    db.exec(
+      "INSERT INTO schema_meta(key, value) VALUES ('version', ?) " +
+      "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      SCHEMA_VERSION_TEXT,
+    );
   }
-  db.exec(
-    "INSERT INTO schema_meta(key, value) VALUES ('version', ?) " +
-    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    SCHEMA_VERSION_TEXT,
-  );
+  migrateWeeklyIndexes(db, entries, rebuiltTables);
 }
 
 // MUST be called inside DurableObjectStorage.transactionSync (as TenantStore

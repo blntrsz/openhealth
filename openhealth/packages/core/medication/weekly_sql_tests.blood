@@ -319,7 +319,7 @@ priv fn wst_index_count(mut db: bsqlite.Database) -> i64
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let params: Vec<bsqlite.OwnedVal> = []
     let result = db.query_params(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('medication_snapshot_range','medication_record_range')",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('medication_snapshot_range','medication_history_date')",
         params.view_of())?
     if result.rows.len() != 1u64 { return -1i64 }
     result.rows[0].vals[0].as_i64() ?? -1i64
@@ -349,7 +349,7 @@ test "weekly sql schema adds indexes to legacy databases idempotently" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let db = core.internal.open_database("/weekly_sql_legacy.db") catch { _ => { assert false; return } }
         let _ = db.exec(medication_schema()) catch { _ => { assert false; return } }
-        let _ = db.exec("DROP INDEX IF EXISTS medication_snapshot_range; DROP INDEX IF EXISTS medication_record_range") catch {
+        let _ = db.exec("DROP INDEX IF EXISTS medication_snapshot_range; DROP INDEX IF EXISTS medication_history_date") catch {
             _ => { assert false; return }
         }
         match try wst_index_count(mut db) {

@@ -27,24 +27,10 @@ priv fn table_exists(mut db: bsqlite.Database, table: str) -> bool
     !rows.rows.is_empty()
 }
 
-priv fn read_version(mut db: bsqlite.Database) -> Option<str>
+priv fn read_marker(mut db: bsqlite.Database, key: str) -> Option<str>
     needs { std.sys.Fs } fails { AttemptError } {
     if !table_exists(mut db, "schema_meta")? { return .None }
-    let rows = db.query_params(
-        "SELECT value FROM schema_meta WHERE key = 'version'", [],
-    ) catch {
-        bsqlite.Error.Busy => fail .Busy
-        _ => fail .Failed
-    }
-    if rows.rows.is_empty() { fail .Failed }
-    let .Some(value) = rows.rows[0].vals[0].as_str() else { fail .Failed }
-    .Some(value)
-}
-
-priv fn read_table_version(mut db: bsqlite.Database, table: str) -> Option<str>
-    needs { std.sys.Fs } fails { AttemptError } {
-    if !table_exists(mut db, "schema_meta")? { return .None }
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("table:${table}")]
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
     let rows = db.query_params(
         "SELECT value FROM schema_meta WHERE key = ?", params.view_of(),
     ) catch {
@@ -54,6 +40,56 @@ priv fn read_table_version(mut db: bsqlite.Database, table: str) -> Option<str>
     if rows.rows.is_empty() { return .None }
     let .Some(value) = rows.rows[0].vals[0].as_str() else { fail .Failed }
     .Some(value)
+}
+
+priv fn write_marker(mut db: bsqlite.Database, key: str, value: str) -> ()
+    needs { std.sys.Fs } fails { AttemptError } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value),
+    ]
+    let _ = db.exec_params(
+        "INSERT INTO schema_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params.view_of(),
+    ) catch {
+        bsqlite.Error.Busy => fail .Busy
+        _ => fail .Failed
+    }
+    ()
+}
+
+priv fn read_version(mut db: bsqlite.Database) -> Option<str>
+    needs { std.sys.Fs } fails { AttemptError } {
+    match read_marker(mut db, "version")? {
+        .Some(value) => .Some(value)
+        .None => .None
+    }
+}
+
+priv fn read_table_version(mut db: bsqlite.Database, table: str) -> Option<str>
+    needs { std.sys.Fs } fails { AttemptError } {
+    match read_marker(mut db, "table:${table}")? {
+        .Some(value) => .Some(value)
+        .None => .None
+    }
+}
+
+// Only two tables have additive weekly indexes. Backfill extracts just the
+// named index statement from the domain schema; it never replays the schema.
+priv fn weekly_index_name(table: str) -> Option<str> {
+    if table == "weight_events" { return .Some("weight_time") }
+    if table == "medication_events" { return .Some("medication_snapshot_range") }
+    .None
+}
+
+priv fn weekly_index_statement(table: str, schema: str) -> Option<str> {
+    let .Some(name) = weekly_index_name(table) else { return .None }
+    let needle = "create index if not exists ${name} "
+    for line in schema.lines() {
+        let trimmed = line.trim()
+        let lowered = std.text.lower(trimmed)
+        if lowered.starts_with(needle) { return .Some(trimmed.clone()) }
+    }
+    .None
 }
 
 priv fn run_script(mut db: bsqlite.Database, sql: str) -> ()
@@ -172,23 +208,10 @@ priv fn migrate_body(mut db: bsqlite.Database, table: str, schema: str) -> bool
     }
 
     run_script(mut db, "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
-    let marker_params: Vec<bsqlite.OwnedVal> = [
-        bsqlite.OwnedVal.text("table:${table}"), bsqlite.OwnedVal.text("2"),
-    ]
-    let _ = db.exec_params(
-        "INSERT INTO schema_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        marker_params.view_of(),
-    ) catch {
-        bsqlite.Error.Busy => fail .Busy
-        _ => fail .Failed
-    }
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("2")]
-    let _ = db.exec_params(
-        "INSERT INTO schema_meta(key, value) VALUES ('version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params.view_of(),
-    ) catch {
-        bsqlite.Error.Busy => fail .Busy
-        _ => fail .Failed
+    write_marker(mut db, "table:${table}", "2")?
+    write_marker(mut db, "version", "2")?
+    if weekly_index_statement(table, schema) is .Some(_) {
+        write_marker(mut db, "weekly-index:${table}", "1")?
     }
     true
 }
@@ -234,6 +257,56 @@ priv fn migrate_attempt(mut db: bsqlite.Database, table: str, schema: str) -> ()
     }
 }
 
+priv fn migrate_weekly_index_body(mut db: bsqlite.Database, table: str, statement: str) -> bool
+    needs { std.sys.Fs } fails { AttemptError } {
+    let marker_key = "weekly-index:${table}"
+    match read_marker(mut db, marker_key)? {
+        .Some(marker) => {
+            if marker == "1" {
+                run_script(mut db, "ROLLBACK")?
+                return false
+            }
+            fail .Failed
+        }
+        .None => ()
+    }
+    run_script(mut db, statement)?
+    write_marker(mut db, marker_key, "1")?
+    true
+}
+
+priv fn migrate_weekly_index_attempt(mut db: bsqlite.Database, table: str, schema: str) -> ()
+    needs { std.sys.Fs, std.sys.Clock } fails { AttemptError } {
+    let .Some(statement) = weekly_index_statement(table, schema) else { return }
+    let marker_key = "weekly-index:${table}"
+    match read_marker(mut db, marker_key)? {
+        .Some(marker) => {
+            if marker == "1" { return }
+            fail .Failed
+        }
+        .None => ()
+    }
+    run_script(mut db, "BEGIN IMMEDIATE")?
+    let changed = match (try migrate_weekly_index_body(mut db, table, statement)) {
+        .Ok(value) => value,
+        .Err(error) => {
+            if rollback_succeeded(mut db) {
+                if error is .Busy { fail .Busy }
+            }
+            fail .Failed
+        }
+    }
+    if !changed { return }
+    let committed = match (try run_script(mut db, "COMMIT")) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    if !committed {
+        let _ = rollback_succeeded(mut db)
+        fail .Failed
+    }
+}
+
 // Atomic versioned upgrade for one schema slice. Busy errors during open or a
 // rolled-back initialization attempt are retried a bounded number of times;
 // commit failures and domain writes are never retried.
@@ -242,7 +315,21 @@ pub fn migrate(mut db: bsqlite.Database, table: str, schema: str)
     loop (attempt: u64 = 0) {
         let result = try migrate_attempt(mut db, table, schema)
         match result {
-            .Ok(_) => return,
+            .Ok(_) => break,
+            .Err(error) => match error {
+                .Busy => {
+                    if attempt >= 60 { fail .Storage }
+                    std.sys.Clock.sleep(std.time.millis(25))
+                    continue(attempt + 1)
+                }
+                .Failed => fail .Storage
+            }
+        }
+    }
+    loop (attempt: u64 = 0) {
+        let result = try migrate_weekly_index_attempt(mut db, table, schema)
+        match result {
+            .Ok(_) => break,
             .Err(error) => match error {
                 .Busy => {
                     if attempt >= 60 { fail .Storage }

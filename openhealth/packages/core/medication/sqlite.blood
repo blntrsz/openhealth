@@ -75,7 +75,6 @@ pub fn medication_schema() -> str {
         CREATE INDEX IF NOT EXISTS medication_regimen ON medication_events(person, regimen_id, sort_ns, seq);
         CREATE INDEX IF NOT EXISTS medication_history_date ON medication_events(person, stream, local_date, sort_ns, seq);
         CREATE INDEX IF NOT EXISTS medication_snapshot_range ON medication_events(person, stream, effective_from, entity, revision);
-        CREATE INDEX IF NOT EXISTS medication_record_range ON medication_events(person, stream, local_date, seq);
         """
 }
 
@@ -303,7 +302,13 @@ priv struct MedWeeklySnapshotCursor {
 
 priv struct MedWeeklyRecordCursor {
     date: str,
+    sort_ns: i64,
     seq: i64,
+}
+
+priv struct MedWeeklyRecordRow {
+    snapshot: Medication.RecordSnapshot,
+    sort_ns: i64,
 }
 
 priv struct MedWeeklyRange {
@@ -359,63 +364,75 @@ priv fn load_weekly_snapshots(person: str, sunday: str) -> Vec<Medication.Regime
 }
 
 priv fn weekly_scheduled_record_page(person: str, range: MedWeeklyRange,
-    cursor: MedWeeklyRecordCursor) -> Vec<Medication.RecordSnapshot>
+    cursor: MedWeeklyRecordCursor) -> Vec<MedWeeklyRecordRow>
     needs { Sql } fails { Medication.Error } {
-    let rows = med_rows("iss", """
-        SELECT e.seq,e.body,e.context FROM medication_events e
+    let rows = med_rows("issi", """
+        SELECT e.seq,e.body,e.context,e.sort_ns FROM medication_events e
         LEFT JOIN medication_events newer
           ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
           AND newer.revision>e.revision
         WHERE e.person=?1 AND e.stream='record' AND e.retracted=0 AND newer.seq IS NULL
           AND (e.occurrence_id IS NOT NULL OR e.regimen_id IS NOT NULL)
           AND e.local_date >= ?2 AND e.local_date <= ?3
-          AND (e.local_date > ?4 OR (e.local_date = ?4 AND e.seq > ?5))
-        ORDER BY e.local_date ASC,e.seq ASC LIMIT ?6
+          AND (e.local_date > ?4
+            OR (e.local_date = ?4 AND (e.sort_ns > ?5 OR (e.sort_ns = ?5 AND e.seq > ?6))))
+        ORDER BY e.local_date ASC,e.sort_ns ASC,e.seq ASC LIMIT ?7
         """, [
         bsqlite.OwnedVal.text(person),
         bsqlite.OwnedVal.text(range.lower),
         bsqlite.OwnedVal.text(range.upper),
         bsqlite.OwnedVal.text(cursor.date),
+        .Int(cursor.sort_ns),
         .Int(cursor.seq),
         .Int(MED_WEEKLY_PAGE_ROWS.to_i64()),
     ])?
-    let out: Vec<Medication.RecordSnapshot> = []
+    let out: Vec<MedWeeklyRecordRow> = []
     for row in rows.rows {
         let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+        let .Some(sort_ns) = row.vals[3].as_i64() else { fail .Storage }
         let record = decode_record_cell(row.vals[1])?
         let occurrence = decode_occurrence_cell(row.vals[2])?
-        out.push(Medication.RecordSnapshot { seq, record, occurrence })
+        out.push(MedWeeklyRecordRow {
+            snapshot: Medication.RecordSnapshot { seq, record, occurrence },
+            sort_ns,
+        })
     }
     out
 }
 
 priv fn weekly_standalone_record_page(person: str, range: MedWeeklyRange,
-    cursor: MedWeeklyRecordCursor) -> Vec<Medication.RecordSnapshot>
+    cursor: MedWeeklyRecordCursor) -> Vec<MedWeeklyRecordRow>
     needs { Sql } fails { Medication.Error } {
-    let rows = med_rows("iss", """
-        SELECT e.seq,e.body,e.context FROM medication_events e
+    let rows = med_rows("issi", """
+        SELECT e.seq,e.body,e.context,e.sort_ns FROM medication_events e
         LEFT JOIN medication_events newer
           ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
           AND newer.revision>e.revision
         WHERE e.person=?1 AND e.stream='record' AND e.retracted=0 AND newer.seq IS NULL
           AND e.occurrence_id IS NULL AND e.regimen_id IS NULL AND e.state='taken'
           AND e.local_date >= ?2 AND e.local_date <= ?3
-          AND (e.local_date > ?4 OR (e.local_date = ?4 AND e.seq > ?5))
-        ORDER BY e.local_date ASC,e.seq ASC LIMIT ?6
+          AND (e.local_date > ?4
+            OR (e.local_date = ?4 AND (e.sort_ns > ?5 OR (e.sort_ns = ?5 AND e.seq > ?6))))
+        ORDER BY e.local_date ASC,e.sort_ns ASC,e.seq ASC LIMIT ?7
         """, [
         bsqlite.OwnedVal.text(person),
         bsqlite.OwnedVal.text(range.lower),
         bsqlite.OwnedVal.text(range.upper),
         bsqlite.OwnedVal.text(cursor.date),
+        .Int(cursor.sort_ns),
         .Int(cursor.seq),
         .Int(MED_WEEKLY_PAGE_ROWS.to_i64()),
     ])?
-    let out: Vec<Medication.RecordSnapshot> = []
+    let out: Vec<MedWeeklyRecordRow> = []
     for row in rows.rows {
         let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+        let .Some(sort_ns) = row.vals[3].as_i64() else { fail .Storage }
         let record = decode_record_cell(row.vals[1])?
         let occurrence = decode_occurrence_cell(row.vals[2])?
-        out.push(Medication.RecordSnapshot { seq, record, occurrence })
+        out.push(MedWeeklyRecordRow {
+            snapshot: Medication.RecordSnapshot { seq, record, occurrence },
+            sort_ns,
+        })
     }
     out
 }
@@ -426,28 +443,31 @@ priv fn weekly_standalone_record_page(person: str, range: MedWeeklyRange,
 priv fn load_weekly_records(person: str, scheduled: MedWeeklyRange, week: MedWeeklyRange)
     -> Vec<Medication.RecordSnapshot> needs { Sql } fails { Medication.Error } {
     let out: Vec<Medication.RecordSnapshot> = []
-    let cursor = MedWeeklyRecordCursor { date: "", seq: 0i64 }
+    let cursor = MedWeeklyRecordCursor { date: "", sort_ns: 0i64, seq: 0i64 }
     while true {
         let page = weekly_scheduled_record_page(person, scheduled, cursor)?
         let got = page.len()
         if got == 0u64 { break }
         for item in page {
-            cursor.date = item.record.local_date.clone()
-            cursor.seq = item.seq
-            out.push(item.clone())
+            cursor.date = item.snapshot.record.local_date.clone()
+            cursor.sort_ns = item.sort_ns
+            cursor.seq = item.snapshot.seq
+            out.push(item.snapshot.clone())
         }
         if got < MED_WEEKLY_PAGE_ROWS { break }
     }
     cursor.date = ""
+    cursor.sort_ns = 0i64
     cursor.seq = 0i64
     while true {
         let page = weekly_standalone_record_page(person, week, cursor)?
         let got = page.len()
         if got == 0u64 { break }
         for item in page {
-            cursor.date = item.record.local_date.clone()
-            cursor.seq = item.seq
-            out.push(item.clone())
+            cursor.date = item.snapshot.record.local_date.clone()
+            cursor.sort_ns = item.sort_ns
+            cursor.seq = item.snapshot.seq
+            out.push(item.snapshot.clone())
         }
         if got < MED_WEEKLY_PAGE_ROWS { break }
     }

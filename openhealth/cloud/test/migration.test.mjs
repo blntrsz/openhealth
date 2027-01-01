@@ -172,11 +172,29 @@ test("fresh Durable Object store migrates once and later opens execute no DDL", 
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'weight_requests'")).length, 1);
   assert.equal((await sql("query",
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_stream'")).length, 1);
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), [
+    { key: "weekly-index:medication_events", value: "1" },
+    { key: "weekly-index:weight_events", value: "1" },
+  ]);
+  for (const name of ["weight_time", "medication_snapshot_range"]) {
+    assert.equal((await sql("query",
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [name])).length, 1, name);
+  }
 
-  assert.equal(await sql("tryExec", "DROP INDEX weight_stream"), true);
+  for (const name of ["weight_stream", "weight_time", "medication_snapshot_range"]) {
+    assert.equal(await sql("tryExec", "DROP INDEX " + name), true, name);
+  }
   assert.deepEqual(await sql("upgrade"), { ok: true });
-  assert.equal((await sql("query",
-    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_stream'")).length, 0);
+  for (const name of ["weight_stream", "weight_time", "medication_snapshot_range"]) {
+    assert.equal((await sql("query",
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [name])).length, 0, name);
+  }
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), [
+    { key: "weekly-index:medication_events", value: "1" },
+    { key: "weekly-index:weight_events", value: "1" },
+  ]);
 });
 
 test("version 1 Durable Object upgrade preserves rows ids indexes extras and self-FK", async (t) => {
@@ -235,6 +253,15 @@ test("version 1 Durable Object upgrade preserves rows ids indexes extras and sel
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'lab_events_by_id' AND tbl_name = 'lab_events'")).length, 1);
   assert.equal((await sql("query",
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_stream' AND tbl_name = 'weight_events'")).length, 1);
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), [
+    { key: "weekly-index:medication_events", value: "1" },
+    { key: "weekly-index:weight_events", value: "1" },
+  ]);
+  for (const name of ["weight_time", "medication_snapshot_range"]) {
+    assert.equal((await sql("query",
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [name])).length, 1, name);
+  }
   assert.equal((await sql("query",
     "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'weight_events' ORDER BY name")).length, 2);
   for (const name of ["lab_events", "meal_events", "medication_events", "workout_events"]) {
@@ -358,6 +385,94 @@ test("version 2 Durable Object store re-upgrades with lost markers and generated
   assert.deepEqual(await sql("query", "SELECT request, measurement_id FROM weight_requests"), [
     { request: "req-1", measurement_id: 1 },
   ]);
+});
+
+test("version 2 Durable Object store backfills weekly indexes without rebuilding tables", async (t) => {
+  const { mf, sql } = await createProbe();
+  t.after(async () => { await mf.dispose(); });
+
+  assert.deepEqual(await sql("upgrade"), { ok: true });
+  assert.equal(await sql("seed", [
+    ["INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES (?, ?, ?, ?)", "p", null, 70, 100],
+    ["INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES (?, ?, ?, ?)", "p", 1, 71, 200],
+  ]), true);
+  const before = await sql("query",
+    "SELECT name, rootpage, sql FROM sqlite_master " +
+    "WHERE type = 'table' AND name IN ('weight_events', 'medication_events') ORDER BY name");
+
+  // Simulate an existing version 2 store opened before weekly indexes existed.
+  for (const statement of [
+    "DROP INDEX weight_time",
+    "DROP INDEX medication_snapshot_range",
+    "DELETE FROM schema_meta WHERE key LIKE 'weekly-index:%'",
+  ]) {
+    assert.equal(await sql("tryExec", statement), true, statement);
+  }
+
+  assert.deepEqual(await sql("upgrade"), { ok: true });
+  assert.deepEqual(await sql("query",
+    "SELECT name, rootpage, sql FROM sqlite_master " +
+    "WHERE type = 'table' AND name IN ('weight_events', 'medication_events') ORDER BY name"), before);
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), [
+    { key: "weekly-index:medication_events", value: "1" },
+    { key: "weekly-index:weight_events", value: "1" },
+  ]);
+  for (const name of ["weight_time", "medication_snapshot_range"]) {
+    assert.equal((await sql("query",
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", [name])).length, 1, name);
+  }
+  assert.equal((await sql("query",
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_stream'")).length, 1);
+  assert.equal((await sql("query",
+    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'weight_events'")).length, 2);
+
+  // Stamped markers suppress all later DDL, including lost-index repair.
+  assert.equal(await sql("tryExec", "DROP INDEX weight_time"), true);
+  assert.deepEqual(await sql("upgrade"), { ok: true });
+  assert.equal((await sql("query",
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_time'")).length, 0);
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), [
+    { key: "weekly-index:medication_events", value: "1" },
+    { key: "weekly-index:weight_events", value: "1" },
+  ]);
+});
+
+test("failed weekly index backfill rolls back additive DDL and markers", async (t) => {
+  const { mf, sql } = await createProbe();
+  t.after(async () => { await mf.dispose(); });
+
+  assert.deepEqual(await sql("upgrade"), { ok: true });
+  const before = await sql("query",
+    "SELECT name, rootpage, sql FROM sqlite_master " +
+    "WHERE type = 'table' AND name IN ('weight_events', 'medication_events') ORDER BY name");
+  for (const statement of [
+    "DROP INDEX weight_time",
+    "DROP INDEX medication_snapshot_range",
+    "DELETE FROM schema_meta WHERE key LIKE 'weekly-index:%'",
+  ]) {
+    assert.equal(await sql("tryExec", statement), true, statement);
+  }
+  // The conflicting view makes the second weekly index fail after the first succeeds.
+  assert.equal(await sql("seed", [
+    "CREATE VIEW medication_snapshot_range AS SELECT 1 AS blocker",
+  ]), true);
+
+  const failed = await sql("upgrade");
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /medication_snapshot_range/);
+  assert.equal((await sql("query",
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'weight_time'")).length, 0);
+  assert.equal((await sql("query",
+    "SELECT name FROM sqlite_master WHERE type = 'view' AND name = 'medication_snapshot_range'")).length, 1);
+  assert.deepEqual(await sql("query",
+    "SELECT key, value FROM schema_meta WHERE key LIKE 'weekly-index:%' ORDER BY key"), []);
+  assert.deepEqual(await sql("query",
+    "SELECT value FROM schema_meta WHERE key = 'version'"), [{ value: "2" }]);
+  assert.deepEqual(await sql("query",
+    "SELECT name, rootpage, sql FROM sqlite_master " +
+    "WHERE type = 'table' AND name IN ('weight_events', 'medication_events') ORDER BY name"), before);
 });
 
 test("Durable Object migration fails closed when referencing child rows exist", async (t) => {
