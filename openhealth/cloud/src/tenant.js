@@ -7,6 +7,8 @@ const ROLLBACK = Symbol("rollback");
 export class TenantStore extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    // createStore/migrateStore require this transactionSync wrapper so schema
+    // upgrades and row rebuilds roll back atomically on failure.
     this.dispatch = ctx.storage.transactionSync(() => createStore(ctx.storage.sql));
   }
 

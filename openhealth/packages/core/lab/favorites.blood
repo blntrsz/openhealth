@@ -62,10 +62,10 @@ pub fn lab_favorite_set(person: str, biomarker: str, favorite: bool) -> Lab.Favo
             bsqlite.OwnedVal.text(person),
             bsqlite.OwnedVal.text(biomarker),
         ]
-        let _ = Sql.execute(
-            "INSERT OR IGNORE INTO lab_favorites(person_id, biomarker) VALUES(?, ?)",
-            insert,
-        ) catch { _ => fail .Storage }
+        let _ = Sql.execute("""
+            INSERT INTO lab_favorites(person_id, biomarker) VALUES(?, ?)
+            ON CONFLICT(person_id, biomarker) DO NOTHING
+            """, insert) catch { _ => fail .Storage }
     }
     Lab.Favorite { biomarker: biomarker.clone(), favorite }
 }

@@ -1,0 +1,336 @@
+namespace core.internal
+
+priv fn exec_ok(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+priv fn count_value(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } {
+    match (try db.query_params(sql, [])) {
+        .Ok(rows) => {
+            if rows.rows.is_empty() { return 0 }
+            match rows.rows[0].vals[0].as_i64() {
+                .Some(value) => value
+                .None => -1
+            }
+        }
+        .Err(_) => -1
+    }
+}
+
+priv fn migrate_failed(mut db: bsqlite.Database, table: str, schema: str) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    match (try migrate(mut db, table, schema)) {
+        .Ok(_) => false
+        .Err(_) => true
+    }
+}
+
+priv fn legacy_schema() -> str {
+    r#"
+    CREATE TABLE example_events (
+        id INTEGER PRIMARY KEY,
+        person TEXT NOT NULL,
+        target INTEGER REFERENCES example_events(id),
+        value REAL NOT NULL,
+        occurred_ms INTEGER NOT NULL
+    );
+    CREATE INDEX example_stream ON example_events(person, target, id);
+    CREATE TABLE extra_rows (name TEXT PRIMARY KEY, note TEXT NOT NULL);
+    CREATE INDEX extra_note ON extra_rows(note);
+    "#
+}
+
+priv fn target_schema() -> str {
+    r#"
+    CREATE TABLE IF NOT EXISTS example_events (
+        id INTEGER PRIMARY KEY,
+        person TEXT NOT NULL,
+        target INTEGER,
+        value REAL NOT NULL CHECK (value > 0),
+        occurred_ms INTEGER NOT NULL,
+        UNIQUE(person, id),
+        FOREIGN KEY(person, target) REFERENCES example_events(person, id)
+    );
+    CREATE INDEX IF NOT EXISTS example_stream ON example_events(person, target, id);
+    CREATE TRIGGER IF NOT EXISTS example_target_original BEFORE INSERT ON example_events
+    WHEN NEW.target IS NOT NULL
+    BEGIN
+        SELECT RAISE(ABORT, 'target must be original for same person')
+        WHERE NOT EXISTS (
+            SELECT 1 FROM example_events
+            WHERE person = NEW.person AND id = NEW.target AND target IS NULL
+        );
+    END;
+    CREATE TABLE IF NOT EXISTS example_requests (
+        person TEXT NOT NULL,
+        request TEXT NOT NULL,
+        PRIMARY KEY(person, request)
+    );
+    CREATE TABLE IF NOT EXISTS extra_rows (name TEXT PRIMARY KEY, note TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS extra_note ON extra_rows(note);
+    "#
+}
+
+priv fn legacy_other_schema() -> str {
+    r#"
+    CREATE TABLE other_events (
+        id INTEGER PRIMARY KEY,
+        person TEXT NOT NULL,
+        value REAL NOT NULL
+    );
+    CREATE INDEX other_stream ON other_events(person, id);
+    "#
+}
+
+priv fn other_schema() -> str {
+    r#"
+    CREATE TABLE IF NOT EXISTS other_events (
+        id INTEGER PRIMARY KEY,
+        person TEXT NOT NULL,
+        value REAL NOT NULL CHECK (value > 0)
+    );
+    CREATE INDEX IF NOT EXISTS other_stream ON other_events(person, id);
+    "#
+}
+
+test "migration creates schema once and avoids repeat DDL at the current version" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/migrate-fresh.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut db, "example_events", target_schema())
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='example_events'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='example_requests'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='example_stream'") == 1
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='example_target_original'") == 1
+
+        assert exec_ok(mut db, "DROP INDEX example_stream")
+        let later = "${target_schema()} CREATE TABLE should_not_exist (id INTEGER);"
+        assert !migrate_failed(mut db, "example_events", later)
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='example_stream'") == 0
+        assert count_value(mut db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='should_not_exist'") == 0
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "migration rebuilds legacy event table preserving rows ids indexes and extra tables" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/migrate-legacy.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, legacy_schema())
+        assert exec_ok(mut db, """
+            INSERT INTO example_events VALUES (1,'a',NULL,70,100);
+            INSERT INTO example_events VALUES (2,'a',1,71,200);
+            INSERT INTO example_events VALUES (3,'a',1,72,300);
+            INSERT INTO extra_rows VALUES ('keep','original');
+            """)
+        assert !migrate_failed(mut db, "example_events", target_schema())
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events") == 3
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events WHERE id = 3 AND value = 72") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM extra_rows WHERE name = 'keep' AND note = 'original'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='example_stream' AND tbl_name='example_events'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='extra_note'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='trigger' AND name='example_target_original' AND tbl_name='example_events'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='__legacy_example_events'") == 0
+
+        // The rebuilt self-FK works and rejects orphan and cross-person targets.
+        assert !exec_ok(mut db, "INSERT INTO example_events VALUES (4,'a',999,73,400)")
+        assert !exec_ok(mut db, "INSERT INTO example_events VALUES (5,'b',1,73,400)")
+        assert !exec_ok(mut db, "INSERT INTO example_events VALUES (6,'a',2,73,400)")
+        assert exec_ok(mut db, "INSERT INTO example_events VALUES (4,'a',1,73,400)")
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events") == 4
+        bsqlite.Database.close(move db)
+    }
+}
+
+
+test "shared database upgrades each domain once and preserves shared legacy tables" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let fresh = open_database("/shared-migrate.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut fresh, "example_events", target_schema())
+        assert !migrate_failed(mut fresh, "other_events", other_schema())
+        assert count_value(mut fresh, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut fresh, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='example_events'") == 1
+        assert count_value(mut fresh, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='other_events'") == 1
+        assert count_value(mut fresh, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='example_stream'") == 1
+        assert count_value(mut fresh, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='other_stream'") == 1
+
+        assert exec_ok(mut fresh, "DROP INDEX other_stream")
+        bsqlite.Database.close(move fresh)
+        let reopened = open_database("/shared-migrate.db") catch { _ => { assert false; return } }
+        let later_other = "${other_schema()} CREATE TABLE should_not_exist_other (id INTEGER);"
+        assert !migrate_failed(mut reopened, "other_events", later_other)
+        assert count_value(mut reopened, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='other_stream'") == 0
+        assert count_value(mut reopened, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='should_not_exist_other'") == 0
+        bsqlite.Database.close(move reopened)
+
+        let shared = open_database("/shared-legacy-migrate.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut shared, legacy_schema())
+        assert exec_ok(mut shared, legacy_other_schema())
+        assert exec_ok(mut shared, """
+            INSERT INTO example_events VALUES (1,'a',NULL,70,100);
+            INSERT INTO example_events VALUES (2,'a',1,71,200);
+            INSERT INTO other_events VALUES (7,'a',42);
+            """)
+        assert !migrate_failed(mut shared, "example_events", target_schema())
+        assert !migrate_failed(mut shared, "other_events", other_schema())
+        assert count_value(mut shared, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events") == 2
+        assert count_value(mut shared, "SELECT CAST(COUNT(*) AS INTEGER) FROM other_events WHERE id = 7 AND value = 42") == 1
+        assert count_value(mut shared, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='trigger' AND name='example_target_original'") == 1
+        bsqlite.Database.close(move shared)
+    }
+}
+
+
+test "mixed legacy and absent domains in one file both upgrade" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/mixed-migrate.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, legacy_schema())
+        assert exec_ok(mut db, """
+            INSERT INTO example_events VALUES (1,'a',NULL,70,100);
+            INSERT INTO example_events VALUES (2,'a',1,71,200);
+            INSERT INTO extra_rows VALUES ('keep','original');
+            """)
+        assert !migrate_failed(mut db, "example_events", target_schema())
+        assert !migrate_failed(mut db, "other_events", other_schema())
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events") == 2
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM other_events") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM extra_rows WHERE name='keep'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='other_stream' AND tbl_name='other_events'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='__legacy_example_events'") == 0
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "legacy version 1 with missing tables upgrades and creates the schema" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/migrate-v1-missing.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, """
+            CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO schema_meta(key, value) VALUES ('version', '1');
+            """)
+        assert !migrate_failed(mut db, "example_events", target_schema())
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 2
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='example_events'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='extra_rows'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='example_stream'") == 1
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "future schema version fails closed without changing the store" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/migrate-future.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, legacy_schema())
+        assert exec_ok(mut db, """
+            INSERT INTO example_events VALUES (1,'a',NULL,70,100);
+            CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO schema_meta(key, value) VALUES ('version', '3');
+            """)
+        assert migrate_failed(mut db, "example_events", target_schema())
+        assert count_value(mut db, "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key='version'") == 3
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='example_requests'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='example_stream'") == 1
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "failed migration rolls back table rebuild indexes and metadata" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/migrate-rollback.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, legacy_schema())
+        assert exec_ok(mut db, """
+            INSERT INTO example_events VALUES (1,'a',NULL,0,100);
+            INSERT INTO extra_rows VALUES ('keep','original');
+            """)
+        assert migrate_failed(mut db, "example_events", target_schema())
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='schema_meta'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='__legacy_example_events'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='example_requests'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='trigger' AND name='example_target_original'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='example_stream' AND tbl_name='example_events'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM example_events WHERE id = 1 AND value = 0") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM extra_rows WHERE name = 'keep'") == 1
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "version 2 workout with lost marker re-upgrades and recomputes generated column" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/v2-workout-lost-marker.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut db, "workout_events", core.workout_schema())
+        assert exec_ok(mut db, r#"INSERT INTO workout_events
+            (seq,person,person_seq,request,command,entity,revision,recorded_ns,day,retracted,body)
+            VALUES (1,'p',1,'r','{"type":"log"}','1',1,123,'2026-07-01',0,
+            '{"id":"1","revision":1,"retracted":0,"workout":{"day":"2026-07-01"}}')"#)
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM workout_events WHERE entity_num = 1") == 1
+
+        assert exec_ok(mut db, "DELETE FROM schema_meta WHERE key = 'table:workout_events'")
+        assert !migrate_failed(mut db, "workout_events", core.workout_schema())
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM workout_events WHERE seq = 1 AND entity_num = 1") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='workout_entity_num'") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='__legacy_workout_events'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM schema_meta WHERE key='table:workout_events' AND value='2'") == 1
+
+        assert exec_ok(mut db, "DROP TABLE schema_meta")
+        assert !migrate_failed(mut db, "workout_events", core.workout_schema())
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM workout_events WHERE seq = 1 AND entity_num = 1") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM schema_meta WHERE key='version' AND value='2'") == 1
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "version 2 weight with populated requests re-upgrades without losing request rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/v2-weight-lost-marker.db") catch { _ => { assert false; return } }
+        assert !migrate_failed(mut db, "weight_events", core.weight.weight_schema())
+        assert exec_ok(mut db, """
+            INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES ('p', NULL, 70, 100);
+            INSERT INTO weight_events(person, target, kg, occurred_ms) VALUES ('p', 1, 71, 200);
+            INSERT INTO weight_requests(person, request, command, target_id, kg, measurement_id, occurred_ms)
+                VALUES ('p', 'req-1', 'log', 0, 70, 1, 100);
+            """)
+        assert exec_ok(mut db, "DELETE FROM schema_meta WHERE key = 'table:weight_events'")
+        assert !migrate_failed(mut db, "weight_events", core.weight.weight_schema())
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM weight_events WHERE id = 2 AND target = 1 AND kg = 71") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM weight_requests WHERE request = 'req-1' AND measurement_id = 1") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='__legacy_weight_events'") == 0
+        bsqlite.Database.close(move db)
+    }
+}
+
+test "rebuild fails closed when another table with rows references the event table" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_database("/cascade-guard.db") catch { _ => { assert false; return } }
+        assert exec_ok(mut db, r#"
+            CREATE TABLE cascade_events (id INTEGER PRIMARY KEY, value REAL NOT NULL);
+            CREATE TABLE cascade_children (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER NOT NULL REFERENCES cascade_events(id) ON DELETE CASCADE
+            );
+            INSERT INTO cascade_events VALUES (1, 10);
+            INSERT INTO cascade_children VALUES (1, 1);
+            "#)
+        let target = r#"
+            CREATE TABLE IF NOT EXISTS cascade_events (
+                id INTEGER PRIMARY KEY,
+                value REAL NOT NULL CHECK (value > 0)
+            );
+            CREATE INDEX IF NOT EXISTS cascade_stream ON cascade_events(value, id);
+            CREATE TABLE IF NOT EXISTS cascade_children (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER NOT NULL REFERENCES cascade_events(id) ON DELETE CASCADE
+            );
+            "#
+        assert migrate_failed(mut db, "cascade_events", target)
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM cascade_events WHERE id = 1 AND value = 10") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM cascade_children WHERE id = 1 AND parent_id = 1") == 1
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='index' AND name='cascade_stream'") == 0
+        assert count_value(mut db, "SELECT CAST(COUNT(*) AS INTEGER) FROM sqlite_master WHERE type='table' AND name='schema_meta'") == 0
+        bsqlite.Database.close(move db)
+    }
+}

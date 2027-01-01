@@ -14,6 +14,13 @@ const SEND_WINDOW_MS = 15 * 60 * 1000;
 const MAX_EMAIL_SENDS = 5;
 const MAX_IP_SENDS = 20;
 const MAX_ATTEMPTS = 5;
+export const EMAIL_SEND_TIMEOUT_MS = 5_000;
+// Explicit delivery state is carried by the send_id prefix. Every attempt,
+// including failed, timed-out, crashed or stale pending sends, keeps counting
+// toward the original IP/email quotas until the normal window prunes it.
+const PENDING_SEND_PREFIX = "p:";
+const DELIVERED_SEND_PREFIX = "d:";
+const FAILED_SEND_PREFIX = "f:";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const EMAIL_PATTERN = /^[^\s@\x00-\x1f<>;,]+@[^\s@\x00-\x1f<>;,]+\.[^\s@\x00-\x1f<>;,]+$/;
 const encoder = new TextEncoder();
@@ -72,6 +79,27 @@ function invalidCode() {
   return json({ error: "InvalidCode" }, 400);
 }
 
+export async function withTimeout(run, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(run),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Timeout")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function markSendState(db, pendingId, stateId) {
+  return db
+    .prepare("UPDATE auth_send_events SET send_id = ? WHERE send_id = ?")
+    .bind(stateId, pendingId)
+    .run();
+}
+
 async function requestCode(request, env, ctx) {
   const body = await readJson(request);
   const email = normalizeEmail(body.email);
@@ -82,7 +110,10 @@ async function requestCode(request, env, ctx) {
   const challenge = secret();
   const challengeDigest = await digest(challenge);
   const expiresAt = now + OTP_TTL_MS;
-  const sendId = secret();
+  const sendToken = crypto.randomUUID();
+  const sendId = PENDING_SEND_PREFIX + sendToken;
+  const deliveredSendId = DELIVERED_SEND_PREFIX + sendToken;
+  const failedSendId = FAILED_SEND_PREFIX + sendToken;
   const ip = await digest(env.AUTH_SECRET + "\0ip\0" + clientIp(request));
 
   const results = await db.batch([
@@ -127,12 +158,27 @@ async function requestCode(request, env, ctx) {
   if (!allowed) return json({ ok: true }, 202);
 
   // Mail delivery must not change the response time or reveal the invite list.
+  // The attempt keeps its quota row in every state; explicitly record whether
+  // delivery completed or failed, and leave crashed sends as pending/unknown.
   ctx.waitUntil(
     (async () => {
-      if (!(await invited(db, email))) return;
-      const code = await otpFor(env.AUTH_SECRET, email, challenge, expiresAt);
-      await env.EMAIL.send(verificationMail(env.AUTH_FROM, email, code, await getLanguage(db, email)));
-    })().catch(() => console.error("OpenHealth verification delivery failed")),
+      try {
+        if (await invited(db, email)) {
+          const code = await otpFor(env.AUTH_SECRET, email, challenge, expiresAt);
+          const mail = verificationMail(
+            env.AUTH_FROM,
+            email,
+            code,
+            await getLanguage(db, email),
+          );
+          await withTimeout(() => env.EMAIL.send(mail), EMAIL_SEND_TIMEOUT_MS);
+        }
+        await markSendState(db, sendId, deliveredSendId);
+      } catch {
+        await markSendState(db, sendId, failedSendId).catch(() => {});
+        console.error("OpenHealth verification delivery failed");
+      }
+    })(),
   );
 
   return json({ ok: true }, 202, {

@@ -100,7 +100,9 @@ priv fn weight_error_name(error: core.weight.Error) -> str {
     match error {
         .InvalidPerson => "InvalidPerson"
         .InvalidWeight => "InvalidWeight"
+        .InvalidInput => "InvalidInput"
         .NotFound => "NotFound"
+        .Conflict => "Conflict"
         .InvalidCursor => "InvalidCursor"
         .Storage => "Storage"
     }

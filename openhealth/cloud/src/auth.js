@@ -3,10 +3,15 @@ export { HttpError };
 
 const JWKS_TTL_MS = 5 * 60 * 1000;
 const JWKS_FORCED_REFRESH_COOLDOWN_MS = 30 * 1000;
+const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const jwksCache = new Map();
 
 function unauthorized() {
   return new HttpError(401, "Unauthorized");
+}
+
+function authUnavailable() {
+  return new HttpError(503, "AuthUnavailable");
 }
 
 function decodeBase64Url(value) {
@@ -152,18 +157,28 @@ async function fetchRemoteKeys(team) {
   try {
     response = await fetch(`https://${team}/cdn-cgi/access/certs`, {
       headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
     });
   } catch {
-    throw unauthorized();
+    throw authUnavailable();
   }
-  if (!response || !response.ok) throw unauthorized();
+  if (!response || !response.ok) {
+    try {
+      await response?.body?.cancel();
+    } catch {}
+    throw authUnavailable();
+  }
   let parsed;
   try {
     parsed = await response.json();
   } catch {
-    throw unauthorized();
+    throw authUnavailable();
   }
-  return keysFromJwks(parsed);
+  try {
+    return keysFromJwks(parsed);
+  } catch {
+    throw authUnavailable();
+  }
 }
 
 function findKey(keys, kid) {
@@ -299,7 +314,12 @@ export async function authenticateAccess(request, env) {
     }
     return { email: payload.email.trim().toLowerCase() };
   } catch (error) {
-    if (error instanceof HttpError && error.status === 401 && error.code === "Unauthorized") throw error;
+    if (
+      error instanceof HttpError &&
+      (error.code === "Unauthorized" || error.code === "AuthUnavailable")
+    ) {
+      throw error;
+    }
     throw unauthorized();
   }
 }

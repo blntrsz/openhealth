@@ -451,12 +451,12 @@ test "occurrence generation returns empty for impossible ranges and schedules" {
     assert Medication.generate_occurrences([no_weekdays], "2026-01-01", "2099-12-31")?.is_empty()
 }
 
-test "sorted occurrences keeps the public failure signature" {
+test "sorted occurrences sorts by scheduled time and occurrence id" {
     let regimen = test_regimen("Sorted", ["08:00", "20:00"], "2026-01-01", .Some("2026-01-01"), "UTC")
     let snapshot = test_snapshot("1", 1, "2026-01-01", regimen)
     let items = Medication.generate_occurrences([snapshot], "2026-01-01", "2026-01-01")?
     let reversed: Vec<Medication.Occurrence> = [items[1].clone(), items[0].clone()]
-    let sorted = Medication.sorted_occurrences(reversed)?
+    let sorted = Medication.sorted_occurrences(reversed)
     assert sorted.len() == 2u64
     assert sorted[0].local_time == "08:00"
     assert sorted[1].local_time == "20:00"

@@ -134,7 +134,11 @@ async function authorize(request, env, url) {
   callback.searchParams.set("state", p.state);
   callback.searchParams.set("iss", env.AUTH_ORIGIN);
   if (body.decision === "deny") callback.searchParams.set("error", "access_denied");
-  else callback.searchParams.set("code", await issueCode(env, email, p.code_challenge));
+  else {
+    const code = await issueCode(env, email, p.code_challenge);
+    if (!code) return json({ error: "access_denied" }, 403);
+    callback.searchParams.set("code", code);
+  }
   return redirect(callback.href, consentCookie("", 0));
 }
 

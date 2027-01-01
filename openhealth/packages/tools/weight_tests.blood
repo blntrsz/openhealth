@@ -23,6 +23,43 @@ test "native tool decoding preserves owner boundaries and measurement receipts" 
     }
 }
 
+test "weight tools replay optional request ids and report conflicts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weight-requests.db") } {
+        let first = weight("weight.log", r#"{"personId":"p","kg":70.5,"requestId":"log-1"}"#)?
+        let retry = weight("weight.log", r#"{"personId":"p","kg":70.5,"requestId":"log-1"}"#)?
+        assert retry == first
+        assert try {
+            let _ = weight("weight.log", r#"{"personId":"p","kg":71.5,"requestId":"log-1"}"#)?
+            false
+        } catch {
+            core.weight.Error.Conflict => true,
+            other => fail other
+        }
+        let adjusted = weight("weight.adjust", r#"{"personId":"p","id":1,"kg":72.0,"requestId":"adjust-1"}"#)?
+        assert std.json.decode<core.weight.Measurement>(adjusted)?.kg == 72.0
+        let adjusted_retry = weight("weight.adjust", r#"{"personId":"p","id":1,"kg":72.0,"requestId":"adjust-1"}"#)?
+        assert adjusted_retry == adjusted
+        assert try {
+            let _ = weight("weight.adjust", r#"{"personId":"p","id":1,"kg":73.0,"requestId":"adjust-1"}"#)?
+            false
+        } catch {
+            core.weight.Error.Conflict => true,
+            other => fail other
+        }
+        assert try {
+            let _ = weight("weight.log", r#"{"personId":"p","kg":70.0,"requestId":" "}"#)?
+            false
+        } catch {
+            core.weight.Error.InvalidInput => true,
+            other => fail other
+        }
+        let other = std.json.decode<core.weight.Measurement>(
+            weight("weight.log", r#"{"personId":"q","kg":65.0,"requestId":"log-1"}"#)?,
+        )?
+        assert other.kg == 65.0
+    }
+}
+
 test "weight tool decodes omitted options and typed latest payloads" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/weight-typed.db") } {
         let empty = std.json.decode<LatestReply>(weight("weight.getLatest", r#"{"personId":"p"}"#)?)?

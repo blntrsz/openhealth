@@ -179,6 +179,331 @@ test "legacy Worker commands replay for every meal change variant" {
     assert !prior_cloud_command(malformed, std.json.encode(ingredient_change))
 }
 
+priv fn meal_test_row(request: str, command: str, stream: str, entity: str,
+    revision: i64, day: Option<str>, removed: i64, body: str) -> Vec<bsqlite.OwnedVal> {
+    let day_value: bsqlite.OwnedVal = match day {
+        .Some(s) => bsqlite.OwnedVal.text(s),
+        .None => .Null,
+    }
+    [
+        bsqlite.OwnedVal.text("p"), bsqlite.OwnedVal.text(request), bsqlite.OwnedVal.text(command),
+        bsqlite.OwnedVal.text(stream), bsqlite.OwnedVal.text(entity), .Int(revision),
+        .Int(1), .Int(1), day_value, .Int(removed), bsqlite.OwnedVal.text(body),
+    ]
+}
+
+priv fn meal_test_insert(connection: std.sync.Mutex<bsqlite.Database>, params: Vec<bsqlite.OwnedVal>)
+    -> Result<i64, bsqlite.Error> needs { std.sys.Fs } {
+    connection.with { mut current =>
+        try current.exec_params("""
+            INSERT INTO meal_events(person,request,command,stream,entity,revision,recorded_ns,sort_ns,day,removed,body)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """, params.view_of())
+    }
+}
+
+test "meal schema enforces stream flag revision json and record consistency" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = open_meals("/meal-constraints.db")?
+        defer close_meals(move db)
+        let ingredient_body = r#"{"type":"ingredient","id":"1","revision":1}"#
+        let recipe_body = r#"{"type":"recipe","id":"2","revision":1}"#
+        let logged_body = r#"{"type":"logged","id":"3","revision":1}"#
+        let removed_body = r#"{"type":"removed","id":"1","revision":2}"#
+        assert meal_test_insert(db, meal_test_row("ok", "{}", "ingredient", "1", 1, .None, 0, ingredient_body)) is .Ok(_)
+        assert meal_test_insert(db, meal_test_row("recipe-ok", "{}", "recipe", "2", 1, .None, 0, recipe_body)) is .Ok(_)
+        assert meal_test_insert(db, meal_test_row("meal-ok", "{}", "meal", "3", 1, .Some("2026-03-01"), 0, logged_body)) is .Ok(_)
+        assert meal_test_insert(db, meal_test_row("removed-ok", "{}", "ingredient", "1", 2, .None, 1, removed_body)) is .Ok(_)
+
+        assert meal_test_insert(db, meal_test_row("bad-stream", "{}", "bogus", "1", 1, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-rev-0", "{}", "ingredient", "1", 0, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-rev-neg", "{}", "ingredient", "1", -1, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-command", "{", "ingredient", "1", 1, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-command-array", "[]", "ingredient", "1", 1, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-body", "{}", "ingredient", "1", 1, .None, 0, "{")) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-body-empty", "{}", "ingredient", "1", 1, .None, 0, "{}")) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-body-array", "{}", "ingredient", "1", 1, .None, 0, "[]")) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-flag", "{}", "ingredient", "1", 1, .None, 2, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-removed", "{}", "ingredient", "1", 1, .None, 1, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-stream-type", "{}", "recipe", "1", 1, .None, 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-catalog-day", "{}", "ingredient", "1", 1, .Some("2026-03-01"), 0, ingredient_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-day-shape", "{}", "meal", "3", 1, .Some("2026-3-1"), 0, logged_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-meal-day", "{}", "meal", "3", 1, .None, 0, logged_body)) is .Err(.Constraint)
+        assert meal_test_insert(db, meal_test_row("bad-removed-day", "{}", "meal", "3", 1, .Some("2026-03-01"), 1, removed_body)) is .Err(.Constraint)
+    }
+}
+
+test "meal migration preserves legacy rows and creates constraints and date index" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let food = sample_food()?
+        let body = std.json.encode(Meal.Record.Ingredient { id: "1", revision: 1, ingredient: food.clone() })
+        let command = std.json.encode(Meal.Change.Ingredient { previous: .None, ingredient: food })
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text("p"), bsqlite.OwnedVal.text("legacy"), bsqlite.OwnedVal.text(command),
+            bsqlite.OwnedVal.text("ingredient"), bsqlite.OwnedVal.text("1"), .Int(1),
+            .Int(1), .Int(1), .Null, .Int(0), bsqlite.OwnedVal.text(body),
+        ]
+        let db = core.internal.open_database("/meal-upgrade.db") catch { _ => { assert false; return } }
+        let _ = db.exec("""
+            CREATE TABLE meal_events (
+                seq INTEGER PRIMARY KEY,
+                person TEXT NOT NULL, request TEXT NOT NULL, command TEXT NOT NULL,
+                stream TEXT NOT NULL, entity TEXT NOT NULL, revision INTEGER NOT NULL,
+                recorded_ns INTEGER NOT NULL, sort_ns INTEGER NOT NULL, day TEXT,
+                removed INTEGER NOT NULL, body TEXT NOT NULL,
+                UNIQUE(person, request), UNIQUE(person, stream, entity, revision)
+            );
+            CREATE INDEX meal_order ON meal_events(person, stream, sort_ns, seq);
+            """) catch { _ => { assert false; return } }
+        let _ = db.exec_params("""
+            INSERT INTO meal_events(person,request,command,stream,entity,revision,recorded_ns,sort_ns,day,removed,body)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """, params.view_of()) catch { _ => { assert false; return } }
+        bsqlite.Database.close(move db)
+        provide { Meal.Sqlite("/meal-upgrade.db") } {
+            assert Meal.get("p", .Ingredient, "1")? is .Ingredient { .. }
+            assert Meal.list("p", .Ingredients("sugar"), .None, 10)?.items.len() == 1
+        }
+        let check_db = core.internal.open_database("/meal-upgrade.db") catch { _ => { assert false; return } }
+        let indexes = check_db.query_params("SELECT name FROM sqlite_master WHERE type='index' AND name='meal_day'", []) catch { _ => { assert false; return } }
+        assert indexes.rows.len() == 1
+        let version = check_db.query_params("SELECT value FROM schema_meta WHERE key='version'", []) catch { _ => { assert false; return } }
+        assert version.rows.len() == 1
+        let .Some(value) = version.rows[0].vals[0].as_str() else { assert false; return }
+        assert value == "2"
+        bsqlite.Database.close(move check_db)
+    }
+}
+
+test "recipe and meal lookups batch pinned latest archived and cross-person references" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Meal.Sqlite("/meal-batch.db") } {
+            let food = sample_food()?
+            food.name = "A"
+            food.aliases.clear()
+            let _ = Meal.write("p", "a", .Ingredient { previous: .None, ingredient: food })? // id 1
+            let b = sample_food()?
+            b.name = "B"
+            b.aliases.clear()
+            let _ = Meal.write("p", "b", .Ingredient { previous: .None, ingredient: b.clone() })? // id 2
+            let c = sample_food()?
+            c.name = "C"
+            c.aliases.clear()
+            let _ = Meal.write("p", "c", .Ingredient { previous: .None, ingredient: c })? // id 3
+            let edited = b.clone()
+            edited.nutrition.kcal = decimal.Decimal.from_i64(200)
+            let _ = Meal.write("p", "b2", .Ingredient {
+                previous: .Some(Meal.Version { id: "2", revision: 1 }), ingredient: edited,
+            })? // B revision 2
+            let _ = Meal.write("p", "c2", .Archive {
+                stream: .Ingredient, previous: Meal.Version { id: "3", revision: 1 },
+            })? // C archived at revision 2
+            let mix = std.json.decode<Meal.Recipe>(r#"{
+                "name":"Mix",
+                "ingredients":[
+                    {"ingredientId":"1","revision":1,"quantity":{"type":"grams","amount":10}},
+                    {"ingredientId":"2","quantity":{"type":"grams","amount":10}},
+                    {"ingredientId":"3","revision":1,"quantity":{"type":"grams","amount":10}}
+                ],
+                "yield":{"grams":30,"portions":[{"id":"part","name":"Part","count":3}]}
+            }"#)?
+            let mixed = Meal.write("p", "mix", .Recipe { previous: .None, recipe: mix })?
+            let recipe_id = match mixed {
+                .Recipe { id, .. } => id,
+                _ => "",
+            }
+
+            let recipe_preview = Meal.preview("p", std.json.decode<Meal.Entry>(r#"{
+                "type":"snack","eatenAt":"2026-03-01T08:00:00Z","items":[
+                    {"type":"recipe","recipeId":"__RECIPE__","quantity":{"type":"batch","fraction":"1/2"}}
+                ]}"#.replace("__RECIPE__", recipe_id))?)?
+            assert recipe_preview.lines.len() == 1
+            assert recipe_preview.lines[0].name == "Mix"
+            // Batch is A(40) + B latest(20) + C pinned rev 1(40) = 100; half is 50.
+            assert recipe_preview.total.nutrition.kcal == decimal.Decimal.from_i64(50)
+
+            let entry = std.json.decode<Meal.Entry>(r#"{
+                "type":"lunch","eatenAt":"2026-03-01T12:00:00Z","items":[
+                    {"type":"ingredient","ingredientId":"2","quantity":{"type":"grams","amount":50}},
+                    {"type":"ingredient","ingredientId":"1","revision":1,"quantity":{"type":"grams","amount":10}},
+                    {"type":"recipe","recipeId":"__RECIPE__","quantity":{"type":"batch","fraction":"1/2"}}
+                ]}"#.replace("__RECIPE__", recipe_id))?
+            let preview = Meal.preview("p", entry)?
+            assert preview.lines.len() == 3
+            assert preview.lines[0].name == "B"
+            assert preview.lines[1].name == "A"
+            assert preview.lines[2].name == "Mix"
+            // B(100) + A(40) + half recipe(50) = 190.
+            assert preview.total.nutrition.kcal == decimal.Decimal.from_i64(190)
+            assert (try Meal.preview("q", entry)) is .Err(.NotFound)
+
+            let archived_reference = std.json.decode<Meal.Entry>(r#"{
+                "type":"snack","eatenAt":"2026-03-01T08:00:00Z","items":[
+                    {"type":"ingredient","ingredientId":"3","quantity":{"type":"grams","amount":10}}
+                ]}"#)?
+            assert (try Meal.preview("p", archived_reference)) is .Err(.NotFound)
+
+            let many = Meal.Entry { kind: .Snack, eaten_at: "2026-03-01T12:00:00Z", items: [] }
+            for _ in 0..100 {
+                many.items.push(Meal.Item.Ingredient {
+                    ingredient_id: "1",
+                    revision: .None,
+                    quantity: Meal.Quantity.Grams { amount: decimal.Decimal.from_i64(1) },
+                })
+            }
+            let many_preview = Meal.preview("p", many)?
+            assert many_preview.lines.len() == 100
+            assert many_preview.total.nutrition.kcal == decimal.Decimal.from_i64(400)
+
+            let pinned_reference = std.json.decode<Meal.Entry>(r#"{
+                "type":"snack","eatenAt":"2026-03-01T08:00:00Z","items":[
+                    {"type":"ingredient","ingredientId":"3","revision":1,"quantity":{"type":"grams","amount":10}}
+                ]}"#)?
+            assert Meal.preview("p", pinned_reference)?.total.nutrition.kcal == decimal.Decimal.from_i64(40)
+
+            let ordered_errors = std.json.decode<Meal.Entry>(r#"{
+                "type":"snack","eatenAt":"2026-03-01T08:00:00Z","items":[
+                    {"type":"recipe","recipeId":"999","quantity":{"type":"grams","amount":1}},
+                    {"type":"ingredient","ingredientId":" bad ","quantity":{"type":"grams","amount":1}}
+                ]}"#)?
+            assert (try Meal.preview("p", ordered_errors)) is .Err(.NotFound)
+            let cross_recipe = std.json.decode<Meal.Recipe>(r#"{
+                "name":"Other","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":10}}],"yield":{}
+            }"#)?
+            assert (try Meal.write("q", "other", .Recipe { previous: .None, recipe: cross_recipe })) is .Err(.NotFound)
+        }
+    }
+}
+
+test "meal search retains unicode aliases and diary filters with cursor and summary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/meal-query.db") } {
+        let food = sample_food()?
+        food.name = "Äpfel"
+        food.brand = .Some("Märke")
+        food.aliases.clear()
+        food.aliases.push("Café")
+        food.aliases.push("Fruit")
+        let _ = Meal.write("p", "food", .Ingredient { previous: .None, ingredient: food })? // id 1
+        assert Meal.list("p", .Ingredients("äPF"), .None, 10)?.items.len() == 1
+        assert Meal.list("p", .Ingredients("CAFÉ"), .None, 10)?.items.len() == 1
+        assert Meal.list("p", .Ingredients("ärke"), .None, 10)?.items.len() == 1
+        // Empty search still matches every active record and reports a full page endpoint.
+        assert Meal.list("p", .Ingredients(""), .None, 1)?.next_cursor.is_none()
+        let recipe = std.json.decode<Meal.Recipe>(r#"{
+            "name":"Crêpe","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":10}}],"yield":{}
+        }"#)?
+        let _ = Meal.write("p", "recipe", .Recipe { previous: .None, recipe: recipe })? // id 2
+        assert Meal.list("p", .Recipes("crê"), .None, 10)?.items.len() == 1
+
+        let dates: [str; 3] = ["2026-03-01T00:15:00+01:00", "2026-03-02T23:30:00-05:00", "2026-03-03T00:05:00Z"]
+        let kinds: [str; 3] = ["breakfast", "snack", "dinner"]
+        for i in 0..dates.len() {
+            let body = r#"{"type":"__KIND__","eatenAt":"__AT__","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":10}}]}"#
+                .replace("__KIND__", kinds[i])
+                .replace("__AT__", dates[i])
+            let entry = std.json.decode<Meal.Entry>(body)?
+            let _ = Meal.write("p", "day-$i", .Log { previous: .None, entry })?
+        }
+        let breakfast = Meal.Filter.Diary { start: .Some("2026-03-01"), end: .Some("2026-03-03"), kind: .Some(.Breakfast) }
+        let found = Meal.list("p", breakfast, .None, 10)?
+        assert found.items.len() == 1
+        assert found.next_cursor.is_none()
+        let snack = Meal.Filter.Diary { start: .Some("2026-03-01"), end: .Some("2026-03-03"), kind: .Some(.Snack) }
+        let snacks = Meal.list("p", snack, .None, 10)?
+        assert snacks.items.len() == 1
+        let outside = Meal.Filter.Diary { start: .Some("2026-03-03"), end: .Some("2026-03-04"), kind: .None }
+        let last = Meal.list("p", outside, .None, 10)?
+        assert last.items.len() == 1
+        let all = Meal.Filter.Diary { start: .Some("2026-03-01"), end: .Some("2026-03-04"), kind: .None }
+        let page = Meal.list("p", all, .None, 1)?
+        assert page.items.len() == 1
+        assert page.next_cursor.is_some()
+        assert Meal.list("p", all, page.next_cursor, 1)?.items.len() == 1
+        let summary = Meal.summary("p", "2026-03-01", "2026-03-04", .Some(.Day))?
+        assert summary.meal_count == 3
+        assert summary.groups.len() == 3
+        assert summary.groups[0].key == "2026-03-02"
+        assert summary.groups[1].key == "2026-03-03"
+        assert summary.groups[2].key == "2026-03-01"
+        let .Some(total) = summary.total else { assert false; return }
+        assert total.nutrition.kcal == decimal.Decimal.parse_exact("120")?
+
+        for i in 0..101 {
+            let body = r#"{"type":"snack","eatenAt":"2026-03-05T12:00:00Z","items":[{"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":1}}]}"#
+            let entry = std.json.decode<Meal.Entry>(body)?
+            let _ = Meal.write("p", "many-$i", .Log { previous: .None, entry })?
+        }
+        let large = Meal.summary("p", "2026-03-05", "2026-03-06", .Some(.MealType))?
+        assert large.meal_count == 101
+        assert large.groups.len() == 1
+        assert large.groups[0].key == "snack"
+        assert large.groups[0].meal_count == 101
+        let .Some(large_total) = large.total else { assert false; return }
+        assert large_total.nutrition.kcal == decimal.Decimal.parse_exact("404")?
+    }
+}
+
+test "meal records cursors requests and summaries stay scoped per person" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/meal-isolation.db") } {
+        let food = sample_food()?
+        let create = Meal.Change.Ingredient { previous: .None, ingredient: food }
+        let first = Meal.write("p", "shared", create)?
+        let other = Meal.write("q", "shared", create)?
+        let first_id = match first {
+            .Ingredient { id, .. } => id,
+            _ => "",
+        }
+        let other_id = match other {
+            .Ingredient { id, .. } => id,
+            _ => "",
+        }
+        assert first_id == "1"
+        assert other_id == "2"
+        assert (try Meal.get("q", .Ingredient, "1")) is .Err(.NotFound)
+        assert (try Meal.get("p", .Ingredient, "2")) is .Err(.NotFound)
+        assert Meal.list("p", .Ingredients("sugar"), .None, 10)?.items.len() == 1
+        assert Meal.list("q", .Ingredients("sugar"), .None, 10)?.items.len() == 1
+
+        let archive = Meal.Change.Archive {
+            stream: .Ingredient, previous: Meal.Version { id: "1", revision: 1 },
+        }
+        let update = Meal.Change.Ingredient {
+            previous: .Some(Meal.Version { id: "1", revision: 1 }), ingredient: sample_food()?,
+        }
+        assert (try Meal.write("q", "steal-archive", archive)) is .Err(.NotFound)
+        assert (try Meal.write("q", "steal-update", update)) is .Err(.NotFound)
+
+        let preview = std.json.decode<Meal.Entry>(r#"{
+            "type":"snack","eatenAt":"2026-03-01T08:00:00Z","items":[
+                {"type":"ingredient","ingredientId":"1","quantity":{"type":"grams","amount":10}}
+            ]}"#)?
+        assert (try Meal.preview("q", preview)) is .Err(.NotFound)
+        assert (try Meal.write("q", "steal-log", .Log { previous: .None, entry: preview.clone() })) is .Err(.NotFound)
+
+        let recipe = std.json.decode<Meal.Recipe>(r#"{
+            "name":"P","ingredients":[{"ingredientId":"1","quantity":{"type":"grams","amount":10}}],"yield":{}
+        }"#)?
+        let _ = Meal.write("p", "recipe", .Recipe { previous: .None, recipe: recipe.clone() })? // id 3
+        let recipe_entry = std.json.decode<Meal.Entry>(r#"{
+            "type":"snack","eatenAt":"2026-03-02T08:00:00Z","items":[
+                {"type":"recipe","recipeId":"3","quantity":{"type":"grams","amount":10}}
+            ]}"#)?
+        assert (try Meal.preview("q", recipe_entry)) is .Err(.NotFound)
+        assert (try Meal.write("q", "steal-recipe", .Recipe { previous: .None, recipe: recipe.clone() })) is .Err(.NotFound)
+
+        let _ = Meal.write("p", "meal-a", .Log { previous: .None, entry: preview.clone() })?
+        let _ = Meal.write("p", "meal-b", .Log { previous: .None, entry: preview.clone() })?
+        let filter = Meal.Filter.Diary { start: .None, end: .None, kind: .None }
+        let page = Meal.list("p", filter, .None, 1)?
+        assert page.next_cursor.is_some()
+        assert (try Meal.list("q", filter, page.next_cursor, 1)) is .Err(.InvalidCursor)
+        let summary = Meal.summary("q", "2026-03-01", "2026-03-02")?
+        assert summary.meal_count == 0
+        assert summary.total.is_none()
+        assert summary.groups.is_empty()
+    }
+}
+
 test "pancakes use cooked yield, density and unrounded batch totals" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, Meal.Sqlite("/pancakes.db") } {
         let foods = std.json.decode<Vec<Meal.Ingredient>>(r#"[

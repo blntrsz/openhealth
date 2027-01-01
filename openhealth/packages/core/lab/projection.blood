@@ -24,10 +24,10 @@ priv fn lab_projection_set_meta(person: str, through_event: i64) needs { Sql } f
     let params: Vec<bsqlite.OwnedVal> = [
         bsqlite.OwnedVal.text(person), .Int(through_event),
     ]
-    let _ = Sql.execute(
-        "INSERT OR REPLACE INTO lab_projection_meta(person, through_event) VALUES(?, ?)",
-        params,
-    ) catch { _ => fail .Storage }
+    let _ = Sql.execute("""
+        INSERT INTO lab_projection_meta(person, through_event) VALUES(?, ?)
+        ON CONFLICT(person) DO UPDATE SET through_event=excluded.through_event
+        """, params) catch { _ => fail .Storage }
 }
 
 priv fn lab_projection_old_keys(person: str, report_id: i64) -> Vec<str>
@@ -86,10 +86,10 @@ priv fn lab_projection_insert_report(person: str, report_id: i64, report: Lab.Re
             let key_params: Vec<bsqlite.OwnedVal> = [
                 bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(marker),
             ]
-            let _ = Sql.execute(
-                "INSERT OR IGNORE INTO lab_projection_keys(person, biomarker) VALUES(?, ?)",
-                key_params,
-            ) catch { _ => fail .Storage }
+            let _ = Sql.execute("""
+                INSERT INTO lab_projection_keys(person, biomarker) VALUES(?, ?)
+                ON CONFLICT(person, biomarker) DO NOTHING
+                """, key_params) catch { _ => fail .Storage }
             let edge_params: Vec<bsqlite.OwnedVal> = [
                 bsqlite.OwnedVal.text(person),
                 .Int(report_id),
@@ -97,8 +97,9 @@ priv fn lab_projection_insert_report(person: str, report_id: i64, report: Lab.Re
                 bsqlite.OwnedVal.text(marker),
             ]
             let _ = Sql.execute("""
-                INSERT OR IGNORE INTO lab_projection_edges
+                INSERT INTO lab_projection_edges
                 (person, report_id, observation_id, biomarker) VALUES(?, ?, ?, ?)
+                ON CONFLICT(person, report_id, observation_id, biomarker) DO NOTHING
                 """, edge_params) catch { _ => fail .Storage }
             let params: Vec<bsqlite.OwnedVal> = [
                 bsqlite.OwnedVal.text(person),
@@ -111,9 +112,15 @@ priv fn lab_projection_insert_report(person: str, report_id: i64, report: Lab.Re
                 bsqlite.OwnedVal.text(std.json.encode(item)),
             ]
             let _ = Sql.execute("""
-                INSERT OR REPLACE INTO lab_observations
+                INSERT INTO lab_observations
                 (person, report_id, collected_ns, collected_at, laboratory, observation_id, biomarker, observation)
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(person, report_id, observation_id) DO UPDATE SET
+                    collected_ns=excluded.collected_ns,
+                    collected_at=excluded.collected_at,
+                    laboratory=excluded.laboratory,
+                    biomarker=excluded.biomarker,
+                    observation=excluded.observation
                 """, params) catch { _ => fail .Storage }
         }
     }
@@ -205,19 +212,24 @@ priv fn lab_observation_rows(person: str, biomarker: str,
     before_ns: bsqlite.OwnedVal, before_report: bsqlite.OwnedVal,
     before_obs: bsqlite.OwnedVal, count: i64) -> SqlRows
     needs { Sql } fails { Lab.Error } {
-    lab_rows("isssis", """
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
+    ]
+    let sql_parts: Vec<str> = []
+    sql_parts.push("""
         SELECT report_id, collected_at, laboratory, observation, collected_ns, observation_id
         FROM lab_observations
-        WHERE person=?1 AND biomarker=?2
-        AND (?3 IS NULL OR collected_ns < ?3
-            OR (collected_ns = ?3 AND report_id < ?4)
-            OR (collected_ns = ?3 AND report_id = ?4 AND observation_id < ?5))
-        ORDER BY collected_ns DESC, report_id DESC, observation_id DESC
-        LIMIT ?6
-        """, [
-            bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
-            before_ns.clone(), before_report.clone(), before_obs.clone(), .Int(count),
-        ])?
+        WHERE person=? AND biomarker=?
+        """)
+    if !before_ns.is_null() {
+        sql_parts.push("AND (collected_ns, report_id, observation_id) < (?, ?, ?)")
+        params.push(before_ns.clone())
+        params.push(before_report.clone())
+        params.push(before_obs.clone())
+    }
+    sql_parts.push("ORDER BY collected_ns DESC, report_id DESC, observation_id DESC LIMIT ?")
+    params.push(.Int(count))
+    lab_rows("isssis", std.text.join(sql_parts, " "), params)?
 }
 
 priv fn lab_has_older_observation(person: str, biomarker: str,
@@ -225,10 +237,8 @@ priv fn lab_has_older_observation(person: str, biomarker: str,
     before_obs: bsqlite.OwnedVal) -> bool needs { Sql } fails { Lab.Error } {
     let rows = lab_rows("i", """
         SELECT 1 FROM lab_observations
-        WHERE person=?1 AND biomarker=?2
-        AND (collected_ns < ?3
-            OR (collected_ns = ?3 AND report_id < ?4)
-            OR (collected_ns = ?3 AND report_id = ?4 AND observation_id < ?5))
+        WHERE person=? AND biomarker=?
+        AND (collected_ns, report_id, observation_id) < (?, ?, ?)
         LIMIT 1
         """, [
             bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(biomarker),
@@ -320,10 +330,10 @@ priv fn lab_summary_cache_put(person: str, biomarker: str, summary: Lab.Summary)
         bsqlite.OwnedVal.text(biomarker),
         bsqlite.OwnedVal.text(std.json.encode(summary)),
     ]
-    let _ = Sql.execute(
-        "INSERT OR REPLACE INTO lab_summary_cache(person, biomarker, summary) VALUES(?, ?, ?)",
-        params,
-    ) catch { _ => fail .Storage }
+    let _ = Sql.execute("""
+        INSERT INTO lab_summary_cache(person, biomarker, summary) VALUES(?, ?, ?)
+        ON CONFLICT(person, biomarker) DO UPDATE SET summary=excluded.summary
+        """, params) catch { _ => fail .Storage }
 }
 
 priv fn lab_summary_read(person: str, biomarker: str) -> Lab.Summary
@@ -350,24 +360,26 @@ priv fn lab_biomarkers_page(person: str, cursor: Option<str>, limit: u64) -> Lab
     lab_key(person)?
     if limit < 1u64 || limit > 100u64 { fail .InvalidInput }
     lab_projection_ensure(person)?
-    let after: bsqlite.OwnedVal = .Null
+    let sql_parts: Vec<str> = []
+    sql_parts.push("""
+        SELECT DISTINCT biomarker FROM lab_observations
+        WHERE person=?
+        """)
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(person)]
     if cursor is .Some(key) {
         if key.is_empty() || key.len() > 256u64 || key.trim() != key || key.contains("\0") {
             fail .InvalidCursor
         }
         let edge = lab_rows("i",
-            "SELECT 1 FROM lab_projection_keys WHERE person=?1 AND biomarker=?2 LIMIT 1",
+            "SELECT 1 FROM lab_projection_keys WHERE person=? AND biomarker=? LIMIT 1",
             [bsqlite.OwnedVal.text(person), bsqlite.OwnedVal.text(key)])?
         if edge.is_empty() { fail .InvalidCursor }
-        after = bsqlite.OwnedVal.text(key)
+        sql_parts.push("AND biomarker > ?")
+        params.push(bsqlite.OwnedVal.text(key))
     }
-    let rows = lab_rows("s", """
-        SELECT DISTINCT biomarker FROM lab_observations
-        WHERE person=?1 AND (?2 IS NULL OR biomarker > ?2)
-        ORDER BY biomarker ASC LIMIT ?3
-        """, [
-            bsqlite.OwnedVal.text(person), after.clone(), .Int((limit + 1u64).to_i64()),
-        ])?
+    sql_parts.push("ORDER BY biomarker ASC LIMIT ?")
+    params.push(.Int((limit + 1u64).to_i64()))
+    let rows = lab_rows("s", std.text.join(sql_parts, " "), params)?
     let keys: Vec<str> = []
     for row in rows.rows {
         let .Some(key) = row.vals[0].as_str() else { fail .Storage }

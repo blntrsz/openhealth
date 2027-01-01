@@ -1,4 +1,5 @@
 import { Miniflare } from "miniflare";
+import { splitSqlQuery } from "@cloudflare/workers-utils";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -159,8 +160,7 @@ export async function createCloud({ owned = false, origin = "https://health.exam
     const migrations = resolve(cloudDir, "migrations");
     for (const name of (await readdir(migrations)).filter(name => name.endsWith(".sql")).sort()) {
       const sql = await readFile(join(migrations, name), "utf8");
-      // Split only at top-level statement boundaries, preserving trigger bodies.
-      for (const statement of sql.split(/;\s*(?=(?:CREATE|INSERT|-- )|$)/).filter(s => s.trim())) {
+      for (const statement of splitSqlQuery(sql)) {
         await d1.prepare(statement).run();
       }
     }

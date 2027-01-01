@@ -9,6 +9,10 @@ export const toolSchemas = [
         "kg": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -30,6 +34,10 @@ export const toolSchemas = [
         "kg": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

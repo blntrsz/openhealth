@@ -106,7 +106,7 @@ export class StorageProbe extends TenantStore {
       exec(statement, ...args) {
         if (inserted) throw new Error("Injected failure reading workout insert receipt");
         const result = sql.exec(statement, ...args);
-        if (statement.startsWith("INSERT OR IGNORE INTO workout_events")) inserted = true;
+        if (statement.startsWith("INSERT INTO workout_events")) inserted = true;
         return result;
       },
     });
