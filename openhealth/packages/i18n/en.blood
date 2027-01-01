@@ -707,6 +707,7 @@ pub layer Text.En: Text {
             web_weekly_open_report_for_name: "Open report for {name}",
             web_weekly_weekly_history_for_key_metrics: "Weekly history for key metrics",
             web_weekly_status: "Status",
+            web_weekly_standalone_intakes: "Standalone intakes",
             cloud_tool_error_invalid_input: "Invalid input. Check identifiers and fields against the tool schema.",
             cloud_tool_error_invalid_time: "Use RFC 3339 timestamps with an offset, or YYYY-MM-DD dates with from before to.",
             cloud_tool_error_too_large: "Request exceeds size, observation, date span or result limits.",

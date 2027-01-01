@@ -138,7 +138,7 @@ test("cloud weekly view returns a structured report, isolates profiles and valid
     const report = response.json;
     assert.deepEqual(Object.keys(report).sort(), [
       "calendar", "comparison", "comparisonPeriods", "domains", "errors", "highlights", "labs",
-      "medications", "metrics", "nutrition", "period", "trend", "weight", "workouts",
+      "medications", "metrics", "nutrition", "period", "trend", "trendErrors", "weight", "workouts",
     ].sort());
     assert.equal(report.period.weekStart, WEEK_START);
     assert.equal(report.period.weekEndInclusive, WEEK_END_INCLUSIVE);
@@ -148,7 +148,12 @@ test("cloud weekly view returns a structured report, isolates profiles and valid
     assert.equal(report.comparison, "previous_week");
     assert.ok(Array.isArray(report.comparisonPeriods));
     assert.ok(Array.isArray(report.errors));
+    assert.deepEqual(report.trendErrors, []);
     assert.ok(Array.isArray(report.metrics));
+    for (const metric of report.metrics) {
+      assert.equal(typeof metric.baselineCoverage, "number", metric.key + ".baselineCoverage");
+      assert.equal(typeof metric.baselineSampleSize, "number", metric.key + ".baselineSampleSize");
+    }
     assert.ok(Array.isArray(report.highlights));
     assert.ok(Array.isArray(report.trend));
     assert.equal(report.labs.count, 1);
@@ -160,6 +165,8 @@ test("cloud weekly view returns a structured report, isolates profiles and valid
     assert.equal(report.medications.expected, 7);
     assert.equal(report.medications.taken, 1);
     assert.equal(report.medications.unlogged, 6);
+    assert.ok(Array.isArray(report.medications.standalone));
+    assert.deepEqual(report.medications.standalone, []);
     assert.equal(report.medications.regimens[0].id, aliceRegimen.id);
     assert.equal(report.medications.regimens[0].name, "Alice Weekly Med");
     assert.equal(report.workouts.sessions, 1);

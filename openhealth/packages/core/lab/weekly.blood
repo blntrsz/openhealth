@@ -10,6 +10,10 @@ pub struct Lab.WeeklyObservation {
     pub label: str
     @std.Json(omit_empty)
     pub biomarker: Option<str>
+    @std.Json(omit_empty)
+    pub specimen: Option<str>
+    @std.Json(omit_empty)
+    pub method: Option<str>
     pub value: Lab.Value
     @std.Json(omit_empty)
     pub interpretation: Option<str>
@@ -35,9 +39,10 @@ pub struct Lab.WeeklyReport {
     pub observations: Vec<Lab.WeeklyObservation>
 }
 
-// Latest comparable plain-quantity change for one biomarker key: the newest
+// Latest comparable exact-quantity change for one biomarker key: the newest
 // observation in the week against the nearest earlier active report in
-// collection order, with the same biomarker key and the same unit.
+// collection order, with the same key and matching nonblank unit, specimen
+// and method.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Lab.WeeklyChange {

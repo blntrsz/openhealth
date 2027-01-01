@@ -44,10 +44,18 @@ priv fn weekly_activity_has_med_activity(entry: Medication.WeeklyDay) -> bool {
         || entry.upcoming_unlogged > 0u64
 }
 
+priv fn weekly_activity_has_med_standalone(day: str, med: Medication.Weekly) -> bool {
+    for i in 0..med.standalone.len() {
+        if med.standalone[i].date == day { return true }
+    }
+    false
+}
+
 priv fn weekly_activity_med_future_status(day: str, data: Weekly.Data) -> str {
     match data.medications {
         .None => "future",
         .Some(med) => {
+            let recorded = weekly_activity_has_med_standalone(day, med)
             for i in 0..med.daily.len() {
                 let entry = med.daily[i]
                 if entry.date == day {
@@ -56,9 +64,11 @@ priv fn weekly_activity_med_future_status(day: str, data: Weekly.Data) -> str {
                         || entry.upcoming_unlogged > 0u64 {
                         return "scheduled"
                     }
+                    if recorded { return "recorded" }
                     return "future"
                 }
             }
+            if recorded { return "recorded" }
             "future"
         }
     }
@@ -113,19 +123,23 @@ priv fn weekly_activity_medication_status(day: str, data: Weekly.Data) -> str {
     match data.medications {
         .None => "unavailable",
         .Some(med) => {
+            let standalone = weekly_activity_has_med_standalone(day, med)
             for i in 0..med.daily.len() {
                 let entry = med.daily[i]
                 if entry.date != day { continue }
                 if entry.expected > 0u64 {
-                    if entry.unlogged > 0u64 { return "unlogged" }
-                    return "recorded"
+                    if entry.unlogged == 0u64 { return "recorded" }
+                    if entry.taken > 0u64 || entry.skipped > 0u64 { return "partial" }
+                    return "unlogged"
                 }
+                if standalone { return "recorded" }
                 if entry.upcoming > 0u64 || entry.upcoming_taken > 0u64
                     || entry.upcoming_skipped > 0u64 || entry.upcoming_unlogged > 0u64 {
                     return "scheduled"
                 }
                 return "none"
             }
+            if standalone { return "recorded" }
             "none"
         }
     }
@@ -221,14 +235,25 @@ priv fn weekly_activity_medication_refs(day: str, data: Weekly.Data) -> Vec<Week
                     active = weekly_activity_has_med_activity(med.daily[i])
                 }
             }
-            if !active { return out }
-            for i in 0..med.regimens.len() {
+            if active {
+                for i in 0..med.regimens.len() {
+                    if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                    out.push(Weekly.SourceRef {
+                        domain: "medications",
+                        id: med.regimens[i].id.clone(),
+                        revision: .Some(med.regimens[i].revision),
+                        pointer: "/medications/regimens/${i}",
+                    })
+                }
+            }
+            for i in 0..med.standalone.len() {
                 if out.len() >= WEEKLY_ACTIVITY_REF_LIMIT { break }
+                if med.standalone[i].date != day { continue }
                 out.push(Weekly.SourceRef {
                     domain: "medications",
-                    id: med.regimens[i].id.clone(),
-                    revision: .Some(med.regimens[i].revision),
-                    pointer: "/medications/regimens/${i}",
+                    id: med.standalone[i].id.clone(),
+                    revision: .Some(med.standalone[i].revision),
+                    pointer: "/medications/standalone/${i}",
                 })
             }
         }
@@ -336,7 +361,7 @@ priv fn weekly_activity_domain_empty(domain: str, data: Weekly.Data) -> bool {
                 return med.expected == 0u64 && med.upcoming == 0u64 && med.taken == 0u64
                     && med.skipped == 0u64 && med.unlogged == 0u64
                     && med.upcoming_taken == 0u64 && med.upcoming_skipped == 0u64
-                    && med.upcoming_unlogged == 0u64
+                    && med.upcoming_unlogged == 0u64 && med.standalone.is_empty()
             }
             .None => return false
         }

@@ -348,7 +348,13 @@ test("sample weekly preview exposes seven-day states, domain statuses, traceable
   assert.equal(complete.calendar.some((day) => day.nutrition === "partial"), true);
   assert.equal(complete.calendar.some((day) => day.workouts === "partial"), true);
   assert.equal(complete.calendar.some((day) => day.labs === "recorded"), true);
-  assert.equal(complete.calendar.some((day) => day.medications === "unlogged"), true);
+  assert.equal(complete.calendar.some((day) => day.medications === "partial"), true);
+  const partialMedDay = complete.calendar.find((day) => {
+    const daily = complete.medications.daily.find((item) => item.date === day.date);
+    return daily && daily.unlogged > 0 && (daily.taken > 0 || daily.skipped > 0);
+  });
+  assert.ok(partialMedDay, "a mixed recorded and unlogged medication day should exist");
+  assert.equal(partialMedDay.medications, "partial");
   assert.equal(complete.calendar.some((day) => day.weightRefs.length > 0), true);
   assert.equal(complete.calendar.some((day) => day.nutritionRefs.length > 0), true);
   assert.equal(complete.calendar.some((day) => day.workoutsRefs.length > 0), true);
@@ -398,8 +404,10 @@ test("sample weekly preview exposes seven-day states, domain statuses, traceable
   assert.equal(current.calendar.slice(3).every((day) => day.medications === "scheduled"), true);
   assert.deepEqual(current.domains.map((item) => item.status), ["available", "available", "available", "available", "empty"]);
   const currentAdherence = current.metrics.find((metric) => metric.key === "adherence");
-  assert.equal(currentAdherence.coverage, 13);
-  assert.equal(currentAdherence.sampleSize, 12);
+  assert.equal(currentAdherence.coverage, current.medications.expected);
+  assert.equal(currentAdherence.sampleSize, current.medications.taken);
+  assert.equal(currentAdherence.coverage, 9);
+  assert.equal(currentAdherence.sampleSize, 8);
   const currentReports = current.metrics.find((metric) => metric.key === "reports");
   assert.equal(currentReports.current, null);
   assert.equal(currentReports.reason, "no_reports");
@@ -413,6 +421,139 @@ test("sample weekly preview exposes seven-day states, domain statuses, traceable
     if ("reason" in item) assert.equal(item.reason.includes("."), false, "domain reason must be bare");
   }
   assert.equal(partial.calendar.every((day) => day.weight === "unavailable"), true);
+});
+
+test("sample weekly lab fixtures align with the main sample trend metadata, series IDs and exact values", async () => {
+  const { sampleWeekly, sampleLabFixture, sample } = await loadSample();
+  const t = (key) => key;
+  const main = sampleLabFixture("2026-12-30", fixedShift, t);
+  const week = sampleWeekly("2026-12-21", fixedShift, t, { timeZone: "UTC" });
+  const report = week.labs.reports[0];
+  assert.equal(report.reportId, "weekly-lab-2026-12-21");
+  assert.equal(report.observations.length, 3);
+  for (const observation of report.observations) {
+    const latest = main.biomarkerTrends[observation.biomarker].summary.latest.observation;
+    assert.equal(observation.id, `obs-${observation.biomarker}-weekly-lab-2026-12-21`);
+    assert.equal(observation.value.amount, latest.value.amount);
+    assert.equal(observation.value.unit, latest.value.unit);
+    assert.equal(observation.specimen, latest.specimen);
+    assert.equal(observation.method, latest.method);
+    assert.ok(observation.specimen && observation.specimen.trim());
+    assert.ok(observation.method && observation.method.trim());
+    assert.ok(observation.value.comparator == null || observation.value.comparator === "=");
+  }
+  assert.equal(week.labs.changes[0].currentObservationId, "obs-ldl_cholesterol-weekly-lab-2026-12-21");
+
+  const weekWithMain = sampleWeekly("2026-12-14", fixedShift, t, { timeZone: "UTC" });
+  assert.equal(weekWithMain.labs.reports[0].reportId, "sample-report-2");
+  assert.equal(weekWithMain.labs.reports[0].observations.length, 8);
+  assert.equal(weekWithMain.labs.flagged, 0);
+  for (const observation of weekWithMain.labs.reports[0].observations) {
+    const measurements = main.biomarkerTrends[observation.biomarker].items;
+    const source = measurements.find(
+      (measurement) =>
+        measurement.reportId === "sample-report-2" && measurement.observation.id === observation.id,
+    );
+    assert.ok(source, observation.id + " should come from the main trend series");
+    assert.equal(observation.value.unit, source.observation.value.unit);
+    assert.equal(observation.specimen, source.observation.specimen);
+    assert.equal(observation.method, source.observation.method);
+    assert.equal(observation.value.comparator, source.observation.value.comparator);
+  }
+
+  const full = sample("2026-12-30", fixedShift, t);
+  const fullWeekly = full.reports.find((item) => item.reportId === "weekly-lab-2026-12-21");
+  assert.ok(fullWeekly);
+  for (const observation of fullWeekly.observations) {
+    const latest = main.biomarkerTrends[observation.biomarker].summary.latest.observation;
+    assert.ok(observation.specimen && observation.specimen.trim());
+    assert.ok(observation.method && observation.method.trim());
+    assert.equal(observation.specimen, latest.specimen);
+    assert.equal(observation.method, latest.method);
+    assert.equal(observation.value.unit, latest.value.unit);
+    assert.equal(observation.value.comparator, latest.value.comparator);
+    assert.equal(observation.id, `obs-${observation.biomarker}-weekly-lab-2026-12-21`);
+  }
+  assert.equal(full.reports.filter((item) => item.reportId === "sample-report-2").length, 1);
+  assert.equal(full.reports.some((item) => item.reportId === "weekly-lab-2026-12-14"), false);
+  assert.equal(new Set(full.reports.map((item) => item.reportId)).size, full.reports.length);
+});
+
+test("sample weekly preview metrics, highlights, cutoff calendar states and trend gaps stay consistent", async () => {
+  const complete = await fixture();
+  const weightMetric = complete.metrics.find((metric) => metric.key === "averageKg");
+  const previous = await fixture("2026-12-14");
+  assert.equal(weightMetric.current, complete.weight.averageKg);
+  assert.equal(weightMetric.previous, previous.weight.averageKg);
+  assert.equal(weightMetric.coverage, complete.weight.days);
+  assert.equal(weightMetric.sampleSize, complete.weight.count);
+  const kcalMetric = complete.metrics.find((metric) => metric.key === "averageKcal");
+  assert.equal(kcalMetric.current, complete.nutrition.averageKcal);
+  assert.equal(kcalMetric.previous, previous.nutrition.averageKcal);
+  const adherence = complete.metrics.find((metric) => metric.key === "adherence");
+  assert.equal(Math.round(adherence.current * 100) / 100, complete.medications.adherence);
+  assert.equal(adherence.coverage, complete.medications.expected);
+  assert.equal(adherence.sampleSize, complete.medications.taken);
+  assert.equal(adherence.commonRegimens, 3);
+  assert.equal(complete.metrics.find((metric) => metric.key === "reports").current, complete.labs.count);
+  assert.equal(complete.metrics.find((metric) => metric.key === "labObservations").current, complete.labs.observations);
+  assert.equal(complete.metrics.find((metric) => metric.key === "labFlagged").current, complete.labs.flagged);
+  assert.equal(complete.metrics.find((metric) => metric.key === "labComparableChanges").current, complete.labs.changes.length);
+  assert.equal(complete.metrics.find((metric) => metric.key === "labFlagged").previous, previous.labs.flagged);
+  const medHighlight = complete.highlights.find((highlight) => highlight.code === "medication_outcomes");
+  const factValue = (highlight, key) => highlight.facts.find((fact) => fact.key === key)?.count;
+  assert.equal(factValue(medHighlight, "expected"), complete.medications.expected);
+  assert.equal(factValue(medHighlight, "taken"), complete.medications.taken);
+  assert.equal(factValue(medHighlight, "skipped"), complete.medications.skipped);
+  assert.equal(factValue(medHighlight, "unlogged"), complete.medications.unlogged);
+  assert.equal(factValue(medHighlight, "coursesStarted"), complete.medications.coursesStarted.length);
+  assert.equal(factValue(medHighlight, "coursesCompleted"), complete.medications.coursesCompleted.length);
+
+  const arbitrary = await fixture("2026-11-16");
+  assert.deepEqual(arbitrary.highlights, []);
+  assert.equal(arbitrary.metrics.find((metric) => metric.key === "averageKg").current, arbitrary.weight.averageKg);
+  assert.equal(arbitrary.metrics.find((metric) => metric.key === "averageKcal").current, arbitrary.nutrition.averageKcal);
+  assert.equal(arbitrary.metrics.find((metric) => metric.key === "sessions").current, arbitrary.workouts.sessions);
+  const arbitraryPrevious = await fixture("2026-11-09");
+  assert.equal(arbitrary.metrics.find((metric) => metric.key === "averageKg").previous, arbitraryPrevious.weight.averageKg);
+  assert.equal(arbitrary.metrics.find((metric) => metric.key === "averageKcal").previous, arbitraryPrevious.nutrition.averageKcal);
+  assert.equal(
+    Math.round(arbitrary.metrics.find((metric) => metric.key === "adherence").current * 100) / 100,
+    arbitrary.medications.adherence,
+  );
+
+  const current = await fixture("");
+  const currentAdherence = current.metrics.find((metric) => metric.key === "adherence");
+  assert.equal(currentAdherence.coverage, current.medications.expected);
+  assert.equal(currentAdherence.sampleSize, current.medications.taken);
+  assert.equal(currentAdherence.coverage, 9);
+  assert.equal(currentAdherence.sampleSize, 8);
+  assert.equal(current.metrics.find((metric) => metric.key === "reports").current, null);
+  assert.equal(current.metrics.find((metric) => metric.key === "reports").reason, "no_reports");
+  const mixedMedDay = current.calendar.find((day) => {
+    const daily = current.medications.daily.find((item) => item.date === day.date);
+    return daily && daily.unlogged > 0 && (daily.taken > 0 || daily.skipped > 0);
+  });
+  assert.ok(mixedMedDay, "current week needs a mixed recorded and unlogged medication day");
+  assert.equal(mixedMedDay.medications, "partial");
+
+  const earliest = await fixture("2007-01-01");
+  assert.equal(earliest.trend.length, 8);
+  assert.equal(earliest.labs.changes.length, 0);
+  for (const point of earliest.trend.slice(0, 7)) {
+    assert.equal(point.weekStart < "2007-01-01", true);
+    assert.equal(point.averageKg, null);
+    assert.equal(point.averageKcal, null);
+    assert.equal(point.averageProtein, null);
+    assert.equal(point.days, 0);
+    assert.equal(point.count, 0);
+    assert.equal(point.sessions, 0);
+    assert.equal(point.nutritionDays, 0);
+    assert.equal(point.workoutDays, 0);
+    assert.equal(point.partial, false);
+  }
+  assert.equal(earliest.trend[7].weekStart, "2007-01-01");
+  assert.equal(earliest.trend[7].averageKg, earliest.weight.averageKg);
 });
 
 test("sample weekly overview summary, complete week domains, dates and linked diaries", async (t) => {
@@ -691,7 +832,8 @@ test("sample weekly keyboard, chart alternatives, calendar semantics and Hungari
   assert.equal(await page.locator("#weekly-calendar .actCell.state-partial").count() > 0, true);
   assert.equal(
     (await page.locator("#weekly-calendar .actCell.state-unknown").count()) +
-      (await page.locator("#weekly-calendar .actCell.state-unlogged").count()) >
+      (await page.locator("#weekly-calendar .actCell.state-unlogged").count()) +
+      (await page.locator("#weekly-calendar .actCell.state-partial").count()) >
       0,
     true,
   );
@@ -1048,14 +1190,33 @@ test("weekly lab view trend, report and back links preserve the same weekly comp
     await page.locator("#weekly-labs").waitFor();
     const trendHref =
       "#labs/trends/ldl_cholesterol?from=weekly-lab-2026-12-21&week=2026-12-21" + comparisonSuffix;
-    const flaggedTrend = page.locator("#weekly-labs .flagList a.link", { hasText: "View trend" });
-    assert.equal(await flaggedTrend.count(), 1);
+    const observations = page.locator("#weekly-labs details.weeklyObservations").first();
+    assert.equal(await observations.count(), 1);
+    assert.equal(await observations.evaluate((node) => node.open), false);
+    const summary = observations.locator("summary");
+    assert.match(await summary.innerText(), /Laboratory observations/);
+    assert.match(await summary.innerText(), /3 observations/);
+    await summary.click();
+    assert.equal(await observations.evaluate((node) => node.open), true);
+    assert.equal(await observations.locator("a.weeklyObsTrend").count(), 3);
+    const flaggedTrend = observations.locator('li[data-biomarker="ldl_cholesterol"] a.weeklyObsTrend');
     assert.equal(await flaggedTrend.getAttribute("href"), trendHref);
     assert.match(await flaggedTrend.getAttribute("aria-label"), /View trend — LDL cholesterol/);
+    const unflaggedTrend = observations.locator('li[data-biomarker="hemoglobin"] a.weeklyObsTrend');
+    assert.equal(await unflaggedTrend.count(), 1);
     assert.equal(
-      await page.locator("#weekly-labs a.link", { hasText: "View trend" }).count(),
-      2,
-      "flagged observation and comparable change should both expose trend links",
+      await unflaggedTrend.getAttribute("href"),
+      "#labs/trends/hemoglobin?from=weekly-lab-2026-12-21&week=2026-12-21" + comparisonSuffix,
+    );
+    assert.match(await unflaggedTrend.getAttribute("aria-label"), /View trend — Hemoglobin/);
+    assert.equal(await observations.locator('li[data-biomarker="glucose"] a.weeklyObsTrend').count(), 1);
+    const changeTrend = page.locator("#weekly-labs .labChangeRow a.link", { hasText: "View trend" });
+    assert.equal(await changeTrend.count(), 1);
+    assert.equal(await changeTrend.getAttribute("href"), trendHref);
+    assert.equal(
+      await page.locator("#weekly-labs a.weeklyObsTrend, #weekly-labs .labChangeRow a.link", { hasText: "View trend" }).count(),
+      4,
+      "all keyed observations and the comparable change should expose trend links",
     );
     await flaggedTrend.click();
     await page.waitForFunction((expected) => location.hash === expected, trendHref);
@@ -1100,6 +1261,85 @@ test("weekly lab view trend, report and back links preserve the same weekly comp
     comparisonSuffix: "&comparison=selected_week&comparisonDate=2026-11-16",
     expectSelectedDate: "2026-11-16",
   });
+});
+
+test("weekly lab progressive disclosure exposes unflagged, over-four and first-report observations with preserved state", async (t) => {
+  const browser = await chromium.launch(launchOptions);
+  t.after(() => browser.close());
+
+  const sample = await setup(browser);
+  t.after(() => sample.context.close());
+  await sample.page.goto(origin + "/#weekly/2007-01-01");
+  await sample.page.locator("#weekly-labs").waitFor();
+  assert.equal(await sample.page.locator("#weekly-labs .labChangeRow").count(), 0);
+  const earliest = sample.page.locator("#weekly-labs details.weeklyObservations").first();
+  await earliest.locator("summary").click();
+  assert.equal(await earliest.locator("a.weeklyObsTrend").count(), 3);
+  const earliestHref = await earliest.locator('li[data-biomarker="hemoglobin"] a.weeklyObsTrend').getAttribute("href");
+  assert.equal(earliestHref, "#labs/trends/hemoglobin?from=weekly-lab-2007-01-01&week=2007-01-01");
+  await earliest.locator('li[data-biomarker="hemoglobin"] a.weeklyObsTrend').click();
+  await sample.page.waitForFunction((expected) => location.hash === expected, earliestHref);
+  await sample.page.locator('#trendDetail[data-biomarker="hemoglobin"]').waitFor();
+  const earliestReportBack = sample.page.locator('#trendDetail a.back[data-back="report"]');
+  const earliestReportHash = "#labs/weekly-lab-2007-01-01?week=2007-01-01";
+  assert.equal(await earliestReportBack.getAttribute("href"), earliestReportHash);
+  await earliestReportBack.click();
+  await sample.page.waitForFunction((expected) => location.hash === expected, earliestReportHash);
+  await sample.page.getByRole("heading", { name: "Sample laboratory", exact: true }).waitFor();
+  const earliestWeeklyBack = sample.page.locator(".back", { hasText: "Back to weekly review" });
+  assert.equal(await earliestWeeklyBack.getAttribute("href"), "#weekly/2007-01-01");
+  await earliestWeeklyBack.click();
+  await sample.page.locator("#weekly-labs").waitFor();
+  assert.equal(new URL(sample.page.url()).hash, "#weekly/2007-01-01");
+
+  const base = await fixture();
+  const observations = [
+    { id: "multi-ldl", label: "LDL cholesterol", biomarker: "ldl_cholesterol", value: { type: "quantity", amount: "132", unit: "mg/dL" }, interpretation: "high", flagged: true },
+    { id: "multi-hgb", label: "Hemoglobin", biomarker: "hemoglobin", value: { type: "quantity", amount: "14.2", unit: "g/dL" }, interpretation: "normal", flagged: false },
+    { id: "multi-glu", label: "Glucose", biomarker: "glucose", value: { type: "quantity", amount: "88", unit: "mg/dL" }, interpretation: "normal", flagged: false },
+    { id: "multi-tsh", label: "Thyroid stimulating hormone", biomarker: "tsh", value: { type: "quantity", amount: "1.7", unit: "mIU/L" }, interpretation: "normal", flagged: false },
+    { id: "multi-crp", label: "C-reactive protein", biomarker: "crp", value: { type: "quantity", amount: "1.1", unit: "mg/L" }, interpretation: "normal", flagged: false },
+    { id: "multi-ferritin", label: "Ferritin", biomarker: "ferritin", value: { type: "quantity", amount: "86", unit: "ng/mL" }, interpretation: "normal", flagged: false },
+    { id: "multi-unkeyed", label: "Unkeyed result", value: { type: "quantity", amount: "5", unit: "mg/dL" } },
+  ];
+  const report = {
+    ...base,
+    labs: {
+      count: 1,
+      observations: observations.length,
+      flagged: 1,
+      reports: [
+        {
+          reportId: "multi-lab-report",
+          revision: 1,
+          laboratory: "Sample laboratory",
+          collectedAt: "2026-12-24T09:00:00+01:00",
+          date: "2026-12-24",
+          documentRef: "sample-report-multi",
+          count: observations.length,
+          flagged: 1,
+          observations,
+        },
+      ],
+      changes: [],
+    },
+  };
+  const connected = await setup(browser, { connected: true, weekly: report });
+  t.after(() => connected.context.close());
+  await connected.page.goto(origin + "/#weekly/2026-12-21?comparison=selected_week&comparisonDate=2026-11-16");
+  await connected.page.locator("#weekly-labs").waitFor();
+  const detail = connected.page.locator("#weekly-labs details.weeklyObservations").first();
+  assert.match(await detail.locator("summary").innerText(), /7 observations/);
+  await detail.locator("summary").click();
+  assert.equal(await detail.locator("a.weeklyObsTrend").count(), 6);
+  assert.equal(await detail.locator('li:not([data-biomarker]) a.weeklyObsTrend').count(), 0);
+  const suffix = "?from=multi-lab-report&week=2026-12-21&comparison=selected_week&comparisonDate=2026-11-16";
+  for (const key of ["ldl_cholesterol", "hemoglobin", "glucose", "tsh", "crp", "ferritin"]) {
+    const link = detail.locator(`li[data-biomarker="${key}"] a.weeklyObsTrend`);
+    assert.equal(await link.count(), 1, key + " trend link");
+    assert.equal(await link.getAttribute("href"), `#labs/trends/${key}${suffix}`);
+  }
+  assert.equal(await connected.page.locator("#weekly-labs .labChangeRow").count(), 0);
 });
 test("weekly layout fits 320, 375, desktop and desktop 200% zoom", async (t) => {
   const browser = await chromium.launch(launchOptions);

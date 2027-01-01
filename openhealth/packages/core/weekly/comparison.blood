@@ -20,6 +20,8 @@ pub struct Weekly.Metric {
     pub contributing_weeks: u64
     pub coverage: u64
     pub sample_size: u64
+    pub baseline_coverage: u64
+    pub baseline_sample_size: u64
     pub common_regimens: u64
     @std.Json(omit_empty)
     pub reason: Option<str>
@@ -187,9 +189,11 @@ priv fn comparison_changes(current: f64, previous: f64, allow_relative: bool) ->
     (.Some(raw), relative)
 }
 
-priv fn comparison_baseline_average(samples: Vec<ComparisonSample>) -> (Option<f64>, u64) {
+priv fn comparison_baseline_average(samples: Vec<ComparisonSample>) -> (Option<f64>, u64, u64, u64) {
     let sum = 0.0
     let count: u64 = 0u64
+    let coverage: u64 = 0u64
+    let sample_size: u64 = 0u64
     for i in 0..samples.len() {
         if !samples[i].comparable { continue }
         match samples[i].value {
@@ -197,16 +201,18 @@ priv fn comparison_baseline_average(samples: Vec<ComparisonSample>) -> (Option<f
                 if !value.is_finite() { continue }
                 sum += value
                 count += 1u64
+                coverage += samples[i].coverage
+                sample_size += samples[i].sample_size
             }
             .None => ()
         }
     }
-    if count == 0u64 { return (.None, 0u64) }
-    (.Some(sum / count.to_f64()), count)
+    if count == 0u64 { return (.None, 0u64, 0u64, 0u64) }
+    (.Some(sum / count.to_f64()), count, coverage, sample_size)
 }
 
 priv fn comparison_build_metric(key: str, current: ComparisonSample, baselines: Vec<ComparisonSample>, allow_relative: bool) -> Weekly.Metric {
-    let (previous, contributing) = comparison_baseline_average(baselines)
+    let (previous, contributing, baseline_coverage, baseline_sample_size) = comparison_baseline_average(baselines)
     let change: Option<f64> = .None
     let relative: Option<f64> = .None
     let reason: Option<str> = .None
@@ -242,6 +248,8 @@ priv fn comparison_build_metric(key: str, current: ComparisonSample, baselines: 
         contributing_weeks: contributing,
         coverage: current.coverage,
         sample_size: current.sample_size,
+        baseline_coverage,
+        baseline_sample_size,
         common_regimens: current.common_regimens,
         reason,
     }
@@ -642,6 +650,8 @@ priv fn comparison_find(metrics: Vec<Weekly.Metric>, key: str) -> Option<Weekly.
                 contributing_weeks: metrics[i].contributing_weeks,
                 coverage: metrics[i].coverage,
                 sample_size: metrics[i].sample_size,
+                baseline_coverage: metrics[i].baseline_coverage,
+                baseline_sample_size: metrics[i].baseline_sample_size,
                 common_regimens: metrics[i].common_regimens,
                 reason: metrics[i].reason.clone(),
             })

@@ -707,6 +707,7 @@ pub layer Text.Hu: Text {
             web_weekly_open_report_for_name: "Lelet megnyitása: {name}",
             web_weekly_weekly_history_for_key_metrics: "Heti előzmények kulcsmutatókhoz",
             web_weekly_status: "Állapot",
+            web_weekly_standalone_intakes: "Önállóan rögzített bevételek",
             cloud_tool_error_invalid_input: "Érvénytelen bemenet. Ellenőrizd az azonosítókat és a mezőket az eszköz sémája alapján.",
             cloud_tool_error_invalid_time: "Használj eltolással ellátott RFC 3339 időbélyegeket, vagy YYYY-MM-DD dátumokat, ahol a from korábbi, mint a to.",
             cloud_tool_error_too_large: "A kérés túllépi a méretre, a megfigyelések számára, az időszakra vagy a találatok számára vonatkozó korlátot.",

@@ -24,6 +24,7 @@ pub struct Weekly.Report {
     pub medications: Option<Medication.Weekly>
     pub labs: Option<Lab.Weekly>
     pub errors: Vec<str>
+    pub trend_errors: Vec<str>
     pub metrics: Vec<Weekly.Metric>
     pub highlights: Vec<Weekly.Highlight>
     pub trend: Vec<Weekly.Trend>
@@ -263,6 +264,14 @@ priv fn weekly_append_errors(mut target: Vec<str>, extra: Vec<str>) {
     }
 }
 
+priv fn weekly_append_trend_errors(mut target: Vec<str>, extra: Vec<str>) {
+    for error in extra {
+        if !error.starts_with("weight.") && !error.starts_with("meal.")
+            && !error.starts_with("workout.") { continue }
+        if !target.contains(error) { target.push(error.clone()) }
+    }
+}
+
 priv fn weekly_gap_start(selected_start: str, weeks_back: i64) -> Option<str> fails { Weekly.Error } {
     let parsed = std.time.parse_date(selected_start) catch { _ => fail .InvalidDate }
     let moved = std.time.add_days_checked(parsed, -(weeks_back * 7i64))
@@ -293,9 +302,10 @@ priv fn weekly_trend_baseline_index(windows: Vec<WeeklyWindow>, date: str) -> Op
 }
 
 priv fn weekly_trend(person: str, selected: WeeklyWindow, current: Weekly.Data,
-    baseline_windows: Vec<WeeklyWindow>, baselines: Vec<Weekly.Data>) -> Vec<Weekly.Trend>
+    baseline_windows: Vec<WeeklyWindow>, baselines: Vec<Weekly.Data>) -> (Vec<Weekly.Trend>, Vec<str>)
     needs { weight.Weight, Meal, Workout } fails { Weekly.Error } {
     let points: Vec<Weekly.Trend> = []
+    let errors: Vec<str> = []
     let weeks: i64 = 7i64
     while weeks >= 1i64 {
         let start_date: Option<str> = weekly_gap_start(selected.start, weeks)?
@@ -304,6 +314,7 @@ priv fn weekly_trend(person: str, selected: WeeklyWindow, current: Weekly.Data,
                 match weekly_trend_baseline_index(baseline_windows, date) {
                     .Some(index) => {
                         let baseline = baselines[index]
+                        weekly_append_trend_errors(mut errors, baseline.errors)
                         let data = Weekly.Data {
                             weight: baseline.weight.clone(),
                             nutrition: baseline.nutrition.clone(),
@@ -326,16 +337,22 @@ priv fn weekly_trend(person: str, selected: WeeklyWindow, current: Weekly.Data,
                                 let weight_result = try weight.Weight.weekly(person, value)
                                 if weight_result is .Ok(weekly) {
                                     weight_value = .Some(weekly.clone())
+                                } else if weight_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_weight_error(error)])
                                 }
                                 let nutrition_value: Option<Meal.Weekly> = .None
                                 let meal_result = try Meal.weekly(person, value)
                                 if meal_result is .Ok(weekly) {
                                     nutrition_value = .Some(weekly.clone())
+                                } else if meal_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_meal_error(error)])
                                 }
                                 let workout_value: Option<Workout.Weekly> = .None
                                 let workout_result = try Workout.weekly(person, value)
                                 if workout_result is .Ok(weekly) {
                                     workout_value = .Some(weekly.clone())
+                                } else if workout_result is .Err(error) {
+                                    weekly_append_trend_errors(mut errors, [weekly_workout_error(error)])
                                 }
                                 let data = Weekly.Data {
                                     weight: weight_value,
@@ -372,7 +389,7 @@ priv fn weekly_trend(person: str, selected: WeeklyWindow, current: Weekly.Data,
         errors: [],
     }
     points.push(Weekly.trend(selected.start, selected_data))
-    points
+    (points, errors)
 }
 
 priv fn weekly_review(person: str, date: str, time_zone: str, comparison: str,
@@ -412,7 +429,7 @@ priv fn weekly_review(person: str, date: str, time_zone: str, comparison: str,
     } else {
         Weekly.highlights(current, metrics)
     }
-    let trend = weekly_trend(person, selected_window, current, baseline_windows, baselines)?
+    let (trend, trend_errors) = weekly_trend(person, selected_window, current, baseline_windows, baselines)?
     if selected_period.status == "in_progress" && !trend.is_empty() {
         trend[trend.len() - 1u64].partial = true
     }
@@ -428,6 +445,7 @@ priv fn weekly_review(person: str, date: str, time_zone: str, comparison: str,
         medications: current.medications,
         labs: current.labs,
         errors,
+        trend_errors,
         metrics,
         highlights,
         trend,

@@ -1,5 +1,9 @@
 namespace core
 
+// Bounded keyset page size for weekly reads. Each page is one SQL response, so
+// large histories cannot exceed the host buffer or load unrelated weeks at once.
+priv const MED_WEEKLY_PAGE_ROWS: u64 = 32u64
+
 pub fn medication_schema() -> str {
     """
         CREATE TABLE IF NOT EXISTS medication_events (
@@ -27,6 +31,8 @@ pub fn medication_schema() -> str {
         CREATE INDEX IF NOT EXISTS medication_entity ON medication_events(person, stream, entity, revision);
         CREATE INDEX IF NOT EXISTS medication_occurrence ON medication_events(person, occurrence_id, revision);
         CREATE INDEX IF NOT EXISTS medication_regimen ON medication_events(person, regimen_id, sort_ns);
+        CREATE INDEX IF NOT EXISTS medication_snapshot_range ON medication_events(person, stream, effective_from, entity, revision);
+        CREATE INDEX IF NOT EXISTS medication_record_range ON medication_events(person, stream, local_date, seq);
         """
 }
 
@@ -240,6 +246,165 @@ priv fn load_active_records(person: str) -> Vec<Medication.RecordSnapshot>
         let record = decode_record_cell(row.vals[1])?
         let occurrence = decode_occurrence_cell(row.vals[2])?
         out.push(Medication.RecordSnapshot { seq, record, occurrence })
+    }
+    out
+}
+
+priv struct MedWeeklySnapshotCursor {
+    effective: str,
+    entity: str,
+    revision: i64,
+}
+
+priv struct MedWeeklyRecordCursor {
+    date: str,
+    seq: i64,
+}
+
+priv struct MedWeeklyRange {
+    lower: str,
+    upper: str,
+}
+
+priv fn weekly_snapshot_page(person: str, sunday: str, cursor: MedWeeklySnapshotCursor)
+    -> Vec<Medication.RegimenSnapshot> needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("ss", """
+        SELECT effective_from,body FROM medication_events
+        WHERE person=?1 AND stream='regimen'
+          AND effective_from IS NOT NULL AND effective_from <= ?2
+          AND (effective_from > ?3
+            OR (effective_from = ?3 AND (entity > ?4 OR (entity = ?4 AND revision > ?5))))
+        ORDER BY effective_from ASC,entity ASC,revision ASC LIMIT ?6
+        """, [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(sunday),
+        bsqlite.OwnedVal.text(cursor.effective),
+        bsqlite.OwnedVal.text(cursor.entity),
+        .Int(cursor.revision),
+        .Int(MED_WEEKLY_PAGE_ROWS.to_i64()),
+    ])?
+    let out: Vec<Medication.RegimenSnapshot> = []
+    for row in rows.rows {
+        let .Some(effective_from) = row.vals[0].as_str() else { fail .Storage }
+        out.push(decode_regimen_snapshot(effective_from, row.vals[1])?)
+    }
+    out
+}
+
+// Effective-dated regimens include revisions before the week (so a revision
+// effective at the week start still bounds prior history) and at the Sunday
+// boundary, but exclude revisions first effective after the week.
+priv fn load_weekly_snapshots(person: str, sunday: str) -> Vec<Medication.RegimenSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let out: Vec<Medication.RegimenSnapshot> = []
+    let cursor = MedWeeklySnapshotCursor { effective: "", entity: "", revision: 0i64 }
+    while true {
+        let page = weekly_snapshot_page(person, sunday, cursor)?
+        let got = page.len()
+        if got == 0u64 { break }
+        for snapshot in page {
+            cursor.effective = snapshot.effective_from.clone()
+            cursor.entity = snapshot.id.clone()
+            cursor.revision = snapshot.revision
+            out.push(snapshot.clone())
+        }
+        if got < MED_WEEKLY_PAGE_ROWS { break }
+    }
+    out
+}
+
+priv fn weekly_scheduled_record_page(person: str, range: MedWeeklyRange,
+    cursor: MedWeeklyRecordCursor) -> Vec<Medication.RecordSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("iss", """
+        SELECT e.seq,e.body,e.context FROM medication_events e
+        LEFT JOIN medication_events newer
+          ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
+          AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.stream='record' AND e.retracted=0 AND newer.seq IS NULL
+          AND (e.occurrence_id IS NOT NULL OR e.regimen_id IS NOT NULL)
+          AND e.local_date >= ?2 AND e.local_date <= ?3
+          AND (e.local_date > ?4 OR (e.local_date = ?4 AND e.seq > ?5))
+        ORDER BY e.local_date ASC,e.seq ASC LIMIT ?6
+        """, [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(range.lower),
+        bsqlite.OwnedVal.text(range.upper),
+        bsqlite.OwnedVal.text(cursor.date),
+        .Int(cursor.seq),
+        .Int(MED_WEEKLY_PAGE_ROWS.to_i64()),
+    ])?
+    let out: Vec<Medication.RecordSnapshot> = []
+    for row in rows.rows {
+        let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+        let record = decode_record_cell(row.vals[1])?
+        let occurrence = decode_occurrence_cell(row.vals[2])?
+        out.push(Medication.RecordSnapshot { seq, record, occurrence })
+    }
+    out
+}
+
+priv fn weekly_standalone_record_page(person: str, range: MedWeeklyRange,
+    cursor: MedWeeklyRecordCursor) -> Vec<Medication.RecordSnapshot>
+    needs { Sql } fails { Medication.Error } {
+    let rows = med_rows("iss", """
+        SELECT e.seq,e.body,e.context FROM medication_events e
+        LEFT JOIN medication_events newer
+          ON newer.person=e.person AND newer.stream='record' AND newer.entity=e.entity
+          AND newer.revision>e.revision
+        WHERE e.person=?1 AND e.stream='record' AND e.retracted=0 AND newer.seq IS NULL
+          AND e.occurrence_id IS NULL AND e.regimen_id IS NULL AND e.state='taken'
+          AND e.local_date >= ?2 AND e.local_date <= ?3
+          AND (e.local_date > ?4 OR (e.local_date = ?4 AND e.seq > ?5))
+        ORDER BY e.local_date ASC,e.seq ASC LIMIT ?6
+        """, [
+        bsqlite.OwnedVal.text(person),
+        bsqlite.OwnedVal.text(range.lower),
+        bsqlite.OwnedVal.text(range.upper),
+        bsqlite.OwnedVal.text(cursor.date),
+        .Int(cursor.seq),
+        .Int(MED_WEEKLY_PAGE_ROWS.to_i64()),
+    ])?
+    let out: Vec<Medication.RecordSnapshot> = []
+    for row in rows.rows {
+        let .Some(seq) = row.vals[0].as_i64() else { fail .Storage }
+        let record = decode_record_cell(row.vals[1])?
+        let occurrence = decode_occurrence_cell(row.vals[2])?
+        out.push(Medication.RecordSnapshot { seq, record, occurrence })
+    }
+    out
+}
+
+// Scheduled outcomes are selected by their scheduled local date (not recorded
+// or occurred instants) across the week and any course-progress history.
+// Standalone intakes stay bounded to the inclusive week.
+priv fn load_weekly_records(person: str, scheduled: MedWeeklyRange, week: MedWeeklyRange)
+    -> Vec<Medication.RecordSnapshot> needs { Sql } fails { Medication.Error } {
+    let out: Vec<Medication.RecordSnapshot> = []
+    let cursor = MedWeeklyRecordCursor { date: "", seq: 0i64 }
+    while true {
+        let page = weekly_scheduled_record_page(person, scheduled, cursor)?
+        let got = page.len()
+        if got == 0u64 { break }
+        for item in page {
+            cursor.date = item.record.local_date.clone()
+            cursor.seq = item.seq
+            out.push(item.clone())
+        }
+        if got < MED_WEEKLY_PAGE_ROWS { break }
+    }
+    cursor.date = ""
+    cursor.seq = 0i64
+    while true {
+        let page = weekly_standalone_record_page(person, week, cursor)?
+        let got = page.len()
+        if got == 0u64 { break }
+        for item in page {
+            cursor.date = item.record.local_date.clone()
+            cursor.seq = item.seq
+            out.push(item.clone())
+        }
+        if got < MED_WEEKLY_PAGE_ROWS { break }
     }
     out
 }
@@ -749,8 +914,24 @@ pub layer Medication.Events: Medication needs { Sql } {
 
     fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } {
         Medication.validate_person(person)?
-        let snapshots = load_all_snapshots(person)?
-        let active = load_active_records(person)?
+        let snapshots = load_weekly_snapshots(person, window.sunday)?
+        let scheduled_lower = window.start.clone()
+        let scheduled_upper = window.sunday.clone()
+        for snapshot in snapshots {
+            let regimen = snapshot.regimen
+            if std.text.cmp(regimen.starts_on, window.sunday) is .Greater { continue }
+            if std.text.cmp(regimen.starts_on, scheduled_lower) is .Less {
+                scheduled_lower = regimen.starts_on.clone()
+            }
+            if regimen.ends_on is .Some(end_text) {
+                if std.text.cmp(end_text, scheduled_upper) is .Greater {
+                    scheduled_upper = end_text.clone()
+                }
+            }
+        }
+        let active = load_weekly_records(person,
+            MedWeeklyRange { lower: scheduled_lower, upper: scheduled_upper },
+            MedWeeklyRange { lower: window.start.clone(), upper: window.sunday.clone() })?
         Medication.compute_weekly(snapshots, active, window)?
     }
 }

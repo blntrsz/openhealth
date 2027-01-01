@@ -49,25 +49,30 @@ priv fn w_record(seq: i64, occ: Medication.Occurrence, id: str, state: str,
     Medication.RecordSnapshot { seq, record: rec, occurrence: .Some(occ.clone()) }
 }
 
-priv fn w_standalone(seq: i64, date: str) -> Medication.RecordSnapshot {
+priv fn w_standalone_named(seq: i64, id: str, date: str, name: str,
+    category: Medication.Category, state: str, retracted: bool) -> Medication.RecordSnapshot {
     let rec = Medication.Record {
-        id: "standalone-${seq}",
+        id: id.clone(),
         revision: 1i64,
-        state: "taken",
+        state: state.clone(),
         occurrence_id: .None,
         regimen_id: .None,
-        name: "Vitamin D",
-        category: .Supplement,
+        name: name.clone(),
+        category,
         strength: .None,
         source: .SelfDirected,
         dose: w_dose(1),
         occurred_at: .Some("${date}T09:00:00Z"),
         local_date: date.clone(),
         scheduled_at: .None,
-        retracted: false,
+        retracted,
         reason: .None,
     }
     Medication.RecordSnapshot { seq, record: rec, occurrence: .None }
+}
+
+priv fn w_standalone(seq: i64, date: str) -> Medication.RecordSnapshot {
+    w_standalone_named(seq, "standalone-${seq}", date, "Vitamin D", .Supplement, "taken", false)
 }
 
 priv fn w_assert_close(actual: Option<f64>, expected: f64) {
@@ -178,14 +183,107 @@ test "weekly completed week aggregates two zones DST gap and course events" {
     assert row_b.starts_on == "2026-03-25"
     assert row_b.ends_on == .Some("2026-03-28")
 
+    assert result.standalone.len() == 1u64
+    let standalone = result.standalone[0]
+    assert standalone.date == "2026-03-26"
+    assert standalone.name == "Vitamin D"
+    assert standalone.id == "standalone-99"
+    assert standalone.revision == 1i64
+    assert standalone.category == .Supplement
+    assert standalone.dose.amount == decimal.Decimal.from_i64(1)
     let encoded = std.json.encode(result)
     assert encoded.contains("adherencePercent")
     assert encoded.contains("startedThisWeek")
     assert encoded.contains("recordedAdherencePercent")
+    assert encoded.contains("\"standalone\"")
     let decoded = std.json.decode<Medication.Weekly>(encoded)?
     assert decoded.expected == 11u64
     assert decoded.regimens.len() == 2u64
     assert decoded.daily.len() == 7u64
+    assert decoded.standalone.len() == 1u64
+    assert decoded.standalone[0].id == "standalone-99"
+}
+
+test "weekly standalone intakes ignore retracted ineligible and out-of-range records" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-25", "UTC", now, 0i64)?
+    assert window.start == "2026-03-23"
+    assert window.sunday == "2026-03-29"
+    let active: Vec<Medication.RecordSnapshot> = [
+        w_standalone_named(1i64, "30", "2026-03-25", "Zinc", .Supplement, "taken", false),
+        w_standalone_named(2i64, "4", "2026-03-24", "Ibuprofen", .Medicine, "taken", false),
+        w_standalone_named(3i64, "5", "2026-03-26", "Retracted", .Supplement, "taken", true),
+        w_standalone_named(4i64, "6", "2026-03-22", "Before", .Supplement, "taken", false),
+        w_standalone_named(5i64, "7", "2026-03-30", "After", .Supplement, "taken", false),
+        w_standalone_named(6i64, "8", "2026-03-24", "Skipped Standalone", .Supplement, "skipped", false),
+    ]
+    let result = Medication.compute_weekly([], active, window)?
+    assert result.expected == 0u64
+    assert result.taken == 0u64
+    assert result.skipped == 0u64
+    assert result.unlogged == 0u64
+    assert result.upcoming == 0u64
+    assert result.adherence.is_none()
+    assert result.adherence_percent.is_none()
+    assert result.regimens.is_empty()
+    assert result.standalone.len() == 2u64
+    assert result.standalone[0].date == "2026-03-24"
+    assert result.standalone[0].id == "4"
+    assert result.standalone[0].name == "Ibuprofen"
+    assert result.standalone[0].category == .Medicine
+    assert result.standalone[1].date == "2026-03-25"
+    assert result.standalone[1].id == "30"
+    assert result.standalone[1].name == "Zinc"
+    assert result.standalone[1].category == .Supplement
+    let encoded = std.json.encode(result)
+    let decoded = std.json.decode<Medication.Weekly>(encoded)?
+    assert decoded.standalone.len() == 2u64
+    assert decoded.standalone[1].name == "Zinc"
+}
+
+test "weekly standalone intakes appear on activity calendar without scheduled counts" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "12:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    assert window.elapsed == 3u64
+    let active: Vec<Medication.RecordSnapshot> = [
+        w_standalone_named(1i64, "41", "2026-03-23", "Vitamin C", .Supplement, "taken", false),
+        w_standalone_named(2i64, "42", "2026-03-24", "Vitamin D", .Supplement, "taken", false),
+    ]
+    let med = Medication.compute_weekly([], active, window)?
+    assert med.expected == 0u64
+    assert med.standalone.len() == 2u64
+    for day in med.daily {
+        assert day.expected == 0u64
+        assert day.taken == 0u64
+        assert day.upcoming == 0u64
+    }
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .Some(med),
+        labs: .None,
+        errors: [],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[0].date == "2026-03-23"
+    assert days[0].medications == "recorded"
+    assert days[0].medications_refs.len() == 1u64
+    assert days[0].medications_refs[0].id == "41"
+    assert days[0].medications_refs[0].revision == .Some(1i64)
+    assert days[0].medications_refs[0].pointer == "/medications/standalone/0"
+    assert days[1].date == "2026-03-24"
+    assert days[1].medications == "recorded"
+    assert days[1].medications_refs.len() == 1u64
+    assert days[1].medications_refs[0].id == "42"
+    assert days[1].medications_refs[0].pointer == "/medications/standalone/1"
+    assert days[2].medications == "none"
+    assert days[2].medications_refs.is_empty()
+    assert days[3].medications == "future"
+    let states = Weekly.states(window, data)
+    assert states[3].domain == "medications"
+    assert states[3].status == "available"
+    assert states[3].reason.is_none()
 }
 
 test "weekly early taken and skipped future doses stay upcoming and outside elapsed tallies" {
@@ -472,7 +570,7 @@ test "sqlite weekly service reports early outcomes corrections isolation and ret
         let _ = Medication.skip_dose("p", "tue", "1:2026-03-24:08:00")?
         let early = Medication.record_intake("p", "early", .Some("1:2026-03-26:08:00"), .None,
             "2026-03-25T08:30:00Z", .None)?
-        let _ = Medication.record_intake("p", "stand", .None, .None, now_text,
+        let stand = Medication.record_intake("p", "stand", .None, .None, now_text,
             .Some(Medication.StandaloneIntake {
                 name: "Vitamin D",
                 category: .Supplement,
@@ -491,10 +589,17 @@ test "sqlite weekly service reports early outcomes corrections isolation and ret
         assert result.upcoming_skipped == 0u64
         assert result.upcoming_unlogged == 3u64
         assert result.adherence_percent == .Some("33.33")
+        assert result.standalone.len() == 1u64
+        assert result.standalone[0].id == stand.id
+        assert result.standalone[0].date == "2026-03-25"
+        assert result.standalone[0].name == "Vitamin D"
+        assert result.standalone[0].category == .Supplement
+        assert result.standalone[0].dose.amount == decimal.Decimal.from_i64(1)
         let other = Medication.weekly("q", window)?
         assert other.expected == 0u64
         assert other.regimens.is_empty()
         assert other.adherence.is_none()
+        assert other.standalone.is_empty()
         assert Medication.history("p", .None, .None, .None, false, .None, 100)?.items.len() == 4u64
         let retried = Medication.record_intake("p", "early", .Some("1:2026-03-26:08:00"), .None,
             "2026-03-25T08:30:00Z", .None)?
@@ -508,5 +613,36 @@ test "sqlite weekly service reports early outcomes corrections isolation and ret
         assert after.unlogged == 2u64
         assert after.upcoming_taken == 1u64
         assert after.adherence_percent == .Some("0.00")
+        assert after.standalone.len() == 1u64
+
+        let moved = Medication.correct_record("p", "move-stand", stand.id, 1i64,
+            .Some("synthetic correction"),
+            .Some(Medication.Replacement {
+                state: "taken",
+                occurred_at: .Some("2026-03-26T10:00:00Z"),
+                dose: .Some(w_dose(2)),
+            }))?;
+        assert moved.revision == 2i64
+        assert moved.local_date == "2026-03-26"
+        let corrected = Medication.weekly("p", window)?
+        assert corrected.expected == 3u64
+        assert corrected.taken == 0u64
+        assert corrected.skipped == 1u64
+        assert corrected.unlogged == 2u64
+        assert corrected.standalone.len() == 1u64
+        assert corrected.standalone[0].id == stand.id
+        assert corrected.standalone[0].revision == 2i64
+        assert corrected.standalone[0].date == "2026-03-26"
+        assert corrected.standalone[0].dose.amount == decimal.Decimal.from_i64(2)
+        assert Medication.weekly("q", window)?.standalone.is_empty()
+        let retracted_standalone = Medication.correct_record("p", "retract-stand", stand.id, 2i64,
+            .Some("synthetic retraction"), .None)?;
+        assert retracted_standalone.retracted
+        let without = Medication.weekly("p", window)?
+        assert without.expected == 3u64
+        assert without.taken == 0u64
+        assert without.skipped == 1u64
+        assert without.unlogged == 2u64
+        assert without.standalone.is_empty()
     }
 }

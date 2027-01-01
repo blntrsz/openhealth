@@ -60,6 +60,29 @@ priv layer WeeklyTooLargeMedication: Medication {
     fn weekly(person: str, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } { fail .TooLarge }
 }
 
+priv layer TrendFailingWeight: weight.Weight {
+    fn log(person: str, kg: f64) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
+    fn adjust(person: str, id: i64, kg: f64) -> weight.Measurement fails { weight.Error } { fail .InvalidWeight }
+    fn getLatest(person: str) -> Option<weight.Measurement> fails { weight.Error } { fail .Storage }
+    fn list(person: str, cursor: Option<i64>) -> weight.Page fails { weight.Error } { fail .Storage }
+    fn weekly(person: str, window: WeeklyWindow) -> weight.Weekly fails { weight.Error } {
+        if window.start == "2026-03-09" { fail .Storage }
+        weight.Weekly {
+            count: 0u64,
+            days: 0u64,
+            average_kg: .None,
+            daily: [],
+            first: .None,
+            last: .None,
+            change_kg: .None,
+            lowest: .None,
+            highest: .None,
+            refs: [],
+            refs_truncated: false,
+        }
+    }
+}
+
 test "weekly review validates defaults, ranges and comparison settings" {
     let now = weekly_test_now()?
     provide { std.sys.MemFs, std.sys.Clock.Fixed, core.weight.Sqlite("/w-review-defaults.db"), core.Meal.Sqlite("/w-review-defaults.db"), core.Lab.Sqlite("/w-review-defaults.db"), core.Medication.Sqlite("/w-review-defaults.db"), core.Workout.Sqlite("/w-review-defaults.db"), Weekly.Live(now) } {
@@ -411,5 +434,38 @@ test "weekly review trend uses full completed historical weeks" {
         assert current.nutrition_days == 1u64
         assert current.sessions == 1u64
         assert current.workout_days == 1u64
+        assert report.trend_errors.is_empty()
+    }
+}
+
+test "weekly review exposes historical trend read errors separately from current errors" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, TrendFailingWeight, core.Meal.Sqlite("/w-review-trend-error.db"), core.Lab.Sqlite("/w-review-trend-error.db"), core.Medication.Sqlite("/w-review-trend-error.db"), core.Workout.Sqlite("/w-review-trend-error.db"), Weekly.Live(now) } {
+        let report = Weekly.review("p", "2026-03-30", "UTC", "previous_week", "")?
+        assert report.errors.is_empty()
+        assert report.trend_errors.len() == 1u64
+        assert report.trend_errors[0] == "weight.Storage"
+        assert report.trend.len() == 8u64
+        assert report.trend[4].week_start == "2026-03-09"
+        assert report.trend[4].average_kg.is_none()
+        let encoded = std.json.encode(report)
+        assert encoded.contains("\"trendErrors\":[\"weight.Storage\"]")
+    }
+}
+
+test "weekly review exposes historical baseline read errors used by the trend" {
+    let now = Medication.resolve_local("UTC", "2026-03-23", "12:00")?.ns
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, TrendFailingWeight, core.Meal.Sqlite("/w-review-trend-baseline-error.db"), core.Lab.Sqlite("/w-review-trend-baseline-error.db"), core.Medication.Sqlite("/w-review-trend-baseline-error.db"), core.Workout.Sqlite("/w-review-trend-baseline-error.db"), Weekly.Live(now) } {
+        let report = Weekly.review("p", "2026-03-16", "UTC", "previous_week", "")?
+        assert report.period.status == "completed"
+        assert report.errors.len() == 1u64
+        assert report.errors[0] == "weight.Storage"
+        assert report.trend_errors.len() == 1u64
+        assert report.trend_errors[0] == "weight.Storage"
+        assert report.trend.len() == 8u64
+        assert report.trend[6].week_start == "2026-03-09"
+        assert report.trend[6].average_kg.is_none()
+        let encoded = std.json.encode(report)
+        assert encoded.contains("\"trendErrors\":[\"weight.Storage\"]")
     }
 }

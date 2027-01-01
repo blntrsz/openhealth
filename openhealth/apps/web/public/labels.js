@@ -704,7 +704,8 @@ export const labels = {
     "web_weekly_open_workout_diary_for_date": "Open workout diary for {date}",
     "web_weekly_open_report_for_name": "Open report for {name}",
     "web_weekly_weekly_history_for_key_metrics": "Weekly history for key metrics",
-    "web_weekly_status": "Status"
+    "web_weekly_status": "Status",
+    "web_weekly_standalone_intakes": "Standalone intakes"
   },
   "hu": {
     "web_sign_out": "Kijelentkezés",
@@ -1410,6 +1411,7 @@ export const labels = {
     "web_weekly_open_workout_diary_for_date": "Edzésnapló megnyitása: {date}",
     "web_weekly_open_report_for_name": "Lelet megnyitása: {name}",
     "web_weekly_weekly_history_for_key_metrics": "Heti előzmények kulcsmutatókhoz",
-    "web_weekly_status": "Állapot"
+    "web_weekly_status": "Állapot",
+    "web_weekly_standalone_intakes": "Önállóan rögzített bevételek"
   }
 };

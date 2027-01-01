@@ -947,14 +947,21 @@ export function sampleBiomarkers(day, shift, t) {
 export function sampleBiomarkerTrend(biomarker, day, shift, t) {
   return sampleLabFixture(day, shift, t).biomarkerTrends[biomarker] ?? null
 }
+export function sampleWeeklyLabReport(weekStart, shift, t) {
+  const monday = weeklyMonday(weekStart)
+  if (!monday) return null
+  return weeklyFullLabReport(monday, t, shift)
+}
 
 // ---------------------------------------------------------------------------
 // Synthetic weekly review preview. Shapes mirror core.Weekly.Report and its
 // five domain outputs so the disconnected dashboard renders the same states
 // and controls as a configured profile.
 // ---------------------------------------------------------------------------
+let weeklyPreviewToday = ""
 const weeklyZonedNow = (zone) => {
   const now = new Date()
+  let real
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: zone,
@@ -966,11 +973,27 @@ const weeklyZonedNow = (zone) => {
       hourCycle: "h23",
     }).formatToParts(now)
     const get = (type) => parts.find((part) => part.type === type)?.value || ""
-    return { date: `${get("year")}-${get("month")}-${get("day")}`, hm: `${get("hour")}:${get("minute")}` }
+    real = { date: `${get("year")}-${get("month")}-${get("day")}`, hm: `${get("hour")}:${get("minute")}` }
   } catch {
     const iso = now.toISOString()
-    return { date: iso.slice(0, 10), hm: iso.slice(11, 16) }
+    real = { date: iso.slice(0, 10), hm: iso.slice(11, 16) }
   }
+  if (!weeklyPreviewToday) return real
+  if (real.date === weeklyPreviewToday) return { date: weeklyPreviewToday, hm: real.hm }
+  let fallback = { date: weeklyPreviewToday, hm: "12:00" }
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(`${weeklyPreviewToday}T12:00:00Z`))
+    const get = (type) => parts.find((part) => part.type === type)?.value || ""
+    const hour = get("hour")
+    const minute = get("minute")
+    if (hour && minute) fallback = { date: weeklyPreviewToday, hm: `${hour}:${minute}` }
+  } catch {}
+  return fallback
 }
 const weeklyRound = (value, digits = 2) => {
   if (value === null || value === undefined) return null
@@ -1746,6 +1769,64 @@ function weeklyMedicationsFor(period, t) {
   }
 }
 
+const weeklyLabMarkerKeys = ["ldl_cholesterol", "hemoglobin", "glucose"]
+const weeklyLabMarkerFor = (key) => sampleLabMarkers.find((marker) => marker.key === key)
+const weeklyLabMarkerEntry = (marker) =>
+  marker?.entries?.find((entry) => entry.report === "sample-report-1") || marker?.entries?.[0] || {}
+const weeklyLabRangesFor = (marker, t) => {
+  const entry = weeklyLabMarkerEntry(marker)
+  if (!Array.isArray(entry.ranges) || !entry.ranges.length) return undefined
+  return entry.ranges.map((range) => (range.label ? { ...range, label: t(range.label) } : { ...range }))
+}
+const weeklyLabFlagged = (observation) =>
+  Boolean(observation?.flagged || (observation?.interpretation && observation.interpretation !== "normal"))
+const weeklyLabObservationId = (key, reportId) => `obs-${key}-${reportId}`
+function weeklyLabFullObservation(marker, amount, reportId, t) {
+  const unit = marker.unit
+  const entry = weeklyLabMarkerEntry(marker)
+  const interpretation =
+    marker.key === "ldl_cholesterol"
+      ? Number(amount) > 130
+        ? "high"
+        : "normal"
+      : entry.interpretation && entry.interpretation !== "high"
+        ? entry.interpretation
+        : "normal"
+  const observation = {
+    id: weeklyLabObservationId(marker.key, reportId),
+    biomarker: marker.key,
+    source: {
+      label: t(marker.label),
+      value: String(amount),
+      ...(unit ? { unit } : {}),
+      ...(marker.section ? { section: t(marker.section) } : {}),
+    },
+    value: { type: "quantity", amount: String(amount), ...(unit ? { unit } : {}) },
+    specimen: marker.specimen,
+    method: marker.method,
+    ...(marker.loinc ? { loinc: marker.loinc } : {}),
+    origin: "reported",
+    interpretation,
+  }
+  const ranges = weeklyLabRangesFor(marker, t)
+  if (ranges) observation.referenceRanges = ranges
+  if (marker.key === "ldl_cholesterol") observation.notes = t("Synthetic sample laboratory value.")
+  return observation
+}
+function weeklyLabCompactObservation(observation) {
+  const value = observation?.value
+  return {
+    id: observation.id,
+    label: observation.source?.label ?? observation.label ?? observation.biomarker ?? observation.id,
+    ...(observation.biomarker ? { biomarker: observation.biomarker } : {}),
+    value,
+    ...(observation.specimen ? { specimen: observation.specimen } : {}),
+    ...(observation.method ? { method: observation.method } : {}),
+    ...(observation.loinc ? { loinc: observation.loinc } : {}),
+    ...(observation.interpretation ? { interpretation: observation.interpretation } : {}),
+    flagged: weeklyLabFlagged(observation),
+  }
+}
 function weeklyLabValues(weekStart) {
   const weekIndex = Math.floor(weeklyDayNumber(weekStart) / 7)
   const ldl = 116 + ((weekIndex % 13) * 2)
@@ -1753,93 +1834,163 @@ function weeklyLabValues(weekStart) {
   const glucose = 84 + (weekIndex % 7)
   return { ldl, hemoglobin, glucose }
 }
-function weeklyLabFor(period, t) {
-  const reports = []
-  const changes = []
+function weeklyLabSyntheticValues(weekStart) {
+  const values = weeklyLabValues(weekStart)
+  return {
+    ldl_cholesterol: values.ldl,
+    hemoglobin: values.hemoglobin,
+    glucose: values.glucose,
+  }
+}
+function weeklyLabSyntheticReport(period, t) {
   const thursday = weeklyAddDays(period.weekStart, 3)
-  const hasReport = period.elapsedDays > 3
-  if (!hasReport) return { count: 0, observations: 0, flagged: 0, reports: [], changes: [] }
   const reportId = `weekly-lab-${period.weekStart}`
-  const values = weeklyLabValues(period.weekStart)
-  const previousStart = weeklyAddDays(period.weekStart, -7)
-  const previousValues = weeklyLabValues(previousStart)
-  const observations = [
-    {
-      id: "ldl",
-      label: t("LDL cholesterol"),
-      biomarker: "ldl_cholesterol",
-      value: { type: "quantity", amount: String(values.ldl), unit: "mg/dL" },
-      interpretation: values.ldl > 130 ? "high" : "normal",
-      flagged: values.ldl > 130,
-    },
-    {
-      id: "hemoglobin",
-      label: t("Hemoglobin"),
-      biomarker: "hemoglobin",
-      value: { type: "quantity", amount: String(values.hemoglobin), unit: "g/dL" },
-      interpretation: "normal",
-      flagged: false,
-    },
-    {
-      id: "glucose",
-      label: t("Glucose"),
-      biomarker: "glucose",
-      value: { type: "quantity", amount: String(values.glucose), unit: "mg/dL" },
-      interpretation: "normal",
-      flagged: false,
-    },
-  ]
-  const compact = observations.map((observation) => {
-    const item = { ...observation }
-    if (!item.interpretation) delete item.interpretation
-    if (!item.flagged) delete item.flagged
-    return item
-  })
-  const flagged = observations.filter((item) => item.flagged || (item.interpretation && item.interpretation !== "normal")).length
-  reports.push({
+  const values = weeklyLabSyntheticValues(period.weekStart)
+  const fullObservations = weeklyLabMarkerKeys
+    .map((key) => {
+      const marker = weeklyLabMarkerFor(key)
+      return marker ? weeklyLabFullObservation(marker, values[key], reportId, t) : null
+    })
+    .filter(Boolean)
+  const compact = fullObservations.map(weeklyLabCompactObservation)
+  return {
     reportId,
     revision: 1,
     laboratory: t("Sample laboratory"),
     collectedAt: `${thursday}T09:00:00+01:00`,
     date: thursday,
     documentRef: `sample-report-${period.weekStart}`,
-    count: observations.length,
-    flagged,
+    count: fullObservations.length,
+    flagged: compact.filter(weeklyLabFlagged).length,
     observations: compact,
-  })
-  const prevReportId = `weekly-lab-${previousStart}`
-  const previousThursday = weeklyAddDays(previousStart, 3)
-  changes.push({
-    biomarker: "ldl_cholesterol",
-    unit: "mg/dL",
-    currentReportId: reportId,
-    currentObservationId: "ldl",
-    currentDate: thursday,
-    currentCollectedAt: `${thursday}T09:00:00+01:00`,
-    currentAmount: String(values.ldl),
-    previousReportId: prevReportId,
-    previousObservationId: "ldl",
-    previousDate: previousThursday,
-    previousCollectedAt: `${previousThursday}T09:00:00+01:00`,
-    previousAmount: String(previousValues.ldl),
-    difference: weeklySignedDecimal(values.ldl - previousValues.ldl, 2),
-  })
+    fullObservations,
+  }
+}
+function weeklyLabMainReportsFor(weekStart, shift, t) {
+  if (typeof shift !== "function") return null
+  const weekEnd = weeklyAddDays(weekStart, 6)
+  const fixture = sampleLabFixture(weekStart, shift, t)
+  const reports = fixture.reports
+    .filter((report) => {
+      const day = String(report.collectedAt || "").slice(0, 10)
+      return day >= weekStart && day <= weekEnd && day <= shift(0, true)
+    })
+    .map((report) => {
+      const observations = (report.observations || []).map(weeklyLabCompactObservation)
+      return {
+        reportId: report.reportId,
+        revision: report.revision,
+        laboratory: report.laboratory,
+        collectedAt: report.collectedAt,
+        date: String(report.collectedAt || "").slice(0, 10),
+        ...(report.documentRef ? { documentRef: report.documentRef } : {}),
+        count: report.count ?? observations.length,
+        flagged: observations.filter(weeklyLabFlagged).length,
+        observations,
+      }
+    })
+  return { reports, allReports: fixture.reports }
+}
+function weeklyLabChangesFromMain(weekReports, allReports, t) {
+  const changes = []
+  const seen = new Set()
+  for (const report of weekReports) {
+    for (const observation of report.observations || []) {
+      const value = observation.value
+      if (!observation.biomarker || seen.has(observation.biomarker)) continue
+      if (value?.type !== "quantity" || !value.unit) continue
+      if (value.comparator && value.comparator !== "=") continue
+      if (!/^-?\d+(?:\.\d+)?$/.test(String(value.amount))) continue
+      const currentIndex = allReports.findIndex((item) => item.reportId === report.reportId)
+      if (currentIndex < 0) continue
+      for (let index = currentIndex + 1; index < allReports.length; index++) {
+        const priorReport = allReports[index]
+        const prior = (priorReport.observations || []).find((item) => {
+          const priorValue = item.value
+          return (
+            item.biomarker === observation.biomarker &&
+            priorValue?.type === "quantity" &&
+            priorValue.unit === value.unit &&
+            (!priorValue.comparator || priorValue.comparator === "=") &&
+            /^-?\d+(?:\.\d+)?$/.test(String(priorValue.amount))
+          )
+        })
+        if (!prior) continue
+        changes.push({
+          biomarker: observation.biomarker,
+          unit: value.unit,
+          currentReportId: report.reportId,
+          currentObservationId: observation.id,
+          currentDate: report.date,
+          currentCollectedAt: report.collectedAt,
+          currentAmount: String(value.amount),
+          previousReportId: priorReport.reportId,
+          previousObservationId: prior.id,
+          previousDate: String(priorReport.collectedAt || "").slice(0, 10),
+          previousCollectedAt: priorReport.collectedAt,
+          previousAmount: String(prior.value.amount),
+          difference: weeklySignedDecimal(Number(value.amount) - Number(prior.value.amount), 2),
+        })
+        seen.add(observation.biomarker)
+        break
+      }
+    }
+  }
+  return changes
+}
+function weeklyLabFor(period, t, shift) {
+  const hasReport = period.elapsedDays > 3
+  if (!hasReport) return { count: 0, observations: 0, flagged: 0, reports: [], changes: [] }
+  const main = weeklyLabMainReportsFor(period.weekStart, shift, t)
+  if (main && main.reports.length) {
+    return {
+      count: main.reports.length,
+      observations: main.reports.reduce((sum, report) => sum + report.count, 0),
+      flagged: main.reports.reduce((sum, report) => sum + report.flagged, 0),
+      reports: main.reports,
+      changes: weeklyLabChangesFromMain(main.reports, main.allReports, t),
+    }
+  }
+  const report = weeklyLabSyntheticReport(period, t)
+  const previousStart = weeklyAddDays(period.weekStart, -7)
+  const changes = []
+  if (weeklyInRange(previousStart)) {
+    const previousValues = weeklyLabSyntheticValues(previousStart)
+    const previousReportId = `weekly-lab-${previousStart}`
+    const previousThursday = weeklyAddDays(previousStart, 3)
+    changes.push({
+      biomarker: "ldl_cholesterol",
+      unit: "mg/dL",
+      currentReportId: report.reportId,
+      currentObservationId: weeklyLabObservationId("ldl_cholesterol", report.reportId),
+      currentDate: report.date,
+      currentCollectedAt: report.collectedAt,
+      currentAmount: String(weeklyLabValues(period.weekStart).ldl),
+      previousReportId,
+      previousObservationId: weeklyLabObservationId("ldl_cholesterol", previousReportId),
+      previousDate: previousThursday,
+      previousCollectedAt: `${previousThursday}T09:00:00+01:00`,
+      previousAmount: String(previousValues.ldl_cholesterol),
+      difference: weeklySignedDecimal(weeklyLabValues(period.weekStart).ldl - previousValues.ldl_cholesterol, 2),
+    })
+  }
+  const { fullObservations, ...compactReport } = report
   return {
-    count: reports.length,
-    observations: observations.length,
-    flagged,
-    reports,
+    count: 1,
+    observations: compactReport.count,
+    flagged: compactReport.flagged,
+    reports: [compactReport],
     changes,
   }
 }
 
-function weeklySampleData(period, t) {
+function weeklySampleData(period, t, shift) {
   return {
     weight: weeklyWeightFor(period),
     nutrition: weeklyNutritionFor(period, t),
     workouts: weeklyWorkoutsFor(period),
     medications: weeklyMedicationsFor(period, t),
-    labs: weeklyLabFor(period, t),
+    labs: weeklyLabFor(period, t, shift),
     errors: [],
   }
 }
@@ -1863,22 +2014,334 @@ for (const metric of WEEKLY_SAMPLE_IN_PROGRESS_FIXTURE.metrics) {
   }
 }
 
-function weeklyFixtureFor(period, comparison, comparisonPeriods) {
+const weeklyComparisonKeys = [
+  "averageKg",
+  "weightDays",
+  "averageKcal",
+  "averageProtein",
+  "averageCarbs",
+  "averageFat",
+  "meals",
+  "nutritionDays",
+  "sessions",
+  "workoutDays",
+  "durationSeconds",
+  "distanceM",
+  "adherence",
+  "medicationExpected",
+  "medicationTaken",
+  "medicationSkipped",
+  "medicationUnlogged",
+  "medicationUpcoming",
+  "reports",
+  "labObservations",
+  "labFlagged",
+  "labComparableChanges",
+]
+const weeklyComparisonMissing = (reason, coverage = 0, sampleSize = 0) => ({
+  value: null,
+  comparable: false,
+  coverage,
+  sampleSize,
+  commonRegimens: 0,
+  reason,
+})
+const weeklyComparisonCount = (hasData, count, coverage, sampleSize, reason) =>
+  hasData
+    ? { value: Number(count), comparable: true, coverage, sampleSize, commonRegimens: 0, reason: null }
+    : weeklyComparisonMissing(reason)
+const weeklyComparisonSampleFor = (key, data) => {
+  const weight = data.weight
+  const nutrition = data.nutrition
+  const workouts = data.workouts
+  const med = data.medications
+  const labs = data.labs
+  switch (key) {
+    case "averageKg":
+      if (!weight) return weeklyComparisonMissing("unavailable")
+      if (weight.days === 0 || weight.averageKg === null || !Number.isFinite(Number(weight.averageKg))) {
+        return weeklyComparisonMissing("no_measurements")
+      }
+      return {
+        value: Number(weight.averageKg),
+        comparable: true,
+        coverage: weight.days,
+        sampleSize: weight.count,
+        commonRegimens: 0,
+        reason: null,
+      }
+    case "weightDays":
+      if (!weight) return weeklyComparisonMissing("unavailable")
+      return weeklyComparisonCount(weight.days > 0, weight.days, weight.days, weight.count, "no_measurements")
+    case "averageKcal":
+    case "averageProtein":
+    case "averageCarbs":
+    case "averageFat": {
+      if (!nutrition) return weeklyComparisonMissing("unavailable")
+      if (nutrition.days === 0) return weeklyComparisonMissing("no_recorded_days")
+      const field = {
+        averageKcal: "averageKcal",
+        averageProtein: "averageProtein",
+        averageCarbs: "averageCarbs",
+        averageFat: "averageFat",
+      }[key]
+      const value = nutrition[field]
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+        return weeklyComparisonMissing("no_recorded_days")
+      }
+      return {
+        value: Number(value),
+        comparable: true,
+        coverage: nutrition.days,
+        sampleSize: nutrition.meals,
+        commonRegimens: 0,
+        reason: null,
+      }
+    }
+    case "meals":
+      if (!nutrition) return weeklyComparisonMissing("unavailable")
+      return weeklyComparisonCount(nutrition.days > 0, nutrition.meals, nutrition.days, nutrition.meals, "no_recorded_days")
+    case "nutritionDays":
+      if (!nutrition) return weeklyComparisonMissing("unavailable")
+      return weeklyComparisonCount(nutrition.days > 0, nutrition.days, nutrition.days, nutrition.meals, "no_recorded_days")
+    case "sessions":
+    case "workoutDays":
+      if (!workouts) return weeklyComparisonMissing("unavailable")
+      if (key === "sessions") {
+        return weeklyComparisonCount(workouts.sessions > 0, workouts.sessions, workouts.days, workouts.sessions, "no_workouts")
+      }
+      return weeklyComparisonCount(workouts.sessions > 0, workouts.days, workouts.days, workouts.sessions, "no_workouts")
+    case "durationSeconds":
+      if (!workouts) return weeklyComparisonMissing("unavailable")
+      if (workouts.sessions === 0) return weeklyComparisonMissing("no_sessions")
+      if (workouts.durationSeconds === null || workouts.durationSeconds === undefined || !Number.isFinite(Number(workouts.durationSeconds))) {
+        return weeklyComparisonMissing("no_sessions")
+      }
+      return {
+        value: Number(workouts.durationSeconds),
+        comparable: workouts.knownDurations === workouts.sessions,
+        coverage: workouts.knownDurations,
+        sampleSize: workouts.sessions,
+        commonRegimens: 0,
+        reason: workouts.knownDurations === workouts.sessions ? null : "partial_duration",
+      }
+    case "distanceM":
+      if (!workouts) return weeklyComparisonMissing("unavailable")
+      if (workouts.sessions === 0) return weeklyComparisonMissing("no_sessions")
+      if (workouts.distanceM === null || workouts.distanceM === undefined || !Number.isFinite(Number(workouts.distanceM))) {
+        return weeklyComparisonMissing("no_distance")
+      }
+      return {
+        value: Number(workouts.distanceM),
+        comparable: true,
+        coverage: workouts.knownDistances,
+        sampleSize: workouts.sessions,
+        commonRegimens: 0,
+        reason: null,
+      }
+    case "medicationExpected":
+    case "medicationTaken":
+    case "medicationSkipped":
+    case "medicationUnlogged":
+    case "medicationUpcoming": {
+      if (!med) return weeklyComparisonMissing("unavailable")
+      const active = med.expected > 0 || med.upcoming > 0 || (med.regimens?.length || 0) > 0
+      const field = {
+        medicationExpected: "expected",
+        medicationTaken: "taken",
+        medicationSkipped: "skipped",
+        medicationUnlogged: "unlogged",
+        medicationUpcoming: "upcoming",
+      }[key]
+      return weeklyComparisonCount(active, med[field], med.expected, med.regimens?.length || 0, "no_medications")
+    }
+    case "reports":
+    case "labObservations":
+    case "labFlagged":
+    case "labComparableChanges": {
+      if (!labs) return weeklyComparisonMissing("unavailable")
+      if (!(labs.count > 0)) return weeklyComparisonMissing("no_reports")
+      if (key === "reports") return weeklyComparisonCount(true, labs.count, labs.count, labs.count, "no_reports")
+      if (key === "labObservations") return weeklyComparisonCount(true, labs.observations, labs.count, labs.observations, "no_reports")
+      if (key === "labFlagged") return weeklyComparisonCount(true, labs.flagged, labs.observations, labs.flagged, "no_reports")
+      return weeklyComparisonCount(true, labs.changes?.length || 0, labs.observations, labs.changes?.length || 0, "no_reports")
+    }
+    default:
+      return weeklyComparisonMissing("unavailable")
+  }
+}
+const weeklyComparisonRoundedZero = (value) => Math.round(value * 100) / 100 === 0
+const weeklyComparisonChanges = (current, previous, allowRelative) => {
+  const raw = current - previous
+  if (weeklyComparisonRoundedZero(raw)) return { change: null, relative: null }
+  let relative = null
+  if (allowRelative && previous > 0) {
+    const percent = (raw / previous) * 100
+    if (!weeklyComparisonRoundedZero(percent)) relative = percent
+  }
+  return { change: raw, relative }
+}
+const weeklyComparisonBuildMetric = (key, current, baselines, allowRelative) => {
+  let sum = 0
+  let contributing = 0
+  for (const sample of baselines) {
+    if (!sample?.comparable || sample.value === null || sample.value === undefined || !Number.isFinite(Number(sample.value))) continue
+    sum += Number(sample.value)
+    contributing += 1
+  }
+  const previous = contributing > 0 ? sum / contributing : null
+  let change = null
+  let relativePercent = null
+  let reason = null
+  if (current.value !== null && current.value !== undefined) {
+    if (current.comparable && previous !== null) {
+      const changes = weeklyComparisonChanges(Number(current.value), previous, allowRelative)
+      change = changes.change
+      relativePercent = changes.relative
+    }
+    if (!current.comparable) reason = current.reason || "unavailable"
+    else if (previous === null) reason = "no_comparable_baseline"
+  } else {
+    reason = current.reason || "no_data"
+  }
+  const metric = {
+    key,
+    current: current.value === undefined ? null : current.value,
+    previous,
+    change,
+    relativePercent,
+    contributingWeeks: contributing,
+    coverage: current.coverage,
+    sampleSize: current.sampleSize,
+    commonRegimens: current.commonRegimens,
+  }
+  if (reason) metric.reason = reason
+  return metric
+}
+const weeklyComparisonAdherenceRate = (taken, expected) => {
+  if (expected === 0 || taken > expected) return null
+  return (taken / expected) * 100
+}
+const weeklyComparisonAdherenceMetric = (current, baselines) => {
+  const currentMed = current?.medications
+  if (!currentMed) {
+    return weeklyComparisonBuildMetric("adherence", weeklyComparisonMissing("unavailable"), [], false)
+  }
+  const overall = weeklyComparisonAdherenceRate(currentMed.taken, currentMed.expected)
+  const currentIds = (currentMed.regimens || []).filter((row) => row.expected > 0).map((row) => row.id)
+  if (currentMed.expected === 0 || currentIds.length === 0) {
+    return weeklyComparisonBuildMetric(
+      "adherence",
+      { value: null, comparable: false, coverage: currentMed.expected, sampleSize: currentMed.taken, commonRegimens: 0, reason: "zero_expected" },
+      [],
+      false,
+    )
+  }
+  if (overall === null) {
+    return weeklyComparisonBuildMetric(
+      "adherence",
+      { value: null, comparable: false, coverage: currentMed.expected, sampleSize: currentMed.taken, commonRegimens: 0, reason: "inconsistent_outcomes" },
+      [],
+      false,
+    )
+  }
+  const candidateIndices = []
+  let failedBaselines = 0
+  for (let index = 0; index < baselines.length; index++) {
+    const baseMed = baselines[index]?.medications
+    if (!baseMed) {
+      failedBaselines += 1
+      continue
+    }
+    const activeIds = new Set((baseMed.regimens || []).filter((row) => row.expected > 0).map((row) => row.id))
+    if (currentIds.some((id) => activeIds.has(id))) candidateIndices.push(index)
+  }
+  if (!candidateIndices.length) {
+    const reason = baselines.length === 0 ? "no_comparable_baseline" : failedBaselines === baselines.length ? "unavailable" : "no_common_regimens"
+    return weeklyComparisonBuildMetric(
+      "adherence",
+      { value: overall, comparable: false, coverage: currentMed.expected, sampleSize: currentMed.taken, commonRegimens: 0, reason },
+      [],
+      false,
+    )
+  }
+  const candidateMeds = candidateIndices.map((index) => baselines[index].medications)
+  const commonIds = currentIds.filter((id) =>
+    candidateMeds.every((med) => (med.regimens || []).some((row) => row.id === id && row.expected > 0)),
+  )
+  if (!commonIds.length) {
+    return weeklyComparisonBuildMetric(
+      "adherence",
+      { value: overall, comparable: false, coverage: currentMed.expected, sampleSize: currentMed.taken, commonRegimens: 0, reason: "no_common_regimens" },
+      [],
+      false,
+    )
+  }
+  const countsFor = (med, ids) => {
+    let expected = 0
+    let taken = 0
+    for (const id of ids) {
+      const row = (med.regimens || []).find((item) => item.id === id)
+      if (!row) continue
+      expected += row.expected
+      taken += row.taken
+    }
+    return { expected, taken }
+  }
+  const currentCounts = countsFor(currentMed, commonIds)
+  const currentRate = weeklyComparisonAdherenceRate(currentCounts.taken, currentCounts.expected)
+  const currentSample =
+    currentRate === null
+      ? {
+          value: null,
+          comparable: false,
+          coverage: currentCounts.expected,
+          sampleSize: currentCounts.taken,
+          commonRegimens: commonIds.length,
+          reason: "inconsistent_outcomes",
+        }
+      : {
+          value: currentRate,
+          comparable: true,
+          coverage: currentCounts.expected,
+          sampleSize: currentCounts.taken,
+          commonRegimens: commonIds.length,
+          reason: null,
+        }
+  const baselineSamples = []
+  for (const med of candidateMeds) {
+    const counts = countsFor(med, commonIds)
+    if (counts.expected === 0) continue
+    const rate = weeklyComparisonAdherenceRate(counts.taken, counts.expected)
+    if (rate === null) continue
+    baselineSamples.push({
+      value: rate,
+      comparable: true,
+      coverage: counts.expected,
+      sampleSize: counts.taken,
+      commonRegimens: commonIds.length,
+      reason: null,
+    })
+  }
+  return weeklyComparisonBuildMetric("adherence", currentSample, baselineSamples, false)
+}
+function weeklyMetricsFor(currentData, baselines) {
+  return weeklyComparisonKeys.map((key) => {
+    if (key === "adherence") return weeklyComparisonAdherenceMetric(currentData, baselines)
+    const currentSample = weeklyComparisonSampleFor(key, currentData)
+    const baselineSamples = baselines.map((data) => weeklyComparisonSampleFor(key, data))
+    return weeklyComparisonBuildMetric(key, currentSample, baselineSamples, key !== "averageKg" && key !== "adherence")
+  })
+}
+function weeklyPreviewHighlights(period, comparison) {
+  if (period.status !== "completed" || period.weekStart !== "2026-12-21" || comparison !== "previous_week") return []
+  return WEEKLY_SAMPLE_COMPLETED_FIXTURE.highlights.map((highlight) => ({ ...highlight }))
+}
+function weeklyFixtureFor(period, comparison, currentData, baselines) {
   if (period.status === "future") return { metrics: [], highlights: [] }
-  const fixture = period.status === "in_progress" ? WEEKLY_SAMPLE_IN_PROGRESS_FIXTURE : WEEKLY_SAMPLE_COMPLETED_FIXTURE
-  const weeks = comparison === "previous_four_weeks" ? Math.min(4, comparisonPeriods.length) : 1
   return {
-    metrics: fixture.metrics.map((metric) => {
-      const nextMetric = {
-        ...metric,
-        contributingWeeks: metric.previous === null || metric.previous === undefined ? 0 : weeks,
-      }
-      if (metric.key === "adherence" && metric.current !== null && metric.coverage > 0) {
-        nextMetric.sampleSize = Math.round((metric.coverage * metric.current) / 100)
-      }
-      return nextMetric
-    }),
-    highlights: fixture.highlights.map((highlight) => ({ ...highlight })),
+    metrics: weeklyMetricsFor(currentData, baselines),
+    highlights: weeklyPreviewHighlights(period, comparison),
   }
 }
 
@@ -1948,7 +2411,8 @@ function weeklyCalendarFor(period, data) {
       else medications = "future"
     } else if (!data.medications) medications = "unavailable"
     else if (medicationDay && medicationDay.expected > 0) {
-      medications = medicationDay.unlogged > 0 ? "unlogged" : "recorded"
+      const recorded = medicationDay.taken > 0 || medicationDay.skipped > 0
+      medications = medicationDay.unlogged > 0 ? (recorded ? "partial" : "unlogged") : "recorded"
     } else if (
       medicationDay &&
       (medicationDay.upcoming > 0 ||
@@ -2043,37 +2507,25 @@ function weeklyEmptyData() {
   return { weight: null, nutrition: null, workouts: null, medications: null, labs: null, errors: [] }
 }
 
-function weeklyFullLabReport(weekStart, t) {
+function weeklyFullLabReport(weekStart, t, shift) {
+  if (typeof shift === "function") {
+    const weekEnd = weeklyAddDays(weekStart, 6)
+    const main = sampleLabFixture(weekStart, shift, t)
+    const hasMain = main.reports.some((report) => {
+      const day = String(report.collectedAt || "").slice(0, 10)
+      return day >= weekStart && day <= weekEnd && day <= shift(0, true)
+    })
+    if (hasMain) return null
+  }
   const thursday = weeklyAddDays(weekStart, 3)
-  const values = weeklyLabValues(weekStart)
   const reportId = `weekly-lab-${weekStart}`
-  const observations = [
-    {
-      id: "ldl",
-      biomarker: "ldl_cholesterol",
-      source: { label: t("LDL cholesterol"), value: String(values.ldl), unit: "mg/dL", section: "Lipid panel" },
-      value: { type: "quantity", amount: String(values.ldl), unit: "mg/dL" },
-      interpretation: values.ldl > 130 ? "high" : "normal",
-      referenceRanges: [{ kind: "reference", sourceText: "< 130" }],
-      notes: t("Synthetic sample laboratory value."),
-    },
-    {
-      id: "hemoglobin",
-      biomarker: "hemoglobin",
-      source: { label: t("Hemoglobin"), value: String(values.hemoglobin), unit: "g/dL", section: "Complete blood count" },
-      value: { type: "quantity", amount: String(values.hemoglobin), unit: "g/dL" },
-      interpretation: "normal",
-      referenceRanges: [{ kind: "reference", sourceText: "12–16" }],
-    },
-    {
-      id: "glucose",
-      biomarker: "glucose",
-      source: { label: t("Glucose"), value: String(values.glucose), unit: "mg/dL", section: "Metabolic panel" },
-      value: { type: "quantity", amount: String(values.glucose), unit: "mg/dL" },
-      interpretation: "normal",
-      referenceRanges: [{ kind: "reference", sourceText: "70–99" }],
-    },
-  ]
+  const values = weeklyLabSyntheticValues(weekStart)
+  const observations = weeklyLabMarkerKeys
+    .map((key) => {
+      const marker = weeklyLabMarkerFor(key)
+      return marker ? weeklyLabFullObservation(marker, values[key], reportId, t) : null
+    })
+    .filter(Boolean)
   return {
     laboratory: t("Sample laboratory"),
     reportId,
@@ -2093,6 +2545,8 @@ export function sampleWeekly(dayOrOptions, shift, t, options = {}) {
   }
   if (typeof opts === "string") opts = { comparison: opts }
   const today = shift(0, true)
+  const previousPreviewToday = weeklyPreviewToday
+  weeklyPreviewToday = today
   const zone = typeof opts.timeZone === "string" && opts.timeZone ? opts.timeZone : "UTC"
   const requested = typeof input === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input) ? input : today
   const weekStart = weeklyMonday(requested)
@@ -2104,7 +2558,7 @@ export function sampleWeekly(dayOrOptions, shift, t, options = {}) {
       ? opts.comparisonDate
       : ""
   const period = weeklySelectedPeriod(requested, today, zone)
-  const currentData = period.status === "future" ? weeklyEmptyData() : weeklySampleData(period, t)
+  const currentData = period.status === "future" ? weeklyEmptyData() : weeklySampleData(period, t, shift)
   const comparisonPeriods = []
   if (period.status !== "future") {
     if (comparison === "previous_week" || comparison === "previous_four_weeks") {
@@ -2121,13 +2575,29 @@ export function sampleWeekly(dayOrOptions, shift, t, options = {}) {
       }
     }
   }
-  const preview = weeklyFixtureFor(period, comparison, comparisonPeriods)
+  const baselines =
+    period.status === "future" ? [] : comparisonPeriods.map((comparisonPeriod) => weeklySampleData(comparisonPeriod, t, shift))
+  const preview = weeklyFixtureFor(period, comparison, currentData, baselines)
   const metrics = preview.metrics
   const highlights = preview.highlights
   const trend = []
   for (let week = 7; week >= 1; week--) {
     const start = weeklyAddDays(weekStart, -7 * week)
-    if (!weeklyInRange(start)) continue
+    if (!weeklyInRange(start)) {
+      trend.push({
+        weekStart: start,
+        averageKg: null,
+        days: 0,
+        count: 0,
+        partial: false,
+        averageKcal: null,
+        averageProtein: null,
+        sessions: 0,
+        nutritionDays: 0,
+        workoutDays: 0,
+      })
+      continue
+    }
     const window = weeklyPeriodFromWindow(start, undefined, today, zone)
     const weight = weeklyWeightFor(window)
     const nutrition = weeklyNutritionFor(window, t)
@@ -2157,7 +2627,7 @@ export function sampleWeekly(dayOrOptions, shift, t, options = {}) {
     nutritionDays: currentData.nutrition ? currentData.nutrition.days : 0,
     workoutDays: currentData.workouts ? currentData.workouts.days : 0,
   })
-  return {
+  const report = {
     period,
     comparison,
     comparisonPeriods,
@@ -2173,6 +2643,8 @@ export function sampleWeekly(dayOrOptions, shift, t, options = {}) {
     highlights,
     trend,
   }
+  weeklyPreviewToday = previousPreviewToday
+  return report
 }
 
 export const sampleWeek = sampleWeekly
@@ -2209,8 +2681,8 @@ export function sample(day, shift, t, options = {}) {
   const weeklyReports = [...reportWeeks]
     .sort()
     .filter((week) => weeklyAddDays(week, 3) <= todayDate)
-    .map((week) => weeklyFullLabReport(week, t))
-    .filter((report) => !seenReports.has(report.reportId))
+    .map((week) => weeklyFullLabReport(week, t, shift))
+    .filter((report) => report && !seenReports.has(report.reportId))
   return {
     weights,
     diary,

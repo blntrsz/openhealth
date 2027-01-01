@@ -16,16 +16,75 @@ pub struct Lab.Summary {
     pub sparkline: Vec<Lab.Measurement>
 }
 
-priv fn lab_summary_unit(item: Lab.Measurement) -> Option<str> {
-    match item.observation.value {
+pub fn lab_series_unit(value: Lab.Value) -> Option<str> {
+    match value {
         .Quantity { amount: _, comparator: _, unit } => match unit {
-            .Some(value) => {
-                if value.trim().is_empty() { .None } else { .Some(value.clone()) }
+            .Some(text) => {
+                if text.trim().is_empty() { .None } else { .Some(text.clone()) }
             }
             .None => .None,
         }
         _ => .None,
     }
+}
+
+// Shared comparability tuple for biomarker trends and weekly changes: exact
+// nonblank unit, specimen and method must match on both sides.
+pub fn lab_series_compatible(
+    left_unit: Option<str>, left_specimen: Option<str>, left_method: Option<str>,
+    right_unit: Option<str>, right_specimen: Option<str>, right_method: Option<str>,
+) -> bool {
+    let right_unit_text = match right_unit {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if right_unit_text.trim().is_empty() { return false }
+    let left_unit_text = match left_unit {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if left_unit_text.trim().is_empty() { return false }
+    if left_unit_text != right_unit_text { return false }
+    let right_specimen_text = match right_specimen {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if right_specimen_text.trim().is_empty() { return false }
+    let left_specimen_text = match left_specimen {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if left_specimen_text.trim().is_empty() { return false }
+    if left_specimen_text != right_specimen_text { return false }
+    let right_method_text = match right_method {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if right_method_text.trim().is_empty() { return false }
+    let left_method_text = match left_method {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if left_method_text.trim().is_empty() { return false }
+    left_method_text == right_method_text
+}
+
+// Shared exact-result predicate: comparator omitted or "=" and strict decimal.
+pub fn lab_exact_amount(value: Lab.Value) -> Option<str> {
+    match value {
+        .Quantity { amount, comparator, unit: _ } => {
+            if comparator is .Some(operator) {
+                if operator != "=" { return .None }
+            }
+            if summary_decimal_parse(amount) is .None { return .None }
+            .Some(amount.clone())
+        }
+        _ => .None,
+    }
+}
+
+priv fn lab_summary_unit(item: Lab.Measurement) -> Option<str> {
+    lab_series_unit(item.observation.value)
 }
 
 priv fn lab_summary_amount(item: Lab.Measurement) -> Option<str> {
@@ -45,35 +104,10 @@ priv fn lab_summary_compatible(item: Lab.Measurement, anchor: Lab.Measurement, b
         .None => return false
     }
     if anchor_key != biomarker || item_key != biomarker { return false }
-    let anchor_unit = match lab_summary_unit(anchor) {
-        .Some(unit) => unit
-        .None => return false
-    }
-    let item_unit = match lab_summary_unit(item) {
-        .Some(unit) => unit
-        .None => return false
-    }
-    if anchor_unit != item_unit { return false }
-    let anchor_specimen = match anchor.observation.specimen {
-        .Some(value) => value
-        .None => return false
-    }
-    let item_specimen = match item.observation.specimen {
-        .Some(value) => value
-        .None => return false
-    }
-    if anchor_specimen.trim().is_empty() || item_specimen.trim().is_empty() { return false }
-    if anchor_specimen != item_specimen { return false }
-    let anchor_method = match anchor.observation.method {
-        .Some(value) => value
-        .None => return false
-    }
-    let item_method = match item.observation.method {
-        .Some(value) => value
-        .None => return false
-    }
-    if anchor_method.trim().is_empty() || item_method.trim().is_empty() { return false }
-    anchor_method == item_method
+    lab_series_compatible(
+        lab_summary_unit(item), item.observation.specimen, item.observation.method,
+        lab_summary_unit(anchor), anchor.observation.specimen, anchor.observation.method,
+    )
 }
 
 priv fn lab_summary_exact_value(item: Lab.Measurement, biomarker: str) -> Option<decimal.Decimal> {
@@ -82,14 +116,9 @@ priv fn lab_summary_exact_value(item: Lab.Measurement, biomarker: str) -> Option
         .None => return .None
     }
     if key != biomarker { return .None }
-    match item.observation.value {
-        .Quantity { amount, comparator, unit: _ } => {
-            if comparator is .Some(value) {
-                if value != "=" { return .None }
-            }
-            summary_decimal_parse(amount)
-        }
-        _ => .None,
+    match lab_exact_amount(item.observation.value) {
+        .Some(amount) => summary_decimal_parse(amount),
+        .None => .None,
     }
 }
 

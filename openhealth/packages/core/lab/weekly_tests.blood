@@ -45,9 +45,9 @@ priv fn weekly_obs(id: str, marker: Option<str>, amount: str, unit: Option<str>,
             unit: unit.clone(),
         },
         biomarker: marker.clone(),
-        specimen: .None,
+        specimen: .Some("serum"),
         loinc: .None,
-        method: .None,
+        method: .Some("method"),
         origin: .None,
         interpretation: interpretation.clone(),
         reference_ranges: [],
@@ -253,6 +253,30 @@ test "weekly lab compares newest plain quantity with nearest earlier report" {
     }
 }
 
+test "weekly lab compares exact quantities with matching nonblank series metadata" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-comparable-series.db") } {
+        let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
+        let prior = weekly_report("Lab", "prior", "2026-02-01T10:00:00Z", .None, [
+            weekly_obs("old-eq", .Some("equal-current"), "5.0", .Some("mg/L"), .Some("="), .None),
+            weekly_obs("old-plain", .Some("equal-prior"), "3.0", .Some("g/L"), .None, .None),
+        ])
+        let _ = Lab.log("a", prior)?
+        let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
+            weekly_obs("new-eq", .Some("equal-current"), "5.4", .Some("mg/L"), .Some("="), .None),
+            weekly_obs("new-prior-eq", .Some("equal-prior"), "3.5", .Some("g/L"), .Some("="), .None),
+        ])
+        let _ = Lab.log("a", current)?
+        let weekly = Lab.weekly("a", window)?
+        assert weekly.changes.len() == 2
+        assert weekly.changes[0].biomarker == "equal-current"
+        assert weekly.changes[0].current_amount == "5.4"
+        assert weekly.changes[0].previous_amount == "5.0"
+        assert weekly.changes[0].difference == "0.4"
+        assert weekly.changes[1].biomarker == "equal-prior"
+        assert weekly.changes[1].difference == "0.5"
+    }
+}
+
 test "weekly lab suppresses incomparable and missing prior results" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, Lab.Sqlite("/lab-weekly-incomparable.db") } {
         let window = weekly_window("UTC", "2026-03-23", "2026-03-30")?
@@ -263,24 +287,39 @@ test "weekly lab suppresses incomparable and missing prior results" {
             weekly_obs("cmp-now", .Some("current-comparator"), "1.0", .Some("mg/L"), .Some("<"), .None),
             weekly_obs("plain-new", .Some("newest-incomparable"), "1.0", .Some("mg/L"), .None, .None),
             weekly_obs("blocked-old", .Some("nearest-blocked"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("spec-old", .Some("specimen-mismatch"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meth-old", .Some("method-mismatch"), "1.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meta-block-old", .Some("metadata-blocked"), "1.0", .Some("mg/L"), .None, .None),
         ])
         let _ = Lab.log("a", prior)?
         let newer_prior = weekly_report("Lab", "newer-prior", "2026-02-20T10:00:00Z", .None, [
             weekly_obs("blocked", .Some("nearest-blocked"), "4.0", .Some("mg/L"), .Some(">"), .None),
         ])
         let _ = Lab.log("a", newer_prior)?
+        let blocked_meta = weekly_obs("meta-block", .Some("metadata-blocked"), "2.0", .Some("mg/L"), .None, .None)
+        blocked_meta.specimen = .Some("plasma")
+        let _ = Lab.log("a", weekly_report("Lab", "newer-meta", "2026-02-21T10:00:00Z", .None, [blocked_meta]))?
         let earlier_in_week = weekly_report("Lab", "in-week", "2026-03-24T09:00:00Z", .None, [
             weekly_obs("newest-plain", .Some("newest-incomparable"), "1.0", .Some("mg/L"), .None, .None),
         ])
         let _ = Lab.log("a", earlier_in_week)?
+        let spec_now = weekly_obs("spec-new", .Some("specimen-mismatch"), "2.0", .Some("mg/L"), .None, .None)
+        spec_now.specimen = .Some("plasma")
+        let meth_now = weekly_obs("meth-new", .Some("method-mismatch"), "2.0", .Some("mg/L"), .None, .None)
+        meth_now.method = .Some("  ")
+        let meta_missing = weekly_obs("meta-missing", .Some("missing-metadata"), "2.0", .Some("mg/L"), .None, .None)
+        meta_missing.method = .None
         let current = weekly_report("Lab", "current", "2026-03-26T09:00:00Z", .None, [
             weekly_obs("u2", .Some("unit-mismatch"), "2.0", .Some("mmol/L"), .None, .None),
             weekly_obs("cmp2", .Some("comparator"), "2.0", .Some("mg/L"), .Some(">"), .None),
             weekly_obs("code2", .Some("coded"), "2.0", .Some("mg/L"), .None, .None),
-            weekly_obs("cmp-now2", .Some("current-comparator"), "2.0", .Some("mg/L"), .Some("="), .None),
+            spec_now,
+            meth_now,
             weekly_obs("missing", .Some("no-prior"), "2.0", .Some("mg/L"), .None, .None),
-            weekly_obs("newest-incomparable2", .Some("newest-incomparable"), "2.0", .Some("mg/L"), .Some("="), .None),
+            weekly_obs("newest-incomparable2", .Some("newest-incomparable"), "2.0", .Some("mg/L"), .Some("<"), .None),
             weekly_obs("blocked-new", .Some("nearest-blocked"), "5.0", .Some("mg/L"), .None, .None),
+            weekly_obs("meta-block-new", .Some("metadata-blocked"), "5.0", .Some("mg/L"), .None, .None),
+            meta_missing,
         ])
         let _ = Lab.log("a", current)?
         let weekly = Lab.weekly("a", window)?

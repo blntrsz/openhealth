@@ -1400,9 +1400,18 @@ async function load() {
     if (id !== loading) return
     $("#profile").innerHTML = `<i>${icon("profile", 20)}</i>${connected ? esc(t("My records")) : esc(t("Sample data"))}`
     if (reportId) {
-      const report = connected
+      let report = connected
         ? (await api("report", { report: reportId })).report
         : (await import("./sample.js")).sample(day, shift, t).reports.find((r) => r.reportId === reportId)
+      if (!report && !connected) {
+        const weeklyMatch = /^weekly-lab-(\d{4}-\d{2}-\d{2})$/.exec(reportId)
+        if (weeklyMatch) {
+          const sampleModule = await import("./sample.js")
+          if (typeof sampleModule.sampleWeeklyLabReport === "function") {
+            report = sampleModule.sampleWeeklyLabReport(weeklyMatch[1], shift, t)
+          }
+        }
+      }
       if (id !== loading) return
       if (!report) throw Error()
       renderReport(report, reportId)
@@ -3126,6 +3135,8 @@ function signedPercent(value) {
 }
 function metricChange(metric) {
   if (!metric || !hasValue(metric.change)) return null
+  if (!hasValue(metric.current) || !hasValue(metric.previous)) return null
+  if (metric.reason) return null
   const n = Number(metric.change)
   if (!Number.isFinite(n) || n === 0) return null
   const key = metric.key
@@ -3156,11 +3167,87 @@ function metricReasonText(metric) {
   if (metric.reason) return reasonLabel(metric.reason)
   return ""
 }
+function overallAdherenceText(report) {
+  const med = report?.medications
+  if (!med) return ""
+  if (med.adherencePercent != null) return `${medNumber(String(med.adherencePercent).replace("%", ""))}%`
+  if (med.adherence != null) return `${number(med.adherence)}%`
+  return ""
+}
+function metricBaselineText(metric) {
+  if (!metric || !hasValue(metric.baselineCoverage) || !hasValue(metric.baselineSampleSize)) return ""
+  const coverage = Number(metric.baselineCoverage) || 0
+  const sample = Number(metric.baselineSampleSize) || 0
+  const key = String(metric.key || "")
+  const covered = (text) => `${t("Coverage")}: ${text}`
+  const sampled = (text) => `${t("Sample size")}: ${text}`
+  if (["averageKg", "weightDays"].includes(key))
+    return `${covered(t("{count} days", { count: coverage }))} · ${sampled(t("{count} readings", { count: sample }))}`
+  if (["averageKcal", "averageProtein", "averageCarbs", "averageFat", "meals", "nutritionDays"].includes(key))
+    return `${covered(t("{count} days", { count: coverage }))} · ${sampled(t("{count} meals", { count: sample }))}`
+  if (["sessions", "workoutDays"].includes(key))
+    return `${covered(t("{count} days", { count: coverage }))} · ${sampled(t("{count} sessions recorded", { count: sample }))}`
+  if (key === "durationSeconds")
+    return covered(t("{known}/{total} sessions with known duration", { known: coverage, total: sample }))
+  if (key === "distanceM")
+    return covered(t("{known}/{total} sessions with recorded distance", { known: coverage, total: sample }))
+  if (key === "adherence") {
+    const parts = [
+      t("Expected doses: {count}", { count: coverage }),
+      t("Taken doses: {count}", { count: sample }),
+    ]
+    if (Number(metric.commonRegimens) > 0)
+      parts.push(t("Common regimens: {count}", { count: metric.commonRegimens }))
+    return parts.join(" · ")
+  }
+  if (key.startsWith("medication"))
+    return covered(t("{count} scheduled doses · {regimens} regimens", { count: coverage, regimens: sample }))
+  if (key === "reports") return covered(t("{count} reports", { count: coverage }))
+  if (key === "labObservations")
+    return `${covered(t("{count} reports", { count: coverage }))} · ${sampled(t("{count} observations", { count: sample }))}`
+  if (key === "labFlagged")
+    return t("{flagged} flagged of {observations} observations", { flagged: sample, observations: coverage })
+  if (key === "labComparableChanges")
+    return `${covered(t("{count} observations", { count: coverage }))} · ${sampled(t("{count} comparable changes", { count: sample }))}`
+  return `${covered(number(coverage))} · ${sampled(number(sample))}`
+}
+function metricAdherenceContext(metric, report) {
+  if (!metric || metric.key !== "adherence") return null
+  const common = Number(metric.commonRegimens) || 0
+  const overallValue = overallAdherenceText(report)
+  if (common > 0) {
+    return {
+      compared: true,
+      currentLabel: t("Compared adherence (common regimens)"),
+      detail: t("Common regimens: {count}", { count: common }),
+      overall: overallValue ? `${t("Overall recorded adherence")}: ${overallValue}` : "",
+      changeLabel: t("Compared adherence (common regimens)"),
+    }
+  }
+  if (hasValue(metric.current)) {
+    return {
+      compared: false,
+      currentLabel: t("Overall recorded adherence"),
+      detail: "",
+      overall: "",
+      changeLabel: "",
+    }
+  }
+  return {
+    compared: false,
+    currentLabel: "",
+    detail: "",
+    overall: overallValue ? `${t("Overall recorded adherence")}: ${overallValue}` : "",
+    changeLabel: "",
+  }
+}
 function metricContributingText(metric, report) {
   if (!metric) return ""
-  if (report.comparison === "previous_four_weeks") {
+  if (report?.comparison === "previous_four_weeks") {
     const count = Number(metric.contributingWeeks) || 0
-    return count > 0 ? t("{count}/4 weeks", { count }) : t("No contributing weeks")
+    if (count <= 0) return t("No contributing weeks")
+    const baseline = metricBaselineText(metric)
+    return [t("{count}/4 weeks", { count }), baseline].filter(Boolean).join(" · ")
   }
   return ""
 }
@@ -3213,6 +3300,7 @@ function metricRowComparison(metric, report) {
     coverage: metricCoverage(metric, report),
     contributing: metricContributingText(metric, report),
     reason: metricReasonText(metric),
+    adherence: metricAdherenceContext(metric, report),
   }
 }
 function comparisonPreviousLine(metric) {
@@ -3445,7 +3533,13 @@ function highlightValue(metricKey, value) {
   return formatMetricValue(metricKey, value) ?? number(value)
 }
 function highlightChange(highlight) {
-  const change = metricChange({ key: highlight.metric, change: highlight.change, relativePercent: highlight.relativePercent })
+  const change = metricChange({
+    key: highlight.metric,
+    current: highlight.current,
+    previous: highlight.previous,
+    change: highlight.change,
+    relativePercent: highlight.relativePercent,
+  })
   if (!change) return ""
   return `${change.text}${change.relative ? " " + change.relative : ""}`
 }
@@ -3463,31 +3557,38 @@ function highlightSentence(highlight, report) {
       const upcoming = factCount(facts, "upcoming") || 0
       const started = factCount(facts, "coursesStarted") || 0
       const completed = factCount(facts, "coursesCompleted") || 0
-      const rate = factValue(facts, "overallAdherence") ?? (hasValue(highlight.current) ? Number(highlight.current) : null)
+      const commonRegimens = Number(facts.commonRegimens?.count) || 0
+      let overallRate = factValue(facts, "overallAdherence")
+      if (!hasValue(overallRate) && expected !== null && taken !== null && expected > 0)
+        overallRate = (taken / expected) * 100
+      if (!hasValue(overallRate) && commonRegimens === 0 && hasValue(highlight.current))
+        overallRate = Number(highlight.current)
       const parts = []
       if (expected !== null && taken !== null) {
-        parts.push(
-          hasValue(rate)
-            ? t("Medication outcomes: {taken} of {expected} elapsed scheduled doses were recorded as taken ({percent}%).", {
-                taken,
-                expected,
-                percent: medNumber(number(rate)),
-              })
-            : t("Medication outcomes: {taken} of {expected} elapsed scheduled doses were recorded as taken.", { taken, expected }),
-        )
-      } else if (hasValue(highlight.current)) {
-        parts.push(t("Recorded adherence was {percent}%.", { percent: medNumber(number(highlight.current)) }))
+        parts.push(t("Medication outcomes: {taken} of {expected} elapsed scheduled doses were recorded as taken.", { taken, expected }))
+      }
+      if (hasValue(overallRate))
+        parts.push(`${t("Overall recorded adherence")}: ${medNumber(number(overallRate))}%`)
+      if (hasValue(highlight.current) && commonRegimens > 0) {
+        const compared = [`${t("Compared adherence (common regimens)")}: ${highlightValue("adherence", highlight.current)}`]
+        if (hasValue(highlight.previous))
+          compared.push(t("Compared with {value}", { value: highlightValue("adherence", highlight.previous) }))
+        const change = highlight.change !== null && highlight.change !== undefined ? highlightChange(highlight) : ""
+        if (change) compared.push(change)
+        parts.push(compared.join(" · "))
+        parts.push(t("Common regimens: {count}", { count: commonRegimens }))
+      } else if (commonRegimens > 0) {
+        parts.push(t("Common regimens: {count}", { count: commonRegimens }))
       }
       if (skipped > 0 || unlogged > 0)
         parts.push(
           t("{skipped} elapsed doses were explicitly skipped and {unlogged} had no recorded outcome.", { skipped, unlogged }),
         )
-      if (highlight.change !== null && highlight.change !== undefined)
-        parts.push(t("Recorded adherence changed by {change} compared with the comparison period.", { change: highlightChange({ ...highlight, relativePercent: null }) }))
-      if (Number(highlight.contributingWeeks) > 1)
+      if (Number(highlight.contributingWeeks) > 1) {
         parts.push(t("Baseline includes {count} contributing weeks on the common regimens.", { count: highlight.contributingWeeks }))
-      if (Number(facts.commonRegimens?.count || 0) > 1)
-        parts.push(t("Comparison uses {count} common regimens.", { count: facts.commonRegimens.count }))
+        const baseline = metricBaselineText(metricMap(report)[highlight.metric])
+        if (baseline) parts.push(baseline)
+      }
       if (started > 0 || completed > 0)
         parts.push(t("{started} courses started and {completed} courses completed during the week.", { started, completed }))
       if (upcoming > 0) parts.push(t("{count} future scheduled doses were not counted as elapsed.", { count: upcoming }))
@@ -3500,8 +3601,11 @@ function highlightSentence(highlight, report) {
         change: highlightChange(highlight),
       })]
       if (coverage > 0) parts.push(t("Recorded on {days} of {elapsed} days using one daily mean per measured day.", { days: coverage, elapsed }))
-      if (Number(highlight.contributingWeeks) > 1)
+      if (Number(highlight.contributingWeeks) > 1) {
         parts.push(t("Baseline includes {count} contributing weeks.", { count: highlight.contributingWeeks }))
+        const baseline = metricBaselineText(metricMap(report)[highlight.metric])
+        if (baseline) parts.push(baseline)
+      }
       return parts.join(" ")
     }
     case "workout_sessions_change": {
@@ -3769,19 +3873,21 @@ function weeklyGlance(report, metrics, errors) {
       .map((row) => {
         const metric = metrics[row.key]
         const info = metricRowComparison(metric, report)
+        const adherence = info.adherence
         const domain = domainByKey[row.key]
         const domainError = errors[domain] ? reasonLabel(errors[domain]) : ""
         const missing = info.current ? "" : domainError || metricReasonText(metric) || t("Not recorded")
         const changeCell = info.change
-          ? `<span class="delta ${info.change.direction}">${info.change.direction === "increase" ? icon("up", 14) : info.change.direction === "decrease" ? icon("down", 14) : ""}${esc(info.change.text)}${info.change.relative ? ` <span class="deltaRel">${esc(info.change.relative)}</span>` : ""}</span>`
+          ? `<span class="delta ${info.change.direction}">${info.change.direction === "increase" ? icon("up", 14) : info.change.direction === "decrease" ? icon("down", 14) : ""}${esc(info.change.text)}${info.change.relative ? ` <span class="deltaRel">${esc(info.change.relative)}</span>` : ""}</span>${adherence?.compared && adherence.changeLabel ? `<span class="fine">${esc(adherence.changeLabel)}</span>` : ""}`
           : domainError && !info.current
             ? `<span class="fine">${esc(domainError)}</span>`
             : metricReasonText(metric)
               ? `<span class="fine">${esc(metricReasonText(metric))}</span>`
               : `<span class="fine">${esc(t("No change shown"))}</span>`
         const coverage = [info.coverage, info.contributing].filter(Boolean).join(" · ")
+        const adherenceNotes = [adherence?.detail, adherence?.overall].filter(Boolean).join(" · ")
         const currentHtml = info.current
-          ? `<b>${esc(info.current)}</b>`
+          ? `<b>${esc(info.current)}</b>${adherence?.currentLabel ? `<span class="fine">${esc(adherence.currentLabel)}</span>` : ""}${adherenceNotes ? `<span class="fine">${esc(adherenceNotes)}</span>` : ""}`
           : `<span class="fine">${esc(missing)}</span>`
         return `<div class="glanceRow">
           <span class="glanceDomain">${tile(row.icon, row.color)}<span>${esc(row.label)}</span></span>
@@ -3805,6 +3911,23 @@ function weeklyBaselineWarning(domain, errors) {
   if (!errors[domain]) return ""
   const message = t("Some comparison data for this section was unavailable ({reason}).", { reason: reasonLabel(errors[domain]) })
   return `<p class="notice" role="status">${esc(message)}</p>`
+}
+function weeklyTrendWarnings(report) {
+  const list = Array.isArray(report?.trendErrors) ? report.trendErrors : []
+  const reasons = []
+  for (const raw of list) {
+    if (typeof raw !== "string" || !raw) continue
+    const dot = raw.indexOf(".")
+    const reason = dot > 0 ? raw.slice(dot + 1) : raw
+    const labelText = reasonLabel(reason)
+    if (!reasons.includes(labelText)) reasons.push(labelText)
+  }
+  return reasons
+    .map((reason) => {
+      const message = t("Some comparison data for this section was unavailable ({reason}).", { reason })
+      return `<p class="notice" role="status">${esc(message)}</p>`
+    })
+    .join("")
 }
 function dailyMeanMap(list) {
   const out = {}
@@ -4175,6 +4298,7 @@ function weeklyMedications(report, metrics, errors) {
         .join(" · ")
     : ""
   const overallCounts = t("{taken} of {expected} elapsed scheduled doses taken", { taken: med.taken, expected: med.expected })
+  const hasCommonComparison = Number(metric?.commonRegimens) > 0
   const nameById = Object.fromEntries((med.regimens || []).map((r) => [r.id, r.name]))
   const courseNames = (ids) => (ids || []).map((id) => nameById[id] || id).join(", ")
   const starts = med.coursesStarted || []
@@ -4215,18 +4339,43 @@ function weeklyMedications(report, metrics, errors) {
       </div>`
     })
     .join("")
+  const standalone = Array.isArray(med.standalone)
+    ? med.standalone.filter((item) => item && typeof item === "object" && (item.name || item.id))
+    : []
+  const standaloneRows = standalone
+    .map((item) => {
+      const category = item.category ? t(medCategories[item.category] || "") || item.category : ""
+      const dose = item.dose ? doseText(item.dose) : ""
+      const meta = [dose, category].filter(Boolean).join(" · ")
+      const revision = item.revision != null ? `<span class="badge">${esc(t("Revision"))} ${esc(item.revision)}</span>` : ""
+      const id = item.id ? ` <code>${esc(item.id)}</code>` : ""
+      const dayLink = item.date
+        ? ` <a class="link" href="${dayHref("medications", item.date, period.weekStart)}" aria-label="${esc(t("Open diary"))}">${esc(t("Open diary"))}</a>`
+        : ""
+      return `<div class="regimenRow" data-standalone-id="${esc(item.id || "")}">
+        <div class="regimenHead"><div class="grow"><b>${esc(item.name || item.id || "")}</b><div class="chipRow compact"><span class="badge">${esc(t("Taken"))}</span>${category ? `<span class="badge">${esc(category)}</span>` : ""}</div></div>
+          <span class="fine">${item.date ? esc(date(item.date)) : ""}</span></div>
+        ${meta ? `<p class="fine">${esc(meta)}</p>` : ""}
+        ${revision || id ? `<p class="fine">${revision}${id}${dayLink}</p>` : dayLink ? `<p class="fine">${dayLink.trim()}</p>` : ""}
+      </div>`
+    })
+    .join("")
   return `<section class="card weeklySection" id="weekly-medications" aria-labelledby="weekly-medicationsTitle">
     ${head("medications", `<span id="weekly-medicationsTitle">${esc(t("Medications and supplements"))}</span>`, "", `<span class="badge">${esc(t("{expected} elapsed · {taken} taken", { expected: med.expected, taken: med.taken }))}</span>`)}
     ${weeklyBaselineWarning("medications", errors)}
-    <div class="weeklyHero"><div><p class="kicker">${esc(t("Recorded adherence"))}</p><div class="value">${overallPercent != null ? `<strong>${esc(medNumber(String(overallPercent).replace("%", "")))}</strong><span>%</span>` : `<span class="fine">${esc(med.expected === 0 ? t("No elapsed scheduled doses") : t("Unavailable"))}</span>`}</div><p class="fine weeklyCompare">${esc(overallCounts)}</p></div></div>
-    <div class="metricGrid medicationCompare">
+    <div class="weeklyHero"><div><p class="kicker">${esc(t("Overall recorded adherence"))}</p><div class="value">${overallPercent != null ? `<strong>${esc(medNumber(String(overallPercent).replace("%", "")))}</strong><span>%</span>` : `<span class="fine">${esc(med.expected === 0 ? t("No elapsed scheduled doses") : t("Unavailable"))}</span>`}</div><p class="fine weeklyCompare">${esc(overallCounts)}</p></div></div>
+    ${
+      hasCommonComparison
+        ? `<div class="metricGrid medicationCompare">
       <div class="metricBox">
         <span>${esc(t("Compared adherence (common regimens)"))}</span>
         <b>${comparedCurrent ? esc(comparedCurrent) : esc(metricReasonText(metric) || t("Unavailable"))}</b>
         <small>${deltaHtml(metric)} ${comparedPrevious ? esc(t("Compared with {value}", { value: comparedPrevious })) : ""}${!comparedCurrent && metricReasonText(metric) ? esc(metricReasonText(metric)) : ""}</small>
         <small>${esc(comparedCoverage || t("Unavailable"))}</small>
       </div>
-    </div>
+    </div>`
+        : ""
+    }
     <p class="fine weeklyNote">${esc(t("Recorded adherence is taken doses divided by elapsed scheduled doses. Unrecorded doses are not called missed, and future scheduled doses are never counted as overdue or elapsed."))}</p>
     <div class="medStats">
       <div class="medStat"><span>${esc(t("Elapsed scheduled doses"))}</span><strong>${med.expected}</strong></div>
@@ -4249,6 +4398,14 @@ function weeklyMedications(report, metrics, errors) {
       ${regimenRows || `<p class="fine">${esc(t("No regimens recorded."))}</p>`}
       <p class="fine">${esc(t("Course progress is evaluated as of this report's cutoff, using the regimen's own time zone and effective-dated schedule."))}</p>
     </div>
+    ${
+      standalone.length
+        ? `<div class="subSection" id="weekly-standalone">
+            <h3>${esc(t("Standalone intakes"))} <span class="badge">${esc(t("{count} taken", { count: standalone.length }))}</span></h3>
+            ${standaloneRows}
+          </div>`
+        : ""
+    }
   </section>`
 }
 function printedTimestamp(value) {
@@ -4270,26 +4427,44 @@ function weeklyLabs(report, metrics, errors) {
     </section>`
   }
   const comparisonMode = currentRoute?.comparison || report.comparison || "previous_week"
-  const comparisonDate = currentRoute?.comparisonDate || ""
+  const comparisonDate =
+    currentRoute?.comparisonDate ||
+    (comparisonMode === "selected_week" ? report.comparisonPeriods?.[0]?.weekStart || "" : "")
+  const observationTrendLink = (observation, reportId) => {
+    const biomarker = nonBlankString(observation?.biomarker) ? observation.biomarker : ""
+    if (!biomarker) return ""
+    const label = observation.label || humanizeBiomarker(biomarker) || biomarker
+    const href = trendHref(biomarker, reportId, period.weekStart, comparisonMode, comparisonDate)
+    return `<a class="link weeklyObsTrend" href="${esc(href)}" aria-label="${esc(`${t("View trend")} — ${label}`)}">${esc(t("View trend"))}</a>`
+  }
   const reportRows = (labs.reports || [])
     .map((rep) => {
-      const flaggedObs = (rep.observations || []).filter((o) => o.flagged || (o.interpretation && o.interpretation !== "normal"))
+      const observations = Array.isArray(rep.observations) ? rep.observations : []
+      const flaggedObs = observations.filter((o) => o.flagged || (o.interpretation && o.interpretation !== "normal"))
+      const flagList = flaggedObs.length
+        ? `<ul class="flagList">${flaggedObs
+            .slice(0, 4)
+            .map((o) => `<li>${esc(o.label)}${o.interpretation ? ` · <b>${esc(t(o.interpretation))}</b>` : ""}</li>`)
+            .join("")}</ul>`
+        : ""
+      const observationItems = observations
+        .map((o) => {
+          const info = measurementInfo({ observation: o })
+          const label = o.label || humanizeBiomarker(o.biomarker) || o.id || ""
+          const unit = info.unit ? ` ${esc(info.unit)}` : ""
+          const flag = o.interpretation ? ` · <b>${esc(t(o.interpretation))}</b>` : ""
+          const trend = observationTrendLink(o, rep.reportId)
+          return `<li class="weeklyObservation"${nonBlankString(o.biomarker) ? ` data-biomarker="${esc(o.biomarker)}"` : ""}><span class="weeklyObservationMain"><b>${esc(label)}</b>${flag} <small>${esc(info.text)}${unit}</small></span>${trend}</li>`
+        })
+        .join("")
+      const observationsDetail = observations.length
+        ? `<details class="evidence weeklyObservations"><summary>${esc(t("Laboratory observations"))} <span class="badge">${esc(t("{count} observations", { count: observations.length }))}</span></summary><ul class="weeklyObservationList">${observationItems}</ul></details>`
+        : ""
       return `<div class="labWeeklyRow">
         <div class="between"><b>${esc(rep.laboratory)}</b><span class="badge">${rep.count === 1 ? esc(t("{count} result", { count: rep.count })) : esc(t("{count} results", { count: rep.count }))}${Number(rep.flagged) > 0 ? ` · ${esc(t("{count} flagged", { count: rep.flagged }))}` : ""}</span></div>
         <p class="fine">${esc(printedTimestamp(rep.collectedAt))}${rep.documentRef ? ` · ${esc(t("Source document: {ref}", { ref: rep.documentRef }))}` : ""}</p>
-        ${
-          flaggedObs.length
-            ? `<ul class="flagList">${flaggedObs
-                .slice(0, 4)
-                .map((o) => {
-                  const trend = o.biomarker
-                    ? ` <a class="link" href="${trendHref(o.biomarker, rep.reportId, period.weekStart, comparisonMode, comparisonDate)}" aria-label="${esc(`${t("View trend")} — ${o.label}`)}">${esc(t("View trend"))}</a>`
-                    : ""
-                  return `<li>${esc(o.label)}${o.interpretation ? ` · <b>${esc(t(o.interpretation))}</b>` : ""}${trend}</li>`
-                })
-                .join("")}</ul>`
-            : ""
-        }
+        ${flagList}
+        ${observationsDetail}
         <a class="link" href="${reportHref(rep.reportId, period.weekStart)}" aria-label="${esc(t("Open report for {name}", { name: rep.laboratory }))}">${esc(t("Open report"))} ${icon("arrow", 15)}</a>
       </div>`
     })
@@ -4300,10 +4475,13 @@ function weeklyLabs(report, metrics, errors) {
       const current = `${date(change.currentDate)} · ${esc(medNumber(String(change.currentAmount)))}${unit}`
       const previous = `${date(change.previousDate)} · ${esc(medNumber(String(change.previousAmount)))}${unit}`
       const comparison = t("{current} vs {previous}", { current: `${current}`, previous: `${previous}` })
-      const trend = change.biomarker
-        ? `<a class="link" href="${trendHref(change.biomarker, change.currentReportId, period.weekStart, comparisonMode, comparisonDate)}" aria-label="${esc(`${t("View trend")} — ${change.biomarker}`)}">${esc(t("View trend"))}</a>`
+      const currentReport = (labs.reports || []).find((rep) => rep.reportId === change.currentReportId)
+      const currentObservation = (currentReport?.observations || []).find((o) => o.id === change.currentObservationId)
+      const label = currentObservation?.label || humanizeBiomarker(change.biomarker) || change.biomarker
+      const trend = nonBlankString(change.biomarker)
+        ? `<a class="link" href="${esc(trendHref(change.biomarker, change.currentReportId, period.weekStart, comparisonMode, comparisonDate))}" aria-label="${esc(`${t("View trend")} — ${label}`)}">${esc(t("View trend"))}</a>`
         : ""
-      return `<div class="between labChangeRow"><span><b>${esc(change.biomarker)}</b><small>${comparison}</small></span><span class="changeValue"><b>${esc(medNumber(String(change.difference)))}</b>${unit}<a class="link" href="${reportHref(change.currentReportId, period.weekStart)}" aria-label="${esc(t("Open report for {name}", { name: change.biomarker }))}">${esc(t("Open report"))}</a>${trend}</span></div>`
+      return `<div class="between labChangeRow"><span><b>${esc(label)}</b><small>${comparison}</small></span><span class="changeValue"><b>${esc(medNumber(String(change.difference)))}</b>${unit}<a class="link" href="${reportHref(change.currentReportId, period.weekStart)}" aria-label="${esc(t("Open report for {name}", { name: label }))}">${esc(t("Open report"))}</a>${trend}</span></div>`
     })
     .join("")
   return `<section class="card weeklySection" id="weekly-labs" aria-labelledby="weekly-labsTitle">
@@ -4624,6 +4802,7 @@ function weeklyHistory(report, metrics) {
     </div>
     <div class="subSection">
       <h3>${esc(t("Weight trend"))}</h3>
+      ${weeklyTrendWarnings(report)}
       ${trendChart}
       ${trendHistory}
     </div>
@@ -4694,18 +4873,25 @@ function weeklySummary() {
     .map((row) => {
       const metric = metrics[row.key]
       const info = metricRowComparison(metric, report)
+      const adherence = info.adherence
       const domain = domainByKey[row.key]
       const domainError = errors[domain] ? reasonLabel(errors[domain]) : ""
       const value = info.current || domainError || metricReasonText(metric) || t("Not available")
       const change = info.change ? `<span class="delta ${info.change.direction}">${info.change.direction === "increase" ? icon("up", 12) : info.change.direction === "decrease" ? icon("down", 12) : ""}${esc(info.change.text)}${info.change.relative ? ` <span class="deltaRel">${esc(info.change.relative)}</span>` : ""}</span>` : ""
+      const changeLabel = adherence?.compared && adherence.changeLabel ? `<span class="fine">${esc(adherence.changeLabel)}</span>` : ""
       const foot = change
-        ? change
+        ? change + changeLabel
         : domainError && info.current
           ? `<span class="fine summaryError">${esc(domainError)}</span>`
           : `<span class="fine">${esc(info.previous ? t("Compared with {value}", { value: info.previous }) : t("No comparison shown"))}</span>`
+      const adherenceNotes = [adherence?.detail, adherence?.overall].filter(Boolean).join(" · ")
+      const adherenceContext = info.current && adherence
+        ? `${adherence.currentLabel ? `<span class="fine">${esc(adherence.currentLabel)}</span>` : ""}${adherenceNotes ? `<span class="fine">${esc(adherenceNotes)}</span>` : ""}`
+        : ""
       return `<a class="summaryMetric" href="${row.href}"${row.target ? ` data-weekly-target="${row.target}"` : ""}>
         <span class="summaryMetricHead">${tile(row.icon, row.color)}<span>${esc(row.label)}</span></span>
         <b>${esc(value)}</b>
+        ${adherenceContext}
         <span class="summaryMetricFoot">${foot}</span>
       </a>`
     })

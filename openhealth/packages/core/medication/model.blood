@@ -278,6 +278,17 @@ pub struct Medication.WeeklyRegimen {
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
+pub struct Medication.WeeklyStandalone {
+    pub date: str
+    pub name: str
+    pub id: str
+    pub revision: i64
+    pub category: Medication.Category
+    pub dose: Medication.Dose
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct Medication.Weekly {
     pub from: str
     pub to: str
@@ -295,4 +306,5 @@ pub struct Medication.Weekly {
     pub courses_completed: Vec<str>
     pub regimens: Vec<Medication.WeeklyRegimen>
     pub daily: Vec<Medication.WeeklyDay>
+    pub standalone: Vec<Medication.WeeklyStandalone> = []
 }

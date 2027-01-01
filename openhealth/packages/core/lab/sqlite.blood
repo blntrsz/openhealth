@@ -256,6 +256,8 @@ priv struct Lab.PriorMatch {
 priv struct Lab.WeekCandidate {
     biomarker: str
     unit: Option<str>
+    specimen: Option<str>
+    method: Option<str>
     amount: str
     observation_id: str
     report_id: str
@@ -305,20 +307,11 @@ priv fn lab_decimal_diff(a: decimal.Decimal, b: decimal.Decimal) -> Option<decim
     .Some(value)
 }
 
-priv fn lab_same_unit(a: Option<str>, b: Option<str>) -> bool {
-    match a {
-        .Some(left) => match b {
-            .Some(right) => left == right
-            .None => false
-        }
-        .None => b.is_none()
-    }
-}
-
 // Find the nearest prior observation for a biomarker inside one report. A
-// report that has the biomarker but no plain matching unit is a present but
-// incomparable prior, not a reason to skip further back.
-priv fn lab_match_prior(report: Lab.Report, key: str, unit: Option<str>) -> Option<Lab.PriorMatch> {
+// report that has the biomarker but no exact compatible series match is a
+// present but incomparable prior, not a reason to skip further back.
+priv fn lab_match_prior(report: Lab.Report, key: str, unit: Option<str>,
+    specimen: Option<str>, method: Option<str>) -> Option<Lab.PriorMatch> {
     let found = false
     let matched: Option<Lab.PriorMatch> = .None
     for item in report.observations {
@@ -326,17 +319,16 @@ priv fn lab_match_prior(report: Lab.Report, key: str, unit: Option<str>) -> Opti
             if marker == key {
                 found = true
                 if matched.is_none() {
-                    match item.value {
-                        .Quantity { amount, comparator, unit: value_unit } => {
-                            if comparator.is_none() && lab_same_unit(value_unit, unit) {
-                                matched = .Some(Lab.PriorMatch {
-                                    comparable: true,
-                                    amount: amount.clone(),
-                                    observation_id: item.id.clone(),
-                                })
-                            }
+                    if lab_exact_amount(item.value) is .Some(amount) {
+                        let value_unit = lab_series_unit(item.value)
+                        if lab_series_compatible(value_unit, item.specimen, item.method,
+                            unit, specimen, method) {
+                            matched = .Some(Lab.PriorMatch {
+                                comparable: true,
+                                amount,
+                                observation_id: item.id.clone(),
+                            })
                         }
-                        _ => ()
                     }
                 }
             }
@@ -349,8 +341,8 @@ priv fn lab_match_prior(report: Lab.Report, key: str, unit: Option<str>) -> Opti
     matched
 }
 
-priv fn lab_match_prior_compact(observations: Vec<Lab.WeeklyObservation>, key: str, unit: Option<str>)
-    -> Option<Lab.PriorMatch> {
+priv fn lab_match_prior_compact(observations: Vec<Lab.WeeklyObservation>, key: str,
+    unit: Option<str>, specimen: Option<str>, method: Option<str>) -> Option<Lab.PriorMatch> {
     let found = false
     let matched: Option<Lab.PriorMatch> = .None
     for item in observations {
@@ -358,17 +350,16 @@ priv fn lab_match_prior_compact(observations: Vec<Lab.WeeklyObservation>, key: s
             if marker == key {
                 found = true
                 if matched.is_none() {
-                    match item.value {
-                        .Quantity { amount, comparator, unit: value_unit } => {
-                            if comparator.is_none() && lab_same_unit(value_unit, unit) {
-                                matched = .Some(Lab.PriorMatch {
-                                    comparable: true,
-                                    amount: amount.clone(),
-                                    observation_id: item.id.clone(),
-                                })
-                            }
+                    if lab_exact_amount(item.value) is .Some(amount) {
+                        let value_unit = lab_series_unit(item.value)
+                        if lab_series_compatible(value_unit, item.specimen, item.method,
+                            unit, specimen, method) {
+                            matched = .Some(Lab.PriorMatch {
+                                comparable: true,
+                                amount,
+                                observation_id: item.id.clone(),
+                            })
                         }
-                        _ => ()
                     }
                 }
             }
@@ -421,35 +412,39 @@ priv fn lab_weekly(person: str, window: WeeklyWindow) -> Lab.Weekly
                     id: item.id.clone(),
                     label: item.source.label.clone(),
                     biomarker: item.biomarker.clone(),
+                    specimen: item.specimen.clone(),
+                    method: item.method.clone(),
                     value: item.value.clone(),
                     interpretation: item.interpretation.clone(),
                     flagged: is_flag,
                 })
                 if item.biomarker is .Some(key) {
                     if seen_keys.insert(key.clone()) {
-                        match item.value {
-                            .Quantity { amount, comparator, unit } => {
-                                if comparator.is_none() {
-                                    candidates.push(Lab.WeekCandidate {
-                                        biomarker: key.clone(),
-                                        unit: unit.clone(),
-                                        amount: amount.clone(),
-                                        observation_id: item.id.clone(),
-                                        report_id: report_id.clone(),
-                                        collected_at: collected_at.clone(),
-                                        date: date.clone(),
-                                        report_index,
-                                        resolved: false,
-                                        comparable: false,
-                                        prev_amount: "",
-                                        prev_observation_id: "",
-                                        prev_report_id: "",
-                                        prev_collected_at: "",
-                                        prev_date: "",
-                                    })
-                                }
-                            }
-                            _ => ()
+                        if lab_exact_amount(item.value) is .Some(amount) {
+                            let unit = lab_series_unit(item.value)
+                            let specimen = item.specimen.clone()
+                            let method = item.method.clone()
+                            let complete = lab_series_compatible(
+                                unit, specimen, method, unit, specimen, method)
+                            candidates.push(Lab.WeekCandidate {
+                                biomarker: key.clone(),
+                                unit,
+                                specimen,
+                                method,
+                                amount,
+                                observation_id: item.id.clone(),
+                                report_id: report_id.clone(),
+                                collected_at: collected_at.clone(),
+                                date: date.clone(),
+                                report_index,
+                                resolved: !complete,
+                                comparable: false,
+                                prev_amount: "",
+                                prev_observation_id: "",
+                                prev_report_id: "",
+                                prev_collected_at: "",
+                                prev_date: "",
+                            })
                         }
                     }
                 }
@@ -480,7 +475,8 @@ priv fn lab_weekly(person: str, window: WeeklyWindow) -> Lab.Weekly
         let start = candidates[ci].report_index + 1
         for ri in start..reports.len() {
             let found = lab_match_prior_compact(reports[ri].observations,
-                candidates[ci].biomarker, candidates[ci].unit)
+                candidates[ci].biomarker, candidates[ci].unit,
+                candidates[ci].specimen, candidates[ci].method)
             if found is .Some(prior) {
                 candidates[ci].resolved = true
                 if prior.comparable {
@@ -555,7 +551,8 @@ priv fn lab_weekly(person: str, window: WeeklyWindow) -> Lab.Weekly
                     let ci = remaining[k]
                     if !candidates[ci].resolved {
                         if present.contains(candidates[ci].biomarker) {
-                            if lab_match_prior(report, candidates[ci].biomarker, candidates[ci].unit) is .Some(prior) {
+                            if lab_match_prior(report, candidates[ci].biomarker, candidates[ci].unit,
+                                candidates[ci].specimen, candidates[ci].method) is .Some(prior) {
                                 candidates[ci].resolved = true
                                 if prior.comparable {
                                     candidates[ci].comparable = true

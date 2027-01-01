@@ -424,6 +424,67 @@ test "states report available empty incomplete unavailable and future with reaso
     assert encoded.contains("\"reason\":\"TooLarge\"")
     assert !encoded.contains("\"reason\":\"unavailable\"")
 }
+test "activity shows partial for mixed medication outcomes and keeps pure unlogged distinct" {
+    let now = Medication.resolve_local("UTC", "2026-03-30", "12:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = [
+        activity_test_med_day(dates[0], 2u64, 1u64, 0u64, 1u64, 0u64),
+        activity_test_med_day(dates[1], 2u64, 0u64, 1u64, 1u64, 0u64),
+        activity_test_med_day(dates[2], 2u64, 2u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[3], 2u64, 0u64, 0u64, 2u64, 0u64),
+        activity_test_med_day(dates[4], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[5], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[6], 1u64, 0u64, 1u64, 0u64, 0u64),
+    ]
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: [],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[0].medications == "partial"
+    assert days[1].medications == "partial"
+    assert days[2].medications == "recorded"
+    assert days[3].medications == "unlogged"
+    assert days[4].medications == "scheduled"
+    assert days[5].medications == "none"
+    assert days[6].medications == "recorded"
+}
+
+test "activity keeps upcoming-only medication scheduled and never overdue" {
+    let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
+    let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?
+    assert window.elapsed == 3u64
+    let dates = ["2026-03-23", "2026-03-24", "2026-03-25", "2026-03-26", "2026-03-27", "2026-03-28", "2026-03-29"]
+    let med_daily: Vec<Medication.WeeklyDay> = [
+        activity_test_med_day(dates[0], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[1], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[2], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[3], 0u64, 0u64, 0u64, 0u64, 1u64),
+        activity_test_med_day(dates[4], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[5], 0u64, 0u64, 0u64, 0u64, 0u64),
+        activity_test_med_day(dates[6], 0u64, 0u64, 0u64, 0u64, 0u64),
+    ]
+    let data = Weekly.Data {
+        weight: .None,
+        nutrition: .None,
+        workouts: .None,
+        medications: .Some(activity_test_meds(med_daily, [])),
+        labs: .None,
+        errors: [],
+    }
+    let days = Weekly.activity(window, data)
+    assert days[2].medications == "scheduled"
+    assert days[3].medications == "scheduled"
+    assert days[4].medications == "future"
+    let encoded = std.json.encode(days)
+    assert !encoded.contains("overdue")
+}
+
 test "activity keeps none distinct from unlogged future and unavailable" {
     let now = Medication.resolve_local("UTC", "2026-03-25", "10:00")?.ns
     let window = Weekly.window("2026-03-23", "UTC", now, 0i64)?

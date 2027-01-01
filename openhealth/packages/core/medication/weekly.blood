@@ -169,6 +169,33 @@ priv fn weekly_in_range(date: str, start: str, sunday: str) -> bool {
     !(std.text.cmp(date, start) is .Less) && !(std.text.cmp(sunday, date) is .Less)
 }
 
+// Standalone intakes are active taken records with no scheduled occurrence or
+// regimen. They stay outside adherence, eligibility and scheduled counts.
+priv fn weekly_standalone(active: Vec<Medication.RecordSnapshot>, start: str, sunday: str)
+    -> Vec<Medication.WeeklyStandalone> {
+    let out: Vec<Medication.WeeklyStandalone> = []
+    for item in active {
+        let record = item.record
+        if record.retracted || record.state != "taken" { continue }
+        if record.occurrence_id is .Some(_) || record.regimen_id is .Some(_) { continue }
+        let date = record.local_date.clone()
+        if !weekly_in_range(date, start, sunday) { continue }
+        out.push(Medication.WeeklyStandalone {
+            date: date.clone(),
+            name: record.name.clone(),
+            id: record.id.clone(),
+            revision: record.revision,
+            category: record.category,
+            dose: record.dose.clone(),
+        })
+    }
+    out.sort_by { a, b =>
+        let order = std.text.cmp(a.date, b.date)
+        if order is .Equal { compare_regimen_ids(a.id, b.id) } else { order }
+    }
+    out
+}
+
 pub fn Medication.compute_weekly(snapshots: Vec<Medication.RegimenSnapshot>, active: Vec<Medication.RecordSnapshot>, window: WeeklyWindow) -> Medication.Weekly fails { Medication.Error } {
     let bounds = weekly_bounds(window)?
     let groups = group_timelines(snapshots)
@@ -335,6 +362,7 @@ pub fn Medication.compute_weekly(snapshots: Vec<Medication.RegimenSnapshot>, act
     }
 
     let (adherence, adherence_percent) = weekly_adherence(total_taken, total_expected)?
+    let standalone = weekly_standalone(active, bounds.start, bounds.sunday)
     let result = Medication.Weekly {
         from: bounds.start.clone(),
         to: bounds.sunday.clone(),
@@ -352,6 +380,7 @@ pub fn Medication.compute_weekly(snapshots: Vec<Medication.RegimenSnapshot>, act
         courses_completed,
         regimens,
         daily,
+        standalone,
     }
     if std.json.encode(result).len() > MED_WEEKLY_MAX_BYTES { fail .TooLarge }
     result

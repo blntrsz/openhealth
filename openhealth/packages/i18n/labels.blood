@@ -709,6 +709,7 @@ pub struct Labels {
     pub web_weekly_open_report_for_name: str
     pub web_weekly_weekly_history_for_key_metrics: str
     pub web_weekly_status: str
+    pub web_weekly_standalone_intakes: str
     pub cloud_tool_error_invalid_input: str
     pub cloud_tool_error_invalid_time: str
     pub cloud_tool_error_too_large: str
