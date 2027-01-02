@@ -4,7 +4,7 @@
 
 - [Medications](concepts/medication.md) — vitamin habits, prescription courses, dose history and recorded adherence.
 
-- [Cloud tenancy](concepts/cloud-tenancy.md) — deployed Worker, non-expiring MCP authorizations, authorization boundaries, limits and migration gates.
+- [Cloud tenancy](concepts/cloud-tenancy.md) — deployed Worker, non-expiring browser and MCP sign-in, authorization boundaries, limits and migration gates.
 - [Database operations](concepts/database.md) — cross-cutting native and hosted SQLite trust, connections, contention, rollback, backup, migration (including additive weekly indexes) and retry limits.
 - [Meals](concepts/meal.md) — food portions, recipe yield, nutritional estimates and diary history.
 - [Weight](concepts/weight.md) — current body weight, measurement history, corrections and pagination.

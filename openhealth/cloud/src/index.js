@@ -6,7 +6,7 @@ import {
   resolveMembership,
   setLanguage,
 } from "./registry.js";
-import { handleSession, sessionEmail } from "./sessions.js";
+import { handleSession, refreshSessionResponse, sessionForRequest } from "./sessions.js";
 import { mcpIdentity, oauthEndpoint } from "./oauth.js";
 import { TenantStore } from "./tenant.js";
 import { readJson, readRequestBody } from "./http.js";
@@ -323,8 +323,8 @@ async function firstParty(request, env, url, ctx) {
         request.headers.get("X-OpenHealth") !== "write"))
   ) return errorResponse(403, "Forbidden");
 
-  const email = await sessionEmail(request, env);
-  if (email) return { email };
+  const session = await sessionForRequest(request, env);
+  if (session) return { email: session.email, session };
   if (path === "/api/account" && request.method === "GET") {
     return jsonResponse({ status: "signed_out", auth: "openhealth" });
   }
@@ -338,6 +338,46 @@ function isShell(request, path) {
 
 async function shell(request, env) {
   return withHeaders(await env.ASSETS.fetch(request), DASHBOARD_SECURITY_HEADERS);
+}
+
+async function routeAuthenticated(request, env, url, email) {
+  if (url.pathname === "/api/account" || url.pathname === "/api/register") {
+    return await handleAccount(request, env, url, email);
+  }
+  // The static shell contains no records. New invitees need it to register.
+  if (isShell(request, url.pathname)) return await shell(request, env);
+  const membership = await resolveMembership(
+    env.REGISTRY,
+    email,
+    request.headers.get("X-OpenHealth-Person"),
+  );
+  if (!membership) return errorResponse(403, "Forbidden");
+
+  const tenants = env.TENANT.jurisdiction("eu");
+  const stub = tenants.get(tenants.idFromName(membership.tenantId));
+  const person = membership.personId;
+
+  if (request.method === "POST" && url.pathname === "/api/view") {
+    return await handleView(request, stub, person);
+  }
+  if (url.pathname === "/api/lab-favorite") {
+    return await handleLabFavorite(request, url, stub, person);
+  }
+  if (url.pathname === "/api/language") {
+    return await handleLanguage(request, env, url, email, membership);
+  }
+  if (url.pathname === "/mcp") {
+    const language = await getLanguage(env.REGISTRY, email);
+    return await handleMcp(request, { stub, person }, language);
+  }
+  if (request.method === "GET" || request.method === "HEAD") {
+    if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
+      const asset = await env.ASSETS.fetch(request);
+      return withHeaders(asset, DASHBOARD_SECURITY_HEADERS);
+    }
+    return errorResponse(404, "NotFound");
+  }
+  return errorResponse(404, "NotFound");
 }
 
 export default {
@@ -356,44 +396,9 @@ export default {
         ? await firstParty(request, env, url, ctx)
         : await authenticateAccess(request, env);
       if (identity instanceof Response) return identity;
-      const { email } = identity;
-      if (url.pathname === "/api/account" || url.pathname === "/api/register") {
-        return await handleAccount(request, env, url, email);
-      }
-      // The static shell contains no records. New invitees need it to register.
-      if (isShell(request, url.pathname)) return await shell(request, env);
-      const membership = await resolveMembership(
-        env.REGISTRY,
-        email,
-        request.headers.get("X-OpenHealth-Person"),
-      );
-      if (!membership) return errorResponse(403, "Forbidden");
-
-      const tenants = env.TENANT.jurisdiction("eu");
-      const stub = tenants.get(tenants.idFromName(membership.tenantId));
-      const person = membership.personId;
-
-      if (request.method === "POST" && url.pathname === "/api/view") {
-        return await handleView(request, stub, person);
-      }
-      if (url.pathname === "/api/lab-favorite") {
-        return await handleLabFavorite(request, url, stub, person);
-      }
-      if (url.pathname === "/api/language") {
-        return await handleLanguage(request, env, url, email, membership);
-      }
-      if (url.pathname === "/mcp") {
-        const language = await getLanguage(env.REGISTRY, email);
-        return await handleMcp(request, { stub, person }, language);
-      }
-      if (request.method === "GET" || request.method === "HEAD") {
-        if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
-          const asset = await env.ASSETS.fetch(request);
-          return withHeaders(asset, DASHBOARD_SECURITY_HEADERS);
-        }
-        return errorResponse(404, "NotFound");
-      }
-      return errorResponse(404, "NotFound");
+      const response = await routeAuthenticated(request, env, url, identity.email);
+      if (!url.pathname.startsWith("/api/")) return response;
+      return refreshSessionResponse(response, identity.session);
     } catch (error) {
       if (error instanceof HttpError) {
         return errorResponse(error.status, error.code);
